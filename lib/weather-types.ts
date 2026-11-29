@@ -51,6 +51,8 @@ export type ElevationSnowBand = {
   maxSnowpackCm: number;
   slr: number;
   snowQualityTr: SnowQualityLabelTr;
+  /** Seçili il/ilçe rakımını temsil eden referans bant bayrağı */
+  isReferenceBand?: boolean;
 };
 
 export type LightningRangeRingSummary = {
@@ -524,7 +526,7 @@ export type SubseasonalOutlookBundle = {
 };
 
 export type SoundingLevel = {
-  pressure: number; // hPa (1000, 925, 850, 700, 500, 400, 300)
+  pressure: number; // hPa (1000, 950, 925, 900, 850, 800, 700, 600, 500, 400, 300)
   altitudeM: number; // Gerçek dinamik jeopotansiyel yükseklik (m)
   temperature: number; // °C
   dewPoint: number; // °C
@@ -756,6 +758,8 @@ export type MultiModelBundle = {
   fetchedAt: string;
   lat: number;
   lon: number;
+  id?: string;
+  district?: string;
   elevation?: number;
   name?: string;
   admin1?: string;

@@ -1,5 +1,6 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
 import type { ProvinceSpec } from "../types";
 
 const CLIM_TR_40 = TR81_CLIMATOLOGY_1991_2020["TR-40"];
@@ -12,18 +13,19 @@ export const TR_40_BESPOKE_MODIFIERS = Object.freeze({
 });
 
 /**
- * ATMOS v5.0 — Wave 3B (REG-13) Bespoke Microclimate Spec: TR-40 Kırşehir
+ * ATMOS v5.0 — Wave 3B / 3C (REG-13) Bespoke Microclimate Spec: TR-40 Kırşehir
  *
  * Key Physical & Synoptic Mechanisms:
  *  1. Middle Kızılırmak / Kılıçözü Continental Steppe Basin (`~1,007 m`, WMO `17160` Tier-A):
  *     Enclosed between Kervansaray / Baran Dağı (`1,720–1,825 m`) and Kaman highlands, forming a
- *     strong nocturnal continental cold-air pool (`topographicEnclosureIndex: 0.79`) in winter.
+ *     strong nocturnal continental cold-air pool (`topographicEnclosureIndex: 0.79`), Oke UHI canopy
+ *     (`urbanHeatIsland`), and Siberian High reduced MSLP ceiling (`maxPlausibleMslpHpa: 1056`).
  *  2. Summer Afternoon Inverted-V Dry Microburst Regime:
  *     Deep dry sub-cloud adiabatic boundary layers (`invertedVDryMicroburstSusceptibility: 0.74`)
  *     drive evaporative downdraft gusts and blowing steppe dust during May–September convection.
- *  3. Strictly Zero External METAR Bleed (`icaoWhitelist: []`) & `waterBodies: []` (ZERO DEK).
+ *  3. Strictly Zero External METAR Bleed (`icaoWhitelist: []`) & `waterBodies: []` (ZERO false reservoir DEK).
  */
-const SPEC_TR_40: ProvinceSpec = {
+export const SPEC_TR_40: ProvinceSpec = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-40",
   plateCode: 40,
   slug: "kirsehir",
@@ -197,7 +199,7 @@ const SPEC_TR_40: ProvinceSpec = {
       nameTr: "Kırşehir Merkez (WMO 17160)",
       lat: 39.1639,
       lon: 34.1561,
-      demElevationM: 1007,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17160],
       subBasinId: "kilicozu_kirsehir_basin",
       urbanFraction: 0.58,
       coldPoolSusceptibility: 0.72,
@@ -208,7 +210,7 @@ const SPEC_TR_40: ProvinceSpec = {
       nameTr: "Kaman",
       lat: 39.3652,
       lon: 33.7064,
-      demElevationM: 1075,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17756],
       subBasinId: "kaman_hirfanli_basin",
       urbanFraction: 0.34,
       coldPoolSusceptibility: 0.54,
@@ -220,7 +222,7 @@ const SPEC_TR_40: ProvinceSpec = {
       nameTr: "Mucur",
       lat: 39.0602,
       lon: 34.3767,
-      demElevationM: 1074,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17758],
       subBasinId: "mucur_boztepe_steppe",
       urbanFraction: 0.3,
       coldPoolSusceptibility: 0.76,
@@ -232,7 +234,7 @@ const SPEC_TR_40: ProvinceSpec = {
       nameTr: "Çiçekdağı",
       lat: 39.6067,
       lon: 34.4235,
-      demElevationM: 900,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17732],
       subBasinId: "cicekdagi_north_valley",
       urbanFraction: 0.28,
       coldPoolSusceptibility: 0.64,
@@ -244,7 +246,7 @@ const SPEC_TR_40: ProvinceSpec = {
       nameTr: "Akçakent (Yüksek Meşe Platosu)",
       lat: 39.6128,
       lon: 34.0944,
-      demElevationM: 1450,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18462],
       subBasinId: "kervansaray_baran_ridge",
       urbanFraction: 0.08,
       coldPoolSusceptibility: 0.24,
@@ -404,10 +406,15 @@ const SPEC_TR_40: ProvinceSpec = {
     minPlausibleTempC: -30,
     maxPlausibleTempC: 43,
     minPlausibleMslpHpa: 978,
-    maxPlausibleMslpHpa: 1048,
+    maxPlausibleMslpHpa: 1056,
     kalmanTempBiasCapC: 6.5
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.1,
+    referenceUrbanFraction: 0.58,
+    coldBasinAirportIcaos: Object.freeze([] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_40: ProvinceSpec = Object.freeze(SPEC_TR_40);
+export const PROVINCE_SPEC_TR_40: ProvinceSpec = SPEC_TR_40;
 export default PROVINCE_SPEC_TR_40;

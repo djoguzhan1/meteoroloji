@@ -13,14 +13,16 @@ const HYPSO_TR_18 = TR81_HYPSOMETRIC_PROFILES["TR-18"];
  *     Northerly / NW Black Sea airmasses (`330°–45°`) lose moisture over Küre and Ilgaz,
  *     placing the Çankırı–Kızılırmak steppe in a pronounced precipitation shadow (`0.56x`)
  *     with dry-adiabatic lee compression.
- *  2. Acıçay – Tatlıçay – Kızılırmak Salt-Steppe Bowl (`560–755 m`) Extreme Continentality:
- *     Enclosed gypsum/salt valley floor (`WMO 17080`, `751 m`) traps severe winter radiative
- *     cold pools and snow-albedo inversions (`minPlausibleTempC: -32`) while heating intensely
- *     in summer (`maxPlausibleTempC: 44`).
+ *  2. Acıçay – Tatlıçay – Kızılırmak Gypsum/Salt-Steppe Bowl (`560–755 m`) Extreme Continentality
+ *     & Urban Canopy (`urbanHeatIsland`):
+ *     Enclosed gypsum/salt valley floor (`730–751 m`, `WMO 17080`) traps severe winter radiative
+ *     cold pools and snow-albedo inversions (`minPlausibleTempC: -32`) while contrasting with
+ *     Ilgaz `2,000+ m` alpine ridges (`Yıldıztepe 1,488–1,850 m`, `Büyükhacet 2,587 m`) and heating
+ *     intensely in summer (`maxPlausibleTempC: 44`).
  *  3. Çerkeş – Atkaracalar – Kurşunlu – Ilgaz Northern Tectonic Frost Trench (`885–1,450 m`)
  *     vs. Yıldıztepe Ski / Yapraklı Alpine Rim (`1,488–2,587 m`).
  */
-const SPEC_TR_18: ProvinceSpec = {
+export const SPEC_TR_18: ProvinceSpec = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-18",
   plateCode: 18,
   slug: "cankiri",
@@ -492,8 +494,13 @@ const SPEC_TR_18: ProvinceSpec = {
     minPlausibleMslpHpa: 978,
     maxPlausibleMslpHpa: 1048,
     kalmanTempBiasCapC: 4.2
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 1.9,
+    referenceUrbanFraction: 0.56,
+    coldBasinAirportIcaos: Object.freeze([] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_18: ProvinceSpec = Object.freeze(SPEC_TR_18);
+export const PROVINCE_SPEC_TR_18: ProvinceSpec = SPEC_TR_18;
 export default PROVINCE_SPEC_TR_18;

@@ -8,7 +8,7 @@ const HYPSO_TR_19 = TR81_HYPSOMETRIC_PROFILES["TR-19"];
 
 /**
  * Transition plateau & valley contrast metadata for `TR-19` Çorum (`TIER_A_WMO`, WMO `17084`):
- * Contrasts the warm Osmancık–Kargı Kızılırmak rice trench (`~410–446 m`) against the cold
+ * Contrasts the warm Osmancık–Kargı–Dodurga Kızılırmak rice trench (`~300–446 m`) against the cold
  * Çorum Merkez–Alaca–Sungurlu steppe frost basin (`771–998 m`, `persistentStratusLock`) and
  * Köse Dağı / Kargı Yaylası (`2,097 m`) highlands.
  */
@@ -100,14 +100,14 @@ const SPEC_TR_19_ENGINE = Object.freeze({
     }),
     Object.freeze({
       id: "osmancik_kargi_kizilirmak_trench",
-      labelTr: "Osmancık – Kargı – Oğuzlar Kızılırmak Ilıman Pirinç Oluğu (~410m)",
+      labelTr: "Osmancık – Kargı – Dodurga – Oğuzlar Kızılırmak Ilıman Pirinç Oluğu (~300–600m)",
       polygonOrBbox: Object.freeze({
         minLat: 40.72,
         maxLat: 41.18,
-        minLon: 34.4,
-        maxLon: 35.06
+        minLon: 34.44,
+        maxLon: 34.86
       }),
-      elevationRangeM: Object.freeze([380, 720] as const),
+      elevationRangeM: Object.freeze([300, 700] as const),
       defaultZone: "graben_valley",
       defaultUrbanFraction: 0.34
     }),
@@ -116,11 +116,11 @@ const SPEC_TR_19_ENGINE = Object.freeze({
       labelTr: "İskilip – Bayat – Laçin Geçiş Yamaçları",
       polygonOrBbox: Object.freeze({
         minLat: 40.58,
-        maxLat: 40.92,
+        maxLat: 40.86,
         minLon: 34.06,
-        maxLon: 34.88
+        maxLon: 34.96
       }),
-      elevationRangeM: Object.freeze([680, 1180] as const),
+      elevationRangeM: Object.freeze([700, 1180] as const),
       defaultZone: "mountain_slope",
       defaultUrbanFraction: 0.24
     }),
@@ -459,6 +459,11 @@ const SPEC_TR_19_ENGINE = Object.freeze({
     maxPlausibleMslpHpa: 1054,
     kalmanTempBiasCapC: 5.8
   }),
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.2,
+    referenceUrbanFraction: 0.58,
+    coldBasinAirportIcaos: Object.freeze([])
+  }),
   inversion: Object.freeze({
     valleyFloorM: 771,
     coldPoolDepthM: 360,
@@ -468,5 +473,6 @@ const SPEC_TR_19_ENGINE = Object.freeze({
   })
 } satisfies ProvinceEngineSpec);
 
-export const PROVINCE_SPEC_TR_19: ProvinceSpec = SPEC_TR_19_ENGINE;
+export const SPEC_TR_19: ProvinceSpec = SPEC_TR_19_ENGINE;
+export const PROVINCE_SPEC_TR_19: ProvinceSpec = SPEC_TR_19;
 export default PROVINCE_SPEC_TR_19;

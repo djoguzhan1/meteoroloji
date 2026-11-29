@@ -1,5 +1,6 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
 import type { ProvinceSpec } from "../types";
 
 const CLIM_TR_06 = TR81_CLIMATOLOGY_1991_2020["TR-06"];
@@ -13,22 +14,23 @@ export const TR_06_BESPOKE_MODIFIERS = Object.freeze({
 });
 
 /**
- * ATMOS v5.0 — Wave 3B (REG-13) Bespoke Microclimate Spec: TR-06 Ankara
+ * ATMOS v5.0 — Wave 3B / 3C (REG-13) Bespoke Microclimate Spec: TR-06 Ankara
  *
  * Key Physical & Synoptic Mechanisms:
- *  1. Esenboğa (`LTAC`, Çubuk Ovası 949 m) vs Ankara Merkez (`17130` Kalaba 891 m) Decoupling:
- *     Ankara urban core (`urbanFraction: 0.85`) retains strong Oke (1987) nocturnal UHI warmth,
- *     whereas `LTAC` sits 26 km NE in the enclosed rural Çubuk frost basin (`coldPoolSusceptibility: 0.88`,
- *     `excludeFromCenterHeadline: true`), dropping 4–7°C colder on calm clear winter nights.
+ *  1. Esenboğa (`LTAC` / MGM `17128`, Çubuk Ovası 949–957 m) vs Ankara Merkez (`17130` Kalaba 891 m) Decoupling:
+ *     Ankara urban core (`urbanFraction: 0.85`, `urbanHeatIsland.maxNocturnalUhiC: 3.1`) retains strong Oke (1987)
+ *     nocturnal UHI warmth, whereas `LTAC` & numeric twin `17128` sit 26 km NE in the enclosed rural Çubuk frost
+ *     basin (`coldPoolSusceptibility: 0.88`, `excludeFromCenterHeadline: true`, coupling `0.22 <= 0.58`), dropping
+ *     4–7°C colder on calm clear winter nights alongside low valley airfields (`LTAB`/`17131`, `LTAD`/`17129`, `LTAE`).
  *  2. İncek – Oran – Gölbaşı Southern Plateau (`1,050–1,180 m`) & Elmadağ (`1,750–1,862 m`):
  *     200–300 m higher than Kızılay/Etimesgut (`806–891 m`), acting as the capital's primary
  *     wet-bulb 0°C phase-transition shelf where valley rain turns to accumulating snow first.
- *  3. Polatlı – Beypazarı Western Steppe vs Kızılcahamam – Çamlıdere Northern Black Sea Transition:
+ *  3. Polatlı – Beypazarı – Ayaş Western Steppe vs Kızılcahamam – Çamlıdere Northern Black Sea Transition:
  *     Işık Dağı / Köroğlu ridges (`2,034 m`) capture moist northerly Black Sea spillover snow in
  *     Kızılcahamam–Çamlıdere while casting a continental lee shadow across Polatlı & central Ankara.
  *  4. Strictly Continental (`waterBodies: []` — ZERO sea-effect DEK).
  */
-const SPEC_TR_06: ProvinceSpec = {
+export const SPEC_TR_06: ProvinceSpec = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-06",
   plateCode: 6,
   slug: "ankara",
@@ -116,33 +118,33 @@ const SPEC_TR_06: ProvinceSpec = {
     },
     {
       id: "cubuk_esenboga_frost_basin",
-      labelTr: "Çubuk Ovası – Esenboğa (LTAC 949 m) – Akyurt Kırsal Ayaz Çanağı",
+      labelTr: "Çubuk Ovası – Esenboğa (LTAC / 17128) – Akyurt – Kahramankazan – Kalecik Ayaz Çanağı",
       polygonOrBbox: {
         minLat: 40.06,
         maxLat: 40.36,
-        minLon: 32.88,
-        maxLon: 33.24
+        minLon: 32.65,
+        maxLon: 33.45
       },
-      elevationRangeM: [935, 1180],
+      elevationRangeM: [700, 1180],
       defaultZone: "rural_closed_basin",
       defaultUrbanFraction: 0.08
     },
     {
       id: "incek_golbasi_south_plateau",
-      labelTr: "İncek – Oran – Gölbaşı – Haymana Güney Yüksek Platosu (1050–1280 m)",
+      labelTr: "İncek – Oran – Gölbaşı – Haymana – Bala – Şereflikoçhisar Güney Platosu (890–1320 m)",
       polygonOrBbox: {
-        minLat: 39.38,
+        minLat: 38.9,
         maxLat: 39.88,
         minLon: 32.45,
-        maxLon: 33.05
+        maxLon: 33.85
       },
-      elevationRangeM: [1040, 1320],
+      elevationRangeM: [890, 1320],
       defaultZone: "high_plateau",
       defaultUrbanFraction: 0.44
     },
     {
       id: "polatli_beypazari_steppe",
-      labelTr: "Polatlı – Beypazarı – Nallıhan Batı Bozkır ve Sakarya Oluğu",
+      labelTr: "Polatlı – Beypazarı – Ayaş – Güdül – Nallıhan Batı Bozkır ve Sakarya Oluğu",
       polygonOrBbox: {
         minLat: 39.42,
         maxLat: 40.26,
@@ -236,11 +238,23 @@ const SPEC_TR_06: ProvinceSpec = {
       nameTr: "Ankara Bölge – Keçiören Kalaba (WMO 17130)",
       lat: 39.9727,
       lon: 32.8637,
-      demElevationM: 891,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17130],
       subBasinId: "ankara_urban_bowl",
       urbanFraction: 0.85,
       coldPoolSusceptibility: 0.36,
       verticalStratumRole: "basin_floor"
+    },
+    "17128": {
+      stationId: 17128,
+      nameTr: "Ankara Esenboğa Havalimanı (MGM 17128 — Çubuk Ayaz Çanağı)",
+      lat: 40.1281,
+      lon: 32.995,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17128],
+      subBasinId: "cubuk_esenboga_frost_basin",
+      urbanFraction: 0.04,
+      coldPoolSusceptibility: 0.88,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     LTAC: {
       stationId: "LTAC",
@@ -254,6 +268,18 @@ const SPEC_TR_06: ProvinceSpec = {
       verticalStratumRole: "basin_floor",
       excludeFromCenterHeadline: true
     },
+    "17131": {
+      stationId: 17131,
+      nameTr: "Ankara Güvercinlik Meydanı (MGM 17131)",
+      lat: 39.9347,
+      lon: 32.7408,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17131],
+      subBasinId: "ankara_urban_bowl",
+      urbanFraction: 0.42,
+      coldPoolSusceptibility: 0.58,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
     LTAB: {
       stationId: "LTAB",
       nameTr: "Ankara Güvercinlik Meydanı",
@@ -261,9 +287,22 @@ const SPEC_TR_06: ProvinceSpec = {
       lon: 32.7408,
       demElevationM: 820,
       subBasinId: "ankara_urban_bowl",
-      urbanFraction: 0.72,
-      coldPoolSusceptibility: 0.48,
-      verticalStratumRole: "basin_floor"
+      urbanFraction: 0.42,
+      coldPoolSusceptibility: 0.58,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "17129": {
+      stationId: 17129,
+      nameTr: "Ankara Etimesgut Meydanı (MGM 17129)",
+      lat: 39.9498,
+      lon: 32.6886,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17129],
+      subBasinId: "ankara_urban_bowl",
+      urbanFraction: 0.38,
+      coldPoolSusceptibility: 0.62,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     LTAD: {
       stationId: "LTAD",
@@ -272,16 +311,29 @@ const SPEC_TR_06: ProvinceSpec = {
       lon: 32.6886,
       demElevationM: 806,
       subBasinId: "ankara_urban_bowl",
-      urbanFraction: 0.65,
-      coldPoolSusceptibility: 0.56,
-      verticalStratumRole: "basin_floor"
+      urbanFraction: 0.38,
+      coldPoolSusceptibility: 0.62,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    LTAE: {
+      stationId: "LTAE",
+      nameTr: "Ankara Akıncı / Mürted Meydanı (Kahramankazan Ovası)",
+      lat: 40.0789,
+      lon: 32.5656,
+      demElevationM: 843,
+      subBasinId: "cubuk_esenboga_frost_basin",
+      urbanFraction: 0.08,
+      coldPoolSusceptibility: 0.82,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "17134": {
       stationId: 17134,
       nameTr: "Gölbaşı – İncek Güney Platosu",
       lat: 39.8032,
       lon: 32.8434,
-      demElevationM: 1115,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17134],
       subBasinId: "incek_golbasi_south_plateau",
       urbanFraction: 0.44,
       coldPoolSusceptibility: 0.52,
@@ -293,7 +345,7 @@ const SPEC_TR_06: ProvinceSpec = {
       nameTr: "Kızılcahamam (Karadeniz Geçişi)",
       lat: 40.4729,
       lon: 32.6441,
-      demElevationM: 1033,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17664],
       subBasinId: "kizilcahamam_camlidere_north",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.5,
@@ -305,7 +357,7 @@ const SPEC_TR_06: ProvinceSpec = {
       nameTr: "Polatlı (Batı Bozkırı)",
       lat: 39.5834,
       lon: 32.1624,
-      demElevationM: 886,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17728],
       subBasinId: "polatli_beypazari_steppe",
       urbanFraction: 0.38,
       coldPoolSusceptibility: 0.54,
@@ -317,7 +369,7 @@ const SPEC_TR_06: ProvinceSpec = {
       nameTr: "Elmadağ Kayak Merkezi",
       lat: 39.7981,
       lon: 32.9706,
-      demElevationM: 1750,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[20506],
       subBasinId: "elmadag_isik_alpine",
       urbanFraction: 0.02,
       coldPoolSusceptibility: 0.16,
@@ -548,8 +600,13 @@ const SPEC_TR_06: ProvinceSpec = {
     minPlausibleMslpHpa: 978,
     maxPlausibleMslpHpa: 1048,
     kalmanTempBiasCapC: 6.5
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 3.1,
+    referenceUrbanFraction: 0.85,
+    coldBasinAirportIcaos: Object.freeze(["LTAC", "LTAB", "LTAD"] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_06: ProvinceSpec = Object.freeze(SPEC_TR_06);
+export const PROVINCE_SPEC_TR_06: ProvinceSpec = SPEC_TR_06;
 export default PROVINCE_SPEC_TR_06;

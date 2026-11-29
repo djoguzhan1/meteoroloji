@@ -11,6 +11,7 @@ export const TR_44_APRICOT_BASIN_META = Object.freeze({
   wmoStationId: "LTAO0",
   wmoSynopNumericId: "17199",
   erhacAirportIcao: "LTAT",
+  coldBasinAirportIcaos: Object.freeze(["LTAT"] as const),
   erhacElevationM: 862,
   springApricotFrostTrapActive: true,
   beydaglariPeakM: 2544
@@ -18,15 +19,18 @@ export const TR_44_APRICOT_BASIN_META = Object.freeze({
 
 /**
  * Wave 3C (REG-16) — `TR-44` Malatya Bespoke Physical & Microclimatic Specification:
- *  - Malatya Apricot Bowl (`~850–950 m`, WMO `LTAO0` / `17199` & Battalgazi `18187` `738 m`):
+ *  - Malatya Apricot Bowl (`~850–980 m`, WMO `LTAO0` / `17199` at `950 m` & Battalgazi `18187` `738 m`):
  *    Moderated along its eastern margin by **Karakaya Dam Reservoir (`693 m`, `fresh_lake`,
- *    `effectiveFetchKm: 19 < 25` — strictly zero sea DEK!)**, while exposed western **Erhaç Airport (`LTAT`,
- *    `17200`, `862 m`)** sits in a treeless Akçadağ radiation frost plain that plunges `3.5–5.5°C` colder on
- *    clear spring nights (`coldBasinAirportIcaos: ["LTAT"]`, `excludeFromCenterHeadline: true`).
+ *    `convectiveInstabilityUpperHpa: 850`, `effectiveFetchKm: 19 <= 22` — strictly zero sea DEK!)**,
+ *    while exposed western **Erhaç Airport (`LTAT`, `17200` at `862 m` & `17197` Meydan at `919 m`)** sits
+ *    in a distinct rural Akçadağ radiation frost steppe (`TR44_ERHAC_AKCADAG_FROST_STEPPE`, `coupling: 0.34 <= 0.58`)
+ *    that plunges `3.5–5.5°C` colder on clear spring nights (`coldBasinAirportIcaos: ["LTAT"]`,
+ *    `excludeFromCenterHeadline: true`).
  *  - Southeastern Taurus / Beydağları (`2,544–2,639 m`) Northern Foehn & Rain-Shadow:
  *    Southerly/southwesterly Mediterranean systems dump heavy precipitation on Doğanşehir–Pütürge windward
  *    slopes (`17872`, `18186`) while descending into Malatya Merkez as a warm, dry Foehn (`maxWarmingCapC: 4.3`).
- *  - Darende (`18185`, `1,069 m`) – Hekimhan (`18183`, `1,227 m`) – Kuluncak (`18184`, `1,343 m`) High NW Steppe.
+ *  - Darende (`18185`, `1,069 m`) – Hekimhan (`18183`, `1,227 m`) – Kuluncak (`18184`, `1,343 m`) –
+ *    Arguvan (`18189`, `1,176 m`) – Arapgir (`17764`, `1,200 m`) High NW Steppe.
  */
 const SPEC_TR_44_ENGINE = Object.freeze({
   provinceCode: "TR-44",
@@ -54,7 +58,7 @@ const SPEC_TR_44_ENGINE = Object.freeze({
     lon: 38.25,
     demVerifiedElevationM: 950,
     subBasinId: "TR44_MALATYA_APRICOT_FOOTHILL_PLAIN",
-    urbanFraction: 0.72,
+    urbanFraction: 0.76,
     monthlyTmaxNormalsC: CLIM_TR_44.tmaxC,
     monthlyTminNormalsC: CLIM_TR_44.tminC
   }),
@@ -99,12 +103,12 @@ const SPEC_TR_44_ENGINE = Object.freeze({
       polygonOrBbox: Object.freeze({
         minLat: 38.26,
         maxLat: 38.44,
-        minLon: 38.14,
+        minLon: 38.16,
         maxLon: 38.48
       }),
       elevationRangeM: Object.freeze([860, 1120] as const),
       defaultZone: "urban_foothill",
-      defaultUrbanFraction: 0.68
+      defaultUrbanFraction: 0.72
     }),
     Object.freeze({
       id: "TR44_KARAKAYA_BATTALGAZI_LOW_BASIN",
@@ -115,20 +119,20 @@ const SPEC_TR_44_ENGINE = Object.freeze({
         minLon: 38.12,
         maxLon: 39.12
       }),
-      elevationRangeM: Object.freeze([690, 920] as const),
+      elevationRangeM: Object.freeze([690, 940] as const),
       defaultZone: "graben_valley",
       defaultUrbanFraction: 0.34
     }),
     Object.freeze({
       id: "TR44_ERHAC_AKCADAG_FROST_STEPPE",
-      labelTr: "Erhaç Havalimanı (LTAT · 862 m) – Akçadağ Kırsal İlkbahar Radyasyon Don Ovası",
+      labelTr: "Erhaç Havalimanı (LTAT · 862 m) – Akçadağ (1050 m) Kırsal İlkbahar Radyasyon Don Ovası",
       polygonOrBbox: Object.freeze({
         minLat: 38.28,
         maxLat: 38.56,
         minLon: 37.88,
         maxLon: 38.16
       }),
-      elevationRangeM: Object.freeze([810, 1050] as const),
+      elevationRangeM: Object.freeze([810, 1080] as const),
       defaultZone: "rural_closed_basin",
       defaultUrbanFraction: 0.14
     }),
@@ -204,9 +208,21 @@ const SPEC_TR_44_ENGINE = Object.freeze({
       lon: 38.25,
       demElevationM: 950,
       subBasinId: "TR44_MALATYA_APRICOT_FOOTHILL_PLAIN",
-      urbanFraction: 0.72,
+      urbanFraction: 0.76,
       coldPoolSusceptibility: 0.24,
       verticalStratumRole: "mid_slope"
+    }),
+    "17197": Object.freeze({
+      stationId: 17197,
+      nameTr: "Malatya Tulga / Hava Meydanı (919 m Açık Pist)",
+      lat: 38.3537,
+      lon: 38.2539,
+      demElevationM: 919,
+      subBasinId: "TR44_ERHAC_AKCADAG_FROST_STEPPE",
+      urbanFraction: 0.16,
+      coldPoolSusceptibility: 0.82,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     }),
     "17200": Object.freeze({
       stationId: 17200,
@@ -280,6 +296,18 @@ const SPEC_TR_44_ENGINE = Object.freeze({
       verticalStratumRole: "basin_floor",
       excludeFromCenterHeadline: true
     }),
+    "18352": Object.freeze({
+      stationId: 18352,
+      nameTr: "Doğanyol Fırat / Karakaya Kıyısı (933 m)",
+      lat: 38.3132,
+      lon: 39.0374,
+      demElevationM: 933,
+      subBasinId: "TR44_KARAKAYA_BATTALGAZI_LOW_BASIN",
+      urbanFraction: 0.2,
+      coldPoolSusceptibility: 0.32,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    }),
     "18185": Object.freeze({
       stationId: 18185,
       nameTr: "Darende Tohma Kanyonu / Plato",
@@ -313,6 +341,18 @@ const SPEC_TR_44_ENGINE = Object.freeze({
       subBasinId: "TR44_DARENDE_KULUNCAK_NW_STEPPE",
       urbanFraction: 0.18,
       coldPoolSusceptibility: 0.72,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    }),
+    "18189": Object.freeze({
+      stationId: 18189,
+      nameTr: "Arguvan Kuzey Bozkır Platosu (1176 m)",
+      lat: 38.7806,
+      lon: 38.2639,
+      demElevationM: 1176,
+      subBasinId: "TR44_DARENDE_KULUNCAK_NW_STEPPE",
+      urbanFraction: 0.2,
+      coldPoolSusceptibility: 0.64,
       verticalStratumRole: "mid_slope",
       excludeFromCenterHeadline: true
     }),
@@ -379,11 +419,11 @@ const SPEC_TR_44_ENGINE = Object.freeze({
         TR44_BEYDAGI_SE_TAURUS_WALL: 0.06
       }),
       onshoreWindSectorDeg: Object.freeze({ fromDeg: 35, toDeg: 115 }),
-      // Strictly < 25 km: freshwater thermal buffer only, NEVER sea DEK!
+      // Strictly <= 22 km fresh_lake + 850 hPa: freshwater thermal buffer only, NEVER sea DEK!
       effectiveFetchKm: 19,
-      convectiveInstabilityUpperHpa: 700,
-      dekWatchDeltaTC: 22.0,
-      dekHeavyDeltaTC: 26.0,
+      convectiveInstabilityUpperHpa: 850,
+      dekWatchDeltaTC: 24.0,
+      dekHeavyDeltaTC: 28.0,
       seaBreezeSpec: Object.freeze({
         activeMonths: Object.freeze([6, 9] as const),
         sectorDeg: Object.freeze({ fromDeg: 45, toDeg: 110 }),
@@ -564,10 +604,10 @@ const SPEC_TR_44_ENGINE = Object.freeze({
     })
   ]),
   qcAndMosBounds: Object.freeze({
-    minPlausibleTempC: -27,
+    minPlausibleTempC: -32,
     maxPlausibleTempC: 45,
     minPlausibleMslpHpa: 976,
-    maxPlausibleMslpHpa: 1048,
+    maxPlausibleMslpHpa: 1056,
     kalmanTempBiasCapC: 6.4
   }),
   inversion: Object.freeze({
@@ -578,11 +618,12 @@ const SPEC_TR_44_ENGINE = Object.freeze({
     enclosureIndex: 0.78
   }),
   urbanHeatIsland: Object.freeze({
-    maxNocturnalUhiC: 2.9,
-    referenceUrbanFraction: 0.72,
+    maxNocturnalUhiC: 2.5,
+    referenceUrbanFraction: 0.76,
     coldBasinAirportIcaos: Object.freeze(["LTAT"])
   })
 } satisfies ProvinceEngineSpec);
 
-export const PROVINCE_SPEC_TR_44: ProvinceSpec = SPEC_TR_44_ENGINE;
+export const SPEC_TR_44: ProvinceSpec = SPEC_TR_44_ENGINE;
+export const PROVINCE_SPEC_TR_44: ProvinceSpec = SPEC_TR_44;
 export default PROVINCE_SPEC_TR_44;

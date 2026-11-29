@@ -13,12 +13,15 @@ const HYPSO_TR_60 = TR81_HYPSOMETRIC_PROFILES["TR-60"];
  *     Deep North Anatolian Fault depression sheltered by Canik Mountains, producing a mild
  *     micro-Mediterranean / Black Sea transition climate ~4–6°C warmer than Tokat Merkez in winter.
  *  2. Step 2 — Kazova – Tokat Merkez (611 m) – Turhal (528 m) Basin (`TR60_KAZOVA_YESILIRMAK_BASIN`):
- *     Enclosed Yeşilırmak alluvial valley where Tokat Airport (`LTAW`, ~558 m) experiences strong
- *     nocturnal radiation fog, persistent stratus trapping, and cold-pool inversions.
+ *     Enclosed Yeşilırmak alluvial valley where Tokat Airport (`LTAW` / `17087`, 558–559 m) sits on the
+ *     flat Kazova floor generating strong nocturnal radiation fog, frost, and stratus trapping, isolated
+ *     from Tokat Merkez (611–625 m urban valley mouth) via `urbanHeatIsland.coldBasinAirportIcaos: ["LTAW"]`
+ *     and `excludeFromCenterHeadline: true`.
  *  3. Step 3 — Zile (719 m) – Artova (1,180 m) – Çamlıbel Pass / Başçiftlik (1,414–2,050 m):
  *     Harsh Central Anatolian continental cold plateau (`TR60_ZILE_ARTOVA_CAMLIBEL_PLATEAU`) and
  *     Canik crest ski belt (`TR60_BASCIFTLIK_CANIK_CREST`) decoupled from Erbaa (`0.10` coupling).
- *  4. Calibration & METAR Alignment: `TIER_A_WMO` (`WMO 17086`) and `icaoWhitelist: ["LTAW"]`.
+ *  4. Calibration & METAR Alignment: `TIER_A_WMO` (`WMO 17086`), `waterBodies: []` (zero false DEK),
+ *     and `icaoWhitelist: ["LTAW"]`.
  */
 export const PROVINCE_SPEC_TR_60: ProvinceSpec = Object.freeze({
   provinceCode: "TR-60",
@@ -480,7 +483,13 @@ export const PROVINCE_SPEC_TR_60: ProvinceSpec = Object.freeze({
     minPlausibleMslpHpa: 970,
     maxPlausibleMslpHpa: 1056,
     kalmanTempBiasCapC: 6.2
+  }),
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.4,
+    referenceUrbanFraction: 0.64,
+    coldBasinAirportIcaos: Object.freeze(["LTAW"] as const)
   })
 });
 
+export const SPEC_TR_60: ProvinceSpec = PROVINCE_SPEC_TR_60;
 export default PROVINCE_SPEC_TR_60;

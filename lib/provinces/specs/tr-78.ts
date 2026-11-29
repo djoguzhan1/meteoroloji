@@ -9,17 +9,19 @@ const HYPSO_TR_78 = TR81_HYPSOMETRIC_PROFILES["TR-78"];
  * ATMOS v5.0 — Wave 3B (REG-09) Bespoke Microclimate Spec: TR-78 Karabük
  *
  * Key Physical Mechanisms:
- *  1. Araç – Soğanlı Confluence Deep V-Valley Industrial Bowl (`~259–280 m`):
- *     Extreme topographic enclosure (`0.84`) traps nocturnal radiative & industrial haze
- *     inversions in winter while driving intense daytime sensible heating in summer (`+44°C`).
+ *  1. Araç – Soğanlı Confluence Deep V-Valley Industrial Bowl (`~259–280 m`) & Urban Canopy (`urbanHeatIsland`):
+ *     Extreme topographic enclosure (`0.84`) traps nocturnal radiative & industrial haze/fog
+ *     inversions in winter (`urbanFraction: 0.74`) while driving intense daytime sensible heating
+ *     in summer (`+44..+45°C`).
  *  2. Safranbolu – Eflani – Ovacık Limestone Terraces (`485–1,155 m`):
- *     Upper Safranbolu (`485–581 m`) sits near/above the shallow V-valley inversion lid,
- *     while Eflani (`941 m`) and Ovacık (`1,155 m`) transition rapidly to cold snow plateaus.
- *  3. Yenice – Filyos Forest Gorge (`182 m`) Moisture Funneling & Keltepe Ski Summit (`1,850–2,000 m`):
+ *     Upper Karabük (`17077`, `485 m`) and Safranbolu (`17904`, `581 m`) sit near/above the shallow
+ *     `280 m` V-valley inversion lid (`excludeFromCenterHeadline: true`), while Eflani (`941 m`)
+ *     and Ovacık (`1,155 m`) transition rapidly to cold snow plateaus.
+ *  3. Yenice – Filyos Forest Gorge (`182 m`) Moisture Funneling & Keltepe Ski Summit (`1,680–2,000 m`):
  *     NW Karayel flow (`280°–20°`) channels humid Black Sea air up the Filyos/Yenice canyon directly
  *     onto the Keltepe (Karaağaç) alpine ridge (`maxPhysicalPeakM: 2,000 m`).
  */
-const SPEC_TR_78: ProvinceSpec = {
+export const SPEC_TR_78: ProvinceSpec = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-78",
   plateCode: 78,
   slug: "karabuk",
@@ -165,14 +167,15 @@ const SPEC_TR_78: ProvinceSpec = {
     },
     "17077": {
       stationId: 17077,
-      nameTr: "Karabük Üst Kuşak / Rasat",
+      nameTr: "Karabük Üst Kuşak / Rasat (485 m Kireçtaşı Basamağı)",
       lat: 41.2327,
       lon: 32.6294,
       demElevationM: 485,
       subBasinId: "safranbolu_eflani_ovacik_plateau",
       urbanFraction: 0.56,
       coldPoolSusceptibility: 0.46,
-      verticalStratumRole: "mid_slope"
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     },
     "17904": {
       stationId: 17904,
@@ -429,8 +432,13 @@ const SPEC_TR_78: ProvinceSpec = {
     minPlausibleMslpHpa: 978,
     maxPlausibleMslpHpa: 1046,
     kalmanTempBiasCapC: 4.0
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.5,
+    referenceUrbanFraction: 0.74,
+    coldBasinAirportIcaos: Object.freeze([] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_78: ProvinceSpec = Object.freeze(SPEC_TR_78);
+export const PROVINCE_SPEC_TR_78: ProvinceSpec = SPEC_TR_78;
 export default PROVINCE_SPEC_TR_78;

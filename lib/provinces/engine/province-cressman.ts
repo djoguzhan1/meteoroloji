@@ -1,6 +1,8 @@
 /**
- * ATMOS v5.0 — Wave 2 (ARC-03): 80-Province 3D Anisotropic Topographic Cressman,
- * Directional Orographic Barrier (Froude Foehn / Upslope / Rain-Shadow), Venturi Channel,
+ * ATMOS v5.0 — Wave 2A (ARC-03 / FİZİK-03): 80-Province 3D Anisotropic Topographic Cressman,
+ * 55-Gap-District Nearest-Compatible Sub-Basin Resolver (`<= 42 km` edge + `|Δz|/120`),
+ * True-Sea-Only Maritimity Index (`open_sea | inland_sea`), Center-Headline Station Quarantine
+ * (`<= 0.05x`), Directional Orographic Barrier (Foehn vs. Moist Upslope), Venturi Channel,
  * Oke (1987) UHI Canopy & Exponential Sea-Breeze Solver
  * File: lib/provinces/engine/province-cressman.ts
  *
@@ -14,12 +16,16 @@ import {
 } from "../../thermo-cape";
 import type {
   DirectionalBarrierRule,
+  ProvinceStationOverride,
   ProvinceZoneKind,
+  SubBasinDefinition,
   TrProvinceCode,
-  VenturiCorridorRule
+  VenturiCorridorRule,
+  WaterBodySpec
 } from "../types";
 import {
   angularDifferenceDeg,
+  classifyStepBarrierFoehnVsUpslope,
   computeProvinceLiveVerticalProfile,
   computeSectorAlignmentCos,
   haversineDistanceKm,
@@ -42,6 +48,15 @@ export interface ProvinceTargetPoint {
   coastalDistanceKm?: number;
 }
 
+export interface ResolvedProvinceTargetMetadata extends Required<ProvinceTargetPoint> {
+  /** Geodesic distance from `spec.primaryCenter` (km) */
+  distFromPrimaryCenterKm: number;
+  /** Physical sea-only maritimity index [0..1] at `spec.primaryCenter` (`open_sea | inland_sea` ONLY) */
+  centerSeaMaritimityIndex: number;
+  /** Physical sea-only maritimity index [0..1] at target point (`open_sea | inland_sea` ONLY) */
+  targetSeaMaritimityIndex: number;
+}
+
 export interface ProvinceAmbientDrivers {
   localHour: number;
   month?: number; // 1..12
@@ -49,6 +64,11 @@ export interface ProvinceAmbientDrivers {
   cloudCoverPct: number;
   wind850DirDeg?: number | null;
   wind850SpeedKmh?: number | null;
+  wind700DirDeg?: number | null;
+  wind700SpeedKmh?: number | null;
+  wind700Ms?: number | null;
+  temp850C?: number | null;
+  temp700C?: number | null;
   wind10mDirDeg?: number | null;
   wind10mSpeedKmh?: number | null;
   bruntVaisalaFreqS1?: number | null;
@@ -64,6 +84,8 @@ export interface DirectionalBarrierEffect {
   foehnRhDeltaPct: number;
   precipMultiplier: number;
   foehnBlockedByColdWedge: boolean;
+  isGenuineLeeFoehn: boolean;
+  isUpslopeOrographic: boolean;
 }
 
 export interface VenturiCorridorEffect {
@@ -124,6 +146,27 @@ function isFiniteNum(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }
 
+function resolveDriverWind700Kmh(
+  drivers: Pick<ProvinceAmbientDrivers, "wind700SpeedKmh" | "wind700Ms">
+): number | null {
+  if (isFiniteNum(drivers.wind700SpeedKmh)) return drivers.wind700SpeedKmh;
+  if (isFiniteNum(drivers.wind700Ms)) return drivers.wind700Ms * 3.6;
+  return null;
+}
+
+/**
+ * Dual-scale normalizer for `coastalFrictionalConvergenceBoost`:
+ * - Coastal provinces (`tr-07, 08, 48, 53, 61`, etc.) define additive boost ratios `0.06..0.34` -> `1.06..1.34`.
+ * - Eastern/inland provinces (`tr-25, 36`, etc.) define multiplicative factors `1.08..1.22` -> `1.08..1.22`.
+ */
+export function normalizeCoastalConvergenceBoost(
+  rawBoost: number | null | undefined
+): number {
+  const raw = isFiniteNum(rawBoost) ? rawBoost : 0;
+  const multBoost = raw > 0 && raw < 0.8 ? 1.0 + raw : Math.max(1.0, raw);
+  return multBoost;
+}
+
 function bearingDeg(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const toRad = (d: number) => (d * Math.PI) / 180;
   const y = Math.sin(toRad(lon2 - lon1)) * Math.cos(toRad(lat2));
@@ -134,12 +177,239 @@ function bearingDeg(lat1: number, lon1: number, lat2: number, lon2: number): num
 }
 
 /**
- * Resolves missing target sub-basin, zone, urbanFraction, and coastal distance from `ProvinceSpec`.
+ * Returns `true` ONLY for genuine marine sea bodies (`open_sea` or `inland_sea`: Black Sea,
+ * Sea of Marmara, Turkish Straits, Aegean Sea, Mediterranean Sea).
+ * Strictly excludes freshwater lakes, dam reservoirs, and alkaline/soda lakes (`fresh_lake`,
+ * `alkaline_lake`, `lake_fresh`, `lake_soda`, `dam_reservoir`, etc.).
+ */
+export function isTrueMarineWaterBody(
+  wb: Pick<WaterBodySpec, "kind"> | { readonly kind?: string }
+): boolean {
+  return wb.kind === "open_sea" || wb.kind === "inland_sea";
+}
+
+/**
+ * Geodesic distance (km) from `(lat, lon)` to the nearest boundary edge of a sub-basin
+ * bounding box / polygon (`0` when `(lat, lon)` lies inside `[minLat..maxLat] x [minLon..maxLon]`).
+ */
+export function computeSubBasinEdgeDistanceKm(
+  lat: number,
+  lon: number,
+  bbox: SubBasinDefinition["polygonOrBbox"]
+): number {
+  const clampedLat = clamp(lat, bbox.minLat, bbox.maxLat);
+  const clampedLon = clamp(lon, bbox.minLon, bbox.maxLon);
+  if (lat === clampedLat && lon === clampedLon) {
+    return 0;
+  }
+  return haversineDistanceKm(lat, lon, clampedLat, clampedLon);
+}
+
+/**
+ * Computes the physical marine maritimity index `m(r) in [0, 1]` at point `r`:
+ *   m(r) = max_{w in open_sea | inland_sea} exp(-d_w(r) / L_coast(w)) * B_topo(r, w)
+ *
+ * Strictly zero (`0`) for all landlocked provinces and all inland freshwater, dam-reservoir,
+ * and alkaline/soda water bodies (Keban, Atatürk, Karakaya, Ilısu, Hirfanlı, Beyşehir, Eğirdir,
+ * Burdur, Salda, Tuz Gölü, Van Gölü, Çıldır, Hazar, Sapanca, etc.).
+ */
+export function computeProvinceSeaMaritimityIndex(
+  spec: ProvinceEngineSpec,
+  point: {
+    lat: number;
+    lon: number;
+    elevationM: number;
+    subBasinId?: string;
+    explicitCoastalDistanceKm?: number;
+  }
+): number {
+  const marineBodies = spec.waterBodies.filter(isTrueMarineWaterBody);
+  if (marineBodies.length === 0) {
+    return 0;
+  }
+
+  const coastPoints: Array<{ lat: number; lon: number }> = [
+    ...spec.curatedSubLocations
+      .filter((c) => c.role === "coast")
+      .map((c) => ({ lat: c.lat, lon: c.lon })),
+    ...spec.stencil9Points
+      .filter((p) => p.role === "marine_upwind")
+      .map((p) => ({ lat: p.lat, lon: p.lon }))
+  ];
+  if (spec.seaBreeze?.coastReferenceCoord) {
+    coastPoints.push(spec.seaBreeze.coastReferenceCoord);
+  }
+
+  const primaryCenterBasin = spec.subBasins.find(
+    (sb) => sb.id === spec.primaryCenter.subBasinId
+  );
+  if (
+    primaryCenterBasin &&
+    (primaryCenterBasin.defaultZone === "coastal_marine" ||
+      primaryCenterBasin.defaultZone === "peninsula_exposed" ||
+      primaryCenterBasin.defaultZone === "strait_corridor") &&
+    spec.primaryCenter.demVerifiedElevationM <= 150
+  ) {
+    coastPoints.push({
+      lat: spec.primaryCenter.lat,
+      lon: spec.primaryCenter.lon
+    });
+  }
+
+  let bestMaritimity = 0;
+
+  for (const wb of marineBodies) {
+    const lCoastKm = clamp(
+      (wb.seaBreezeSpec?.maxInlandPenetrationKm ?? 36) * 0.85,
+      20,
+      55
+    );
+
+    // 1. Estimate shoreline distance d_w(r) to this marine body
+    const offshoreOffsetKm = wb.kind === "inland_sea" ? 5.0 : 10.0;
+    let distToShoreKm = Math.max(
+      0,
+      haversineDistanceKm(
+        point.lat,
+        point.lon,
+        wb.sampleCoord.lat,
+        wb.sampleCoord.lon
+      ) - offshoreOffsetKm
+    );
+
+    // Refine with littoral coastal sub-basins strongly coupled to `wb`
+    let anchorCoastBasinId = "";
+    let anchorCoastWeight = -1;
+    for (const [sbId, w] of Object.entries(wb.subBasinInfluenceWeights)) {
+      if (w > anchorCoastWeight) {
+        anchorCoastWeight = w;
+        anchorCoastBasinId = sbId;
+      }
+    }
+
+    for (const sb of spec.subBasins) {
+      const wInf = wb.subBasinInfluenceWeights[sb.id];
+      const isLittoralZone =
+        sb.defaultZone === "coastal_marine" ||
+        sb.defaultZone === "peninsula_exposed" ||
+        sb.defaultZone === "strait_corridor";
+      if (!isLittoralZone) continue;
+      if (wInf !== undefined && wInf < 0.75) continue;
+
+      const edgeKm = computeSubBasinEdgeDistanceKm(
+        point.lat,
+        point.lon,
+        sb.polygonOrBbox
+      );
+      const littoralDistEstKm =
+        edgeKm === 0
+          ? clamp(Math.max(0, point.elevationM - 20) / 40, 0, 12)
+          : edgeKm + 2.5;
+      distToShoreKm = Math.min(distToShoreKm, littoralDistEstKm);
+    }
+
+    // Refine with curated shoreline reference points associated with this basin/sea
+    for (const cp of coastPoints) {
+      const cpToSampleKm = haversineDistanceKm(
+        cp.lat,
+        cp.lon,
+        wb.sampleCoord.lat,
+        wb.sampleCoord.lon
+      );
+      if (marineBodies.length === 1 || cpToSampleKm <= 110) {
+        distToShoreKm = Math.min(
+          distToShoreKm,
+          haversineDistanceKm(point.lat, point.lon, cp.lat, cp.lon)
+        );
+      }
+    }
+
+    if (
+      isFiniteNum(point.explicitCoastalDistanceKm) &&
+      point.explicitCoastalDistanceKm >= 0
+    ) {
+      distToShoreKm = Math.min(distToShoreKm, point.explicitCoastalDistanceKm);
+    }
+
+    // 2. Topographic barrier & elevation boundary-layer damping B_topo(r, w)
+    const sbId = point.subBasinId;
+    const explicitInf = sbId ? wb.subBasinInfluenceWeights[sbId] : undefined;
+    const matrixCoup =
+      sbId && anchorCoastBasinId
+        ? sbId === anchorCoastBasinId
+          ? 1.0
+          : spec.barrierCouplingMatrix[sbId]?.[anchorCoastBasinId] ?? 0.45
+        : 0.75;
+
+    const barrierDamping =
+      explicitInf !== undefined
+        ? clamp(explicitInf, 0, 1) *
+          (sbId === anchorCoastBasinId
+            ? 1.0
+            : clamp(0.55 + 0.45 * matrixCoup, 0.25, 1.0))
+        : clamp(matrixCoup, 0, 1);
+
+    const zAboveSeaM = Math.max(0, point.elevationM - wb.surfaceElevationM);
+    const verticalMblDamping =
+      zAboveSeaM <= 250 ? 1.0 : Math.exp(-(zAboveSeaM - 250) / 900);
+
+    const mBody =
+      Math.exp(-distToShoreKm / lCoastKm) * barrierDamping * verticalMblDamping;
+    if (mBody > bestMaritimity) {
+      bestMaritimity = mBody;
+    }
+  }
+
+  return Number(clamp(bestMaritimity, 0, 1).toFixed(4));
+}
+
+function resolveStationOverride(
+  spec: ProvinceEngineSpec,
+  obs: Pick<ProvinceLiveStationObs, "stationId" | "icaoId">
+): ProvinceStationOverride | undefined {
+  const rawKey = String(obs.stationId);
+  const direct = spec.stationOverrides[rawKey];
+  if (direct) return direct;
+
+  if (obs.icaoId) {
+    const byIcao =
+      spec.stationOverrides[obs.icaoId] ??
+      spec.stationOverrides[obs.icaoId.toUpperCase()];
+    if (byIcao) return byIcao;
+  }
+
+  if (rawKey.toUpperCase().startsWith("ICAO_")) {
+    const stripped = rawKey.slice(5);
+    return (
+      spec.stationOverrides[stripped] ??
+      spec.stationOverrides[stripped.toUpperCase()]
+    );
+  }
+  return undefined;
+}
+
+/**
+ * Resolves missing target sub-basin, zone, urbanFraction, coastal distance, `distFromPrimaryCenterKm`,
+ * and true-sea maritimity indices (`centerSeaMaritimityIndex`, `targetSeaMaritimityIndex`) from `ProvinceSpec`.
+ *
+ * When `(lat, lon, elevationM)` falls outside every `subBasin.polygonOrBbox` (the 55 gap districts),
+ * evaluates `edgeDistKm + |elevationM - midElev| / 120` across `spec.subBasins` and assigns the target
+ * to the most compatible sub-basin within `edgeDistKm <= 42 km`.
  */
 export function resolveProvinceTargetMetadata(
   spec: ProvinceEngineSpec,
   rawTarget: ProvinceTargetPoint
-): Required<ProvinceTargetPoint> {
+): ResolvedProvinceTargetMetadata {
+  const distToCenterKm = haversineDistanceKm(
+    rawTarget.lat,
+    rawTarget.lon,
+    spec.primaryCenter.lat,
+    spec.primaryCenter.lon
+  );
+  const centerElevDiffM = Math.abs(
+    rawTarget.elevationM - spec.primaryCenter.demVerifiedElevationM
+  );
+
   let matchedSubBasinId = rawTarget.subBasinId ?? "";
   let matchedZone: ProvinceZoneKind | undefined = rawTarget.zone;
   let matchedUrban = rawTarget.urbanFraction;
@@ -148,16 +418,22 @@ export function resolveProvinceTargetMetadata(
   const needZone = !matchedZone;
   const needUrban = matchedUrban === undefined;
 
-  if (needSubBasin || needZone || needUrban) {
-    const centerDistKm = haversineDistanceKm(
-      rawTarget.lat,
-      rawTarget.lon,
-      spec.primaryCenter.lat,
-      spec.primaryCenter.lon
-    );
-    const centerElevDiffM = Math.abs(rawTarget.elevationM - spec.primaryCenter.demVerifiedElevationM);
+  if (!needSubBasin && (needZone || needUrban)) {
+    const explicitBasin = spec.subBasins.find((s) => s.id === matchedSubBasinId);
+    if (explicitBasin) {
+      if (needZone) matchedZone = explicitBasin.defaultZone;
+      if (needUrban) {
+        matchedUrban =
+          explicitBasin.id === spec.primaryCenter.subBasinId &&
+          distToCenterKm <= 2.2 &&
+          centerElevDiffM <= 75
+            ? spec.primaryCenter.urbanFraction
+            : explicitBasin.defaultUrbanFraction;
+      }
+    }
+  } else if (needSubBasin || needZone || needUrban) {
     const centerBasin =
-      centerDistKm <= 2.2 && centerElevDiffM <= 75
+      distToCenterKm <= 2.2 && centerElevDiffM <= 75
         ? spec.subBasins.find((s) => s.id === spec.primaryCenter.subBasinId)
         : undefined;
 
@@ -165,32 +441,70 @@ export function resolveProvinceTargetMetadata(
       if (needSubBasin) matchedSubBasinId = centerBasin.id;
       if (needZone) matchedZone = centerBasin.defaultZone;
       if (needUrban) matchedUrban = spec.primaryCenter.urbanFraction;
-    } else {
-      let bestScore = Infinity;
+    } else if (spec.subBasins.length > 0) {
+      // Pass 1: Direct bounding-box / polygon hits (`edgeDistKm === 0`)
+      let bestInBox: SubBasinDefinition | undefined;
+      let bestInBoxScore = Infinity;
+
+      // Pass 2: 55-gap-district nearest-compatible fallback (`edgeDistKm <= 42 km`)
+      // Score: `edgeDistKm + |elev - midElev| / 120`
+      let bestGapWithin42: SubBasinDefinition | undefined;
+      let bestGapWithin42Score = Infinity;
+      let bestGapAny: SubBasinDefinition | undefined;
+      let bestGapAnyScore = Infinity;
+
       for (const sb of spec.subBasins) {
         const b = sb.polygonOrBbox;
-        const inBox =
-          rawTarget.lat >= b.minLat &&
-          rawTarget.lat <= b.maxLat &&
-          rawTarget.lon >= b.minLon &&
-          rawTarget.lon <= b.maxLon;
-        const cLat = 0.5 * (b.minLat + b.maxLat);
-        const cLon = 0.5 * (b.minLon + b.maxLon);
-        const distKm = haversineDistanceKm(rawTarget.lat, rawTarget.lon, cLat, cLon);
+        const edgeDistKm = computeSubBasinEdgeDistanceKm(
+          rawTarget.lat,
+          rawTarget.lon,
+          b
+        );
         const [zLo, zHi] = sb.elevationRangeM;
-        const elevOutM =
-          rawTarget.elevationM < zLo
-            ? zLo - rawTarget.elevationM
-            : rawTarget.elevationM > zHi
-              ? rawTarget.elevationM - zHi
-              : 0;
-        const score = (inBox ? 0 : 35) + distKm * 0.5 + elevOutM * 0.04;
-        if (score < bestScore) {
-          bestScore = score;
-          if (needSubBasin) matchedSubBasinId = sb.id;
-          if (needZone) matchedZone = sb.defaultZone;
-          if (needUrban) matchedUrban = sb.defaultUrbanFraction;
+        const midElev = 0.5 * (zLo + zHi);
+        const elevMidPenalty = Math.abs(rawTarget.elevationM - midElev) / 120;
+
+        if (edgeDistKm === 0) {
+          const cLat = 0.5 * (b.minLat + b.maxLat);
+          const cLon = 0.5 * (b.minLon + b.maxLon);
+          const centroidDistKm = haversineDistanceKm(
+            rawTarget.lat,
+            rawTarget.lon,
+            cLat,
+            cLon
+          );
+          const elevOutM =
+            rawTarget.elevationM < zLo
+              ? zLo - rawTarget.elevationM
+              : rawTarget.elevationM > zHi
+                ? rawTarget.elevationM - zHi
+                : 0;
+          const inBoxScore =
+            elevOutM * 0.08 + elevMidPenalty + centroidDistKm * 0.25;
+          if (inBoxScore < bestInBoxScore) {
+            bestInBoxScore = inBoxScore;
+            bestInBox = sb;
+          }
+        } else {
+          const gapScore = edgeDistKm + elevMidPenalty;
+          if (edgeDistKm <= 42.0 && gapScore < bestGapWithin42Score) {
+            bestGapWithin42Score = gapScore;
+            bestGapWithin42 = sb;
+          }
+          if (gapScore < bestGapAnyScore) {
+            bestGapAnyScore = gapScore;
+            bestGapAny = sb;
+          }
         }
+      }
+
+      const winningBasin = bestInBox ?? bestGapWithin42;
+      if (winningBasin) {
+        if (needSubBasin) matchedSubBasinId = winningBasin.id;
+        if (needZone) matchedZone = winningBasin.defaultZone;
+        if (needUrban) matchedUrban = winningBasin.defaultUrbanFraction;
+      } else if (bestGapAny && needSubBasin) {
+        matchedSubBasinId = bestGapAny.id;
       }
     }
   }
@@ -199,27 +513,25 @@ export function resolveProvinceTargetMetadata(
     matchedSubBasinId = spec.primaryCenter.subBasinId;
   }
 
-  const distToCenterKm = haversineDistanceKm(
-    rawTarget.lat,
-    rawTarget.lon,
-    spec.primaryCenter.lat,
-    spec.primaryCenter.lon
-  );
   if (matchedUrban === undefined) {
     matchedUrban =
       distToCenterKm <= 6
         ? spec.primaryCenter.urbanFraction
-        : Math.max(0.12, spec.primaryCenter.urbanFraction * Math.exp(-distToCenterKm / 18));
+        : Math.max(
+            0.12,
+            spec.primaryCenter.urbanFraction * Math.exp(-distToCenterKm / 18)
+          );
   }
 
   if (!matchedZone) {
     const floorM = spec.inversionAndWedgeSpec.basinFloorElevationM;
+    const hasMarineSea = spec.waterBodies.some(isTrueMarineWaterBody);
     matchedZone =
       rawTarget.elevationM >= floorM + 1100
         ? "alpine_summit"
         : rawTarget.elevationM >= floorM + 450
           ? "mountain_slope"
-          : rawTarget.elevationM <= 45 && spec.waterBodies.length > 0
+          : rawTarget.elevationM <= 45 && hasMarineSea
             ? "coastal_marine"
             : "urban_plain";
   }
@@ -263,6 +575,22 @@ export function resolveProvinceTargetMetadata(
       matchedZone === "strait_corridor" ||
       (coastalDistanceKm <= 12 && rawTarget.elevationM <= 120));
 
+  const centerSeaMaritimityIndex = computeProvinceSeaMaritimityIndex(spec, {
+    lat: spec.primaryCenter.lat,
+    lon: spec.primaryCenter.lon,
+    elevationM: spec.primaryCenter.demVerifiedElevationM,
+    subBasinId: spec.primaryCenter.subBasinId
+  });
+  const targetSeaMaritimityIndex = computeProvinceSeaMaritimityIndex(spec, {
+    lat: rawTarget.lat,
+    lon: rawTarget.lon,
+    elevationM: rawTarget.elevationM,
+    subBasinId: matchedSubBasinId,
+    explicitCoastalDistanceKm: isFiniteNum(rawTarget.coastalDistanceKm)
+      ? rawTarget.coastalDistanceKm
+      : undefined
+  });
+
   return {
     lat: rawTarget.lat,
     lon: rawTarget.lon,
@@ -271,14 +599,18 @@ export function resolveProvinceTargetMetadata(
     zone: matchedZone,
     urbanFraction: clamp(matchedUrban, 0, 1),
     isCoastal,
-    coastalDistanceKm
+    coastalDistanceKm,
+    distFromPrimaryCenterKm: Number(distToCenterKm.toFixed(3)),
+    centerSeaMaritimityIndex,
+    targetSeaMaritimityIndex
   };
 }
 
 /**
  * Disambiguates windward vs. leeward side when a single `DirectionalBarrierRule` declares
- * overlapping wind sectors for both `foehnSpec` and `upslopeSpec` (e.g., Kaz Dağları where
- * southerly flow simultaneously causes upslope rain on Ayvacık and lee Foehn on Bayramiç).
+ * overlapping wind sectors for `foehnSpec` / `rainShadowSpec` and `upslopeSpec` (e.g., Kaz Dağları
+ * where southerly flow simultaneously causes upslope rain on Ayvacık and lee Foehn on Bayramiç,
+ * or coastal ridges where onshore upslope must never self-shadow).
  */
 function isTargetOnWindwardSideWhenOverlapping(
   spec: ProvinceEngineSpec,
@@ -288,16 +620,23 @@ function isTargetOnWindwardSideWhenOverlapping(
     return true;
   }
   const windwardPts = spec.stencil9Points.filter(
-    (p) => p.role === "foehn_windward" || p.role === "orographic_wall" || p.role === "marine_upwind"
+    (p) =>
+      p.role === "foehn_windward" ||
+      p.role === "orographic_wall" ||
+      p.role === "marine_upwind"
   );
   const leePts = spec.stencil9Points.filter((p) => p.role === "lee_shadow");
 
   if (windwardPts.length > 0 && leePts.length > 0) {
     const minWindwardKm = Math.min(
-      ...windwardPts.map((p) => haversineDistanceKm(target.lat, target.lon, p.lat, p.lon))
+      ...windwardPts.map((p) =>
+        haversineDistanceKm(target.lat, target.lon, p.lat, p.lon)
+      )
     );
     const minLeeKm = Math.min(
-      ...leePts.map((p) => haversineDistanceKm(target.lat, target.lon, p.lat, p.lon))
+      ...leePts.map((p) =>
+        haversineDistanceKm(target.lat, target.lon, p.lat, p.lon)
+      )
     );
     return minWindwardKm < minLeeKm;
   }
@@ -309,8 +648,8 @@ function isTargetOnWindwardSideWhenOverlapping(
  * Evaluates directional orographic barrier rules (Amanos, Toroslar, Kaçkar, Zigana, Spil,
  * Bozdağ, Kaz, Istranca, Yıldız, Samanlı, Küre, Ilgaz, Munzur, etc.) via Mountain Froude Number:
  *   Fr = U_perp / (N * H_eff)
- * Preserves full wind-direction asymmetry (e.g., Antalya northerly Toros Foehn vs southerly
- * Mediterranean flood upslope; Rize southerly Kaçkar Foehn vs NW Black Sea convergence).
+ * Preserves full wind-direction asymmetry and explicitly flags genuine leeward dry Foehn vs.
+ * windward moist orographic upslope (`isGenuineLeeFoehn` / `isUpslopeOrographic`).
  */
 export function applyDirectionalBarrierRules(params: {
   spec: ProvinceEngineSpec;
@@ -323,12 +662,45 @@ export function applyDirectionalBarrierRules(params: {
       ? spec.barriers
       : spec.directionalBarriers ?? [];
 
-  const windDir = drivers.wind850DirDeg ?? drivers.wind10mDirDeg ?? null;
-  const windSpeedKmh =
-    drivers.wind850SpeedKmh ??
-    (isFiniteNum(drivers.wind10mSpeedKmh) ? drivers.wind10mSpeedKmh * 1.4 : null);
+  const effWind700Kmh = resolveDriverWind700Kmh(drivers);
+  const isHighElevation1450 =
+    target.elevationM >= 1450 || spec.primaryCenter.demVerifiedElevationM >= 1450;
 
-  if (rules.length === 0 || !isFiniteNum(windDir) || !isFiniteNum(windSpeedKmh) || windSpeedKmh <= 1) {
+  const anyApplicableHighCrest = rules.some((r) => {
+    const subBasins = r.applicableSubBasins ?? [];
+    if (
+      subBasins.length > 0 &&
+      target.subBasinId &&
+      !subBasins.includes(target.subBasinId)
+    ) {
+      return false;
+    }
+    return r.crestPressureHpa !== undefined && r.crestPressureHpa <= 750;
+  });
+
+  const fallbackWindDir = isHighElevation1450
+    ? (drivers.wind700DirDeg ??
+      drivers.wind850DirDeg ??
+      drivers.wind10mDirDeg ??
+      null)
+    : (drivers.wind850DirDeg ??
+      drivers.wind700DirDeg ??
+      drivers.wind10mDirDeg ??
+      null);
+  const fallbackWindSpeedKmh = isHighElevation1450
+    ? (effWind700Kmh ??
+      drivers.wind850SpeedKmh ??
+      (isFiniteNum(drivers.wind10mSpeedKmh) ? drivers.wind10mSpeedKmh * 1.4 : null))
+    : (drivers.wind850SpeedKmh ??
+      effWind700Kmh ??
+      (isFiniteNum(drivers.wind10mSpeedKmh) ? drivers.wind10mSpeedKmh * 1.4 : null));
+
+  if (
+    rules.length === 0 ||
+    !isFiniteNum(fallbackWindDir) ||
+    !isFiniteNum(fallbackWindSpeedKmh) ||
+    fallbackWindSpeedKmh <= 1
+  ) {
     return {
       activeBarrierIds: [],
       activeRegime: "NEUTRAL",
@@ -336,31 +708,38 @@ export function applyDirectionalBarrierRules(params: {
       foehnTempDeltaC: 0,
       foehnRhDeltaPct: 0,
       precipMultiplier: 1.0,
-      foehnBlockedByColdWedge: false
+      foehnBlockedByColdWedge: false,
+      isGenuineLeeFoehn: false,
+      isUpslopeOrographic: false
     };
   }
 
-  // Shallow Balkan / continental cold-wedge guard (e.g., Thrace Edirne surface Karayel under 850 hPa Lodos)
+  // Shallow Balkan / continental cold-wedge guard (e.g., Thrace Edirne surface Karayel under 850 hPa Lodos;
+  // above >= 1450 m or crestPressureHpa <= 750, 850 hPa is subterranean so 700 hPa is preferred)
   const wedgeRule = spec.inversionAndWedgeSpec?.shallowColdWedgeRule;
+  const wedgeRefUpperDir =
+    (isHighElevation1450 || anyApplicableHighCrest) &&
+    isFiniteNum(drivers.wind700DirDeg)
+      ? drivers.wind700DirDeg
+      : fallbackWindDir;
   let foehnBlockedByColdWedge = false;
   if (
     wedgeRule &&
     isFiniteNum(drivers.wind10mDirDeg) &&
-    isFiniteNum(drivers.wind850DirDeg)
+    isFiniteNum(wedgeRefUpperDir)
   ) {
     const sfcInCold = computeSectorAlignmentCos(
       drivers.wind10mDirDeg,
       wedgeRule.surfaceColdSectorDeg.fromDeg,
       wedgeRule.surfaceColdSectorDeg.toDeg
     ).inside;
-    const shearDeg = angularDifferenceDeg(drivers.wind10mDirDeg, drivers.wind850DirDeg);
+    const shearDeg = angularDifferenceDeg(drivers.wind10mDirDeg, wedgeRefUpperDir);
     if (sfcInCold && shearDeg >= wedgeRule.minWindShearVs850Deg) {
       foehnBlockedByColdWedge = true;
     }
   }
 
   const bruntVaisala = clamp(drivers.bruntVaisalaFreqS1 ?? 0.0108, 0.0045, 0.025);
-  const windMs = Math.max(0, windSpeedKmh) / 3.6;
 
   const activeBarrierIds: string[] = [];
   let bestFroude = 0;
@@ -378,6 +757,19 @@ export function applyDirectionalBarrierRules(params: {
     ) {
       continue;
     }
+
+    const prefers700 =
+      isHighElevation1450 ||
+      (rule.crestPressureHpa !== undefined && rule.crestPressureHpa <= 750);
+    const windDir =
+      prefers700 && isFiniteNum(drivers.wind700DirDeg)
+        ? drivers.wind700DirDeg
+        : fallbackWindDir;
+    const windSpeedKmh =
+      prefers700 && isFiniteNum(effWind700Kmh)
+        ? effWind700Kmh
+        : fallbackWindSpeedKmh;
+    const windMs = Math.max(0, windSpeedKmh) / 3.6;
 
     const hEffM = Math.max(250, rule.effectiveBarrierHeightM);
     const denom = Math.max(1.5, bruntVaisala * hEffM);
@@ -398,9 +790,9 @@ export function applyDirectionalBarrierRules(params: {
           )
         : { inside: false, alignment: 0, angularOffsetDeg: 180 };
 
+      const targetOnWindward = isTargetOnWindwardSideWhenOverlapping(spec, target);
       const bothSectorsOverlap = fAlign.inside && uAlign.inside;
-      const preferWindwardUpslope =
-        bothSectorsOverlap && isTargetOnWindwardSideWhenOverlapping(spec, target);
+      const preferWindwardUpslope = bothSectorsOverlap && targetOnWindward;
 
       // 1) Leeward Foehn warming & drying
       if (
@@ -460,8 +852,9 @@ export function applyDirectionalBarrierRules(params: {
         }
       }
 
-      // 2) Lee Rain-Shadow check (skipped if target is on the windward side of an overlapping rule)
-      if (rule.rainShadowSpec && !preferWindwardUpslope) {
+      // 2) Lee Rain-Shadow check (never self-shadows a windward coastal/mountain target inside its own upslope sector)
+      const skipSelfShadowOnWindward = uAlign.inside && targetOnWindward;
+      if (rule.rainShadowSpec && !preferWindwardUpslope && !skipSelfShadowOnWindward) {
         const rsAlign = computeSectorAlignmentCos(
           windDir,
           rule.rainShadowSpec.shadowedWindFromSectorDeg.fromDeg,
@@ -480,31 +873,44 @@ export function applyDirectionalBarrierRules(params: {
       }
 
       // 3) Windward Upslope Orographic Enhancement (never suppresses flood rain on onshore flow!)
-      if (uAlign.inside && (!bothSectorsOverlap || preferWindwardUpslope || activeRegime !== "FOEHN_LEE")) {
+      if (
+        uAlign.inside &&
+        (!bothSectorsOverlap || preferWindwardUpslope || activeRegime !== "FOEHN_LEE")
+      ) {
         const uPerpMs = windMs * uAlign.alignment;
         const fr = uPerpMs / denom;
         bestFroude = Math.max(bestFroude, fr);
 
-        if (uPerpMs >= rule.upslopeSpec.minOnshoreOrUpslopeSpeedMs && activeRegime !== "FOEHN_LEE") {
+        if (
+          uPerpMs >= rule.upslopeSpec.minOnshoreOrUpslopeSpeedMs &&
+          activeRegime !== "FOEHN_LEE"
+        ) {
           const speedRamp = clamp(
             (uPerpMs - rule.upslopeSpec.minOnshoreOrUpslopeSpeedMs + 3.0) / 11.0,
             0.25,
             1.0
           );
+          const rawBoost = isFiniteNum(rule.upslopeSpec.coastalFrictionalConvergenceBoost)
+            ? rule.upslopeSpec.coastalFrictionalConvergenceBoost
+            : 0;
+          const multBoost =
+            rawBoost > 0 && rawBoost < 0.8 ? 1.0 + rawBoost : Math.max(1.0, rawBoost);
           const coastBoost = target.isCoastal
-            ? Math.max(1.0, rule.upslopeSpec.coastalFrictionalConvergenceBoost)
-            : 1.0 + 0.35 * Math.max(0, rule.upslopeSpec.coastalFrictionalConvergenceBoost - 1.0);
+            ? multBoost
+            : 1.0 + 0.35 * Math.max(0, multBoost - 1.0);
           const rawMult =
             1.0 +
             (rule.upslopeSpec.maxPrecipMultiplierCap - 1.0) *
               speedRamp *
               uAlign.alignment *
-              clamp(coastBoost / 1.15, 0.85, 1.25);
+              clamp(coastBoost, 1.0, 1.45);
           const mult = clamp(rawMult, 1.05, rule.upslopeSpec.maxPrecipMultiplierCap);
 
           if (mult > precipMultiplier) {
             precipMultiplier = mult;
             activeRegime = "UPSLOPE_OROGRAPHIC";
+            foehnTempDeltaC = 0;
+            foehnRhDeltaPct = 0;
             if (!activeBarrierIds.includes(rule.id)) activeBarrierIds.push(rule.id);
           }
         }
@@ -537,7 +943,10 @@ export function applyDirectionalBarrierRules(params: {
               activeRegime = "FOEHN_LEE";
             }
             if (isFiniteNum(rule.rainShadowMultiplier)) {
-              precipMultiplier = Math.min(precipMultiplier, clamp(rule.rainShadowMultiplier, 0.15, 1.0));
+              precipMultiplier = Math.min(
+                precipMultiplier,
+                clamp(rule.rainShadowMultiplier, 0.15, 1.0)
+              );
             }
             activeBarrierIds.push(rule.id);
           }
@@ -556,11 +965,29 @@ export function applyDirectionalBarrierRules(params: {
           if (uPerpMs >= 4.0 && activeRegime !== "FOEHN_LEE") {
             const capMult = rule.upslopePrecipMultiplier ?? 1.85;
             const ramp = clamp((uPerpMs - 3.0) / 10.0, 0.25, 1.0);
+            const rawBoost = isFiniteNum(rule.coastalConvergenceBoost)
+              ? rule.coastalConvergenceBoost
+              : 0;
+            const multBoost =
+              rawBoost > 0 && rawBoost < 0.8 ? 1.0 + rawBoost : Math.max(1.0, rawBoost);
+            const aliasCoastBoost = target.isCoastal
+              ? multBoost
+              : 1.0 + 0.35 * Math.max(0, multBoost - 1.0);
             precipMultiplier = Math.max(
               precipMultiplier,
-              clamp(1 + (capMult - 1) * ramp * uAlign.alignment, 1.05, capMult)
+              clamp(
+                1 +
+                  (capMult - 1) *
+                    ramp *
+                    uAlign.alignment *
+                    clamp(aliasCoastBoost, 1.0, 1.45),
+                1.05,
+                capMult
+              )
             );
             activeRegime = "UPSLOPE_OROGRAPHIC";
+            foehnTempDeltaC = 0;
+            foehnRhDeltaPct = 0;
             if (!activeBarrierIds.includes(rule.id)) activeBarrierIds.push(rule.id);
           }
         }
@@ -568,14 +995,31 @@ export function applyDirectionalBarrierRules(params: {
     }
   }
 
+  const roundedTempDeltaC = Number(foehnTempDeltaC.toFixed(2));
+  const roundedRhDeltaPct = Number(foehnRhDeltaPct.toFixed(1));
+  const roundedPrecipMult = Number(precipMultiplier.toFixed(3));
+
+  const regimeFlags = classifyStepBarrierFoehnVsUpslope({
+    precipMultiplier: roundedPrecipMult,
+    foehnTempDeltaC: roundedTempDeltaC,
+    foehnBlockedByColdWedge,
+    activeRegime
+  });
+
+  if (regimeFlags.isUpslopeOrographic && activeRegime !== "UPSLOPE_OROGRAPHIC") {
+    activeRegime = "UPSLOPE_OROGRAPHIC";
+  }
+
   return {
     activeBarrierIds,
     activeRegime,
     froudeNumber: Number(bestFroude.toFixed(3)),
-    foehnTempDeltaC: Number(foehnTempDeltaC.toFixed(2)),
-    foehnRhDeltaPct: Number(foehnRhDeltaPct.toFixed(1)),
-    precipMultiplier: Number(precipMultiplier.toFixed(3)),
-    foehnBlockedByColdWedge
+    foehnTempDeltaC: regimeFlags.isUpslopeOrographic ? 0 : roundedTempDeltaC,
+    foehnRhDeltaPct: regimeFlags.isUpslopeOrographic ? 0 : roundedRhDeltaPct,
+    precipMultiplier: roundedPrecipMult,
+    foehnBlockedByColdWedge,
+    isGenuineLeeFoehn: regimeFlags.isGenuineLeeFoehn,
+    isUpslopeOrographic: regimeFlags.isUpslopeOrographic
   };
 }
 
@@ -684,9 +1128,22 @@ export function computeProvinceMicroclimateOffsetC(params: {
   const h = ((drivers.localHour % 24) + 24) % 24;
   const month = clamp(drivers.month ?? 6, 1, 12);
 
+  const isHighElevation1450 =
+    target.elevationM >= 1450 || spec.primaryCenter.demVerifiedElevationM >= 1450;
+  const effWind700Kmh = resolveDriverWind700Kmh(drivers);
+  const preferredUpperWindSpeedKmh = isHighElevation1450
+    ? (effWind700Kmh ?? drivers.wind850SpeedKmh ?? 12)
+    : (drivers.wind850SpeedKmh ?? effWind700Kmh ?? 12);
+  const preferredUpperWindDirDeg = isHighElevation1450
+    ? (drivers.wind700DirDeg ?? drivers.wind850DirDeg ?? null)
+    : (drivers.wind850DirDeg ?? drivers.wind700DirDeg ?? null);
+
   const cloudFrac = clamp(drivers.cloudCoverPct / 100, 0, 1);
   const clearSkyFactor = Math.max(0.1, 1 - 0.82 * cloudFrac * cloudFrac);
-  const windKmh = Math.max(0, drivers.wind10mSpeedKmh ?? (drivers.wind850SpeedKmh ?? 12) * 0.55);
+  const windKmh = Math.max(
+    0,
+    drivers.wind10mSpeedKmh ?? preferredUpperWindSpeedKmh * 0.55
+  );
   const windMs = windKmh / 3.6;
   const calmDamping = 1 / Math.sqrt(1 + (windMs / 2.4) ** 2);
 
@@ -709,7 +1166,9 @@ export function computeProvinceMicroclimateOffsetC(params: {
   const urbanDiff = target.urbanFraction - refUrban;
 
   const coldAirportSet = new Set(
-    (spec.urbanHeatIsland?.coldBasinAirportIcaos ?? []).map((x) => x.toUpperCase())
+    (spec.urbanHeatIsland?.coldBasinAirportIcaos ?? []).map((x) =>
+      x.toUpperCase()
+    )
   );
   const isColdBasinAirport =
     params.referenceStationIcao !== undefined &&
@@ -733,18 +1192,23 @@ export function computeProvinceMicroclimateOffsetC(params: {
       calmDamping;
   }
 
-  // 2. Daytime Exponential Sea-Breeze Cooling (İmbat / Meltem) + Marine Moderation
+  // 2. Daytime Exponential Sea-Breeze Cooling (İmbat / Meltem) + Shoreline Moderation
   let seaBreezeOffsetC = 0;
   let marineThermalModerationC = 0;
 
   const afternoonWave =
     h >= 11 && h <= 18 ? Math.sin(((h - 10) / 9) * Math.PI) : 0;
-  const windDir = drivers.wind10mDirDeg ?? drivers.wind850DirDeg ?? null;
+  const windDir = drivers.wind10mDirDeg ?? preferredUpperWindDirDeg;
 
   if (spec.seaBreeze && spec.seaBreeze.enabled !== false) {
     const [mStart, mEnd] = spec.seaBreeze.activeMonths ?? [4, 10];
     const inSeason = month >= mStart && month <= mEnd;
-    if (inSeason && afternoonWave > 0 && isFiniteNum(windDir) && spec.seaBreeze.onshoreSectorDeg) {
+    if (
+      inSeason &&
+      afternoonWave > 0 &&
+      isFiniteNum(windDir) &&
+      spec.seaBreeze.onshoreSectorDeg
+    ) {
       const align = computeSectorAlignmentCos(
         windDir,
         spec.seaBreeze.onshoreSectorDeg.fromDeg,
@@ -765,7 +1229,9 @@ export function computeProvinceMicroclimateOffsetC(params: {
     for (const wb of spec.waterBodies) {
       const subW =
         wb.subBasinInfluenceWeights[target.subBasinId] ??
-        (target.coastalDistanceKm <= wb.seaBreezeSpec.maxInlandPenetrationKm ? 0.65 : 0);
+        (target.coastalDistanceKm <= wb.seaBreezeSpec.maxInlandPenetrationKm
+          ? 0.65
+          : 0);
       if (subW <= 0.02) continue;
 
       const waterTempC =
@@ -781,7 +1247,10 @@ export function computeProvinceMicroclimateOffsetC(params: {
           wb.seaBreezeSpec.sectorDeg.toDeg
         );
         if (align.inside && windKmh >= 5) {
-          const decayScaleKm = Math.max(4, wb.seaBreezeSpec.maxInlandPenetrationKm * 0.45);
+          const decayScaleKm = Math.max(
+            4,
+            wb.seaBreezeSpec.maxInlandPenetrationKm * 0.45
+          );
           const thermalContrastFactor = isFiniteNum(params.ambientTempC)
             ? clamp((params.ambientTempC - waterTempC) / 8.0, 0.2, 1.35)
             : 1.0;
@@ -808,7 +1277,9 @@ export function computeProvinceMicroclimateOffsetC(params: {
           : 0.25;
         const modGain = 0.12 + 0.22 * onshoreAlign;
         marineThermalModerationC +=
-          subW * clamp(modGain * airWaterDiff, -2.6, 2.6) * Math.exp(-target.coastalDistanceKm / 18);
+          subW *
+          clamp(modGain * airWaterDiff, -2.6, 2.6) *
+          Math.exp(-target.coastalDistanceKm / 18);
       }
     }
   }
@@ -841,10 +1312,16 @@ export function solveProvinceTopographicSurface(params: {
   const resolvedTarget = resolveProvinceTargetMetadata(spec, params.target);
 
   const bounds = {
-    minTempC: spec.qcBounds?.minPlausibleTempC ?? spec.qcAndMosBounds.minPlausibleTempC,
-    maxTempC: spec.qcBounds?.maxPlausibleTempC ?? spec.qcAndMosBounds.maxPlausibleTempC,
-    minMslpHpa: spec.qcBounds?.minPlausibleMslpHpa ?? spec.qcAndMosBounds.minPlausibleMslpHpa,
-    maxMslpHpa: spec.qcBounds?.maxPlausibleMslpHpa ?? spec.qcAndMosBounds.maxPlausibleMslpHpa
+    minTempC:
+      spec.qcBounds?.minPlausibleTempC ?? spec.qcAndMosBounds.minPlausibleTempC,
+    maxTempC:
+      spec.qcBounds?.maxPlausibleTempC ?? spec.qcAndMosBounds.maxPlausibleTempC,
+    minMslpHpa:
+      spec.qcBounds?.minPlausibleMslpHpa ??
+      spec.qcAndMosBounds.minPlausibleMslpHpa,
+    maxMslpHpa:
+      spec.qcBounds?.maxPlausibleMslpHpa ??
+      spec.qcAndMosBounds.maxPlausibleMslpHpa
   };
 
   // STRICT PROVINCE BOUNDARY FIREWALL: 0 cross-province station leakage!
@@ -867,12 +1344,29 @@ export function solveProvinceTopographicSurface(params: {
     return null;
   }
 
+  const isHighElevationTarget =
+    resolvedTarget.elevationM >= 1450 ||
+    spec.primaryCenter.demVerifiedElevationM >= 1450;
+  const effWind700Kmh = resolveDriverWind700Kmh(drivers);
+  const preferredUpperWindDir = isHighElevationTarget
+    ? (drivers.wind700DirDeg ?? drivers.wind850DirDeg)
+    : (drivers.wind850DirDeg ?? drivers.wind700DirDeg);
+  const preferredUpperWindKmh = isHighElevationTarget
+    ? (effWind700Kmh ?? drivers.wind850SpeedKmh)
+    : (drivers.wind850SpeedKmh ?? effWind700Kmh);
+
   const venturiEffect = applyVenturiCorridorRules({
     corridors: spec.venturiCorridors,
     targetLat: resolvedTarget.lat,
     targetLon: resolvedTarget.lon,
-    windDirDeg: drivers.wind10mDirDeg ?? drivers.wind850DirDeg,
-    windSpeedKmh: drivers.wind10mSpeedKmh ?? drivers.wind850SpeedKmh
+    windDirDeg: drivers.wind10mDirDeg ?? preferredUpperWindDir,
+    windSpeedKmh: drivers.wind10mSpeedKmh ?? preferredUpperWindKmh
+  });
+
+  const barrierEffect = applyDirectionalBarrierRules({
+    spec,
+    target: resolvedTarget,
+    drivers
   });
 
   const baseVerticalProfile =
@@ -880,13 +1374,23 @@ export function solveProvinceTopographicSurface(params: {
     computeProvinceLiveVerticalProfile({
       spec,
       stations: acceptedStations,
+      targetElevationM: resolvedTarget.elevationM,
       wind850DirDeg: drivers.wind850DirDeg,
       wind850SpeedKmh: drivers.wind850SpeedKmh,
+      wind700DirDeg: drivers.wind700DirDeg,
+      wind700SpeedKmh: effWind700Kmh,
+      wind700Ms: drivers.wind700Ms,
       wind10mDirDeg: drivers.wind10mDirDeg,
       wind10mSpeedKmh: drivers.wind10mSpeedKmh,
+      temp850C: drivers.temp850C,
+      temp700C: drivers.temp700C,
       cloudCoverPct: drivers.cloudCoverPct,
       isNight: drivers.isNight && !venturiEffect.suppressesNocturnalInversion,
-      hasSnowpack: drivers.hasSnowpack
+      hasSnowpack: drivers.hasSnowpack,
+      month: drivers.month,
+      liveWaterTempsByIdC: drivers.liveWaterTempsByIdC,
+      targetSubBasinId: resolvedTarget.subBasinId,
+      stepBarrier: barrierEffect
     });
 
   // If Venturi mechanical turbulence breaks nocturnal inversion locally, relax lower pool lapse
@@ -901,17 +1405,15 @@ export function solveProvinceTopographicSurface(params: {
         }
       : baseVerticalProfile;
 
-  const barrierEffect = applyDirectionalBarrierRules({
-    spec,
-    target: resolvedTarget,
-    drivers
+  const hasLocalSameBasin = acceptedStations.some((s) => {
+    const ov = resolveStationOverride(spec, s);
+    const sbId = s.subBasinId ?? ov?.subBasinId ?? spec.primaryCenter.subBasinId;
+    return (
+      sbId === resolvedTarget.subBasinId &&
+      haversineDistanceKm(resolvedTarget.lat, resolvedTarget.lon, s.lat, s.lon) <=
+        24
+    );
   });
-
-  const hasLocalSameBasin = acceptedStations.some(
-    (s) =>
-      (s.subBasinId ?? spec.primaryCenter.subBasinId) === resolvedTarget.subBasinId &&
-      haversineDistanceKm(resolvedTarget.lat, resolvedTarget.lon, s.lat, s.lon) <= 24
-  );
 
   // Horizontal radius R_h and stability-adaptive vertical radius R_z
   const rHorizKm = hasLocalSameBasin ? 16.0 : 44.0;
@@ -923,13 +1425,30 @@ export function solveProvinceTopographicSurface(params: {
         : 280;
 
   const coldAirportSet = new Set(
-    (spec.urbanHeatIsland?.coldBasinAirportIcaos ?? []).map((x) => x.toUpperCase())
+    (spec.urbanHeatIsland?.coldBasinAirportIcaos ?? []).map((x) =>
+      x.toUpperCase()
+    )
   );
+
+  // Provincial center headline target gate:
+  // `distFromPrimaryCenterKm <= 6 km` AND `|targetElev - spec.primaryCenter.demVerifiedElevationM| <= 90 m`
+  const isNearPrimaryCenterHeadline =
+    resolvedTarget.distFromPrimaryCenterKm <= 6.0 &&
+    Math.abs(
+      resolvedTarget.elevationM - spec.primaryCenter.demVerifiedElevationM
+    ) <= 90;
+
+  const hasNonExcludedPeer = acceptedStations.some((peer) => {
+    const peerOv = resolveStationOverride(spec, peer);
+    return !(peer.excludeFromCenterHeadline ?? peerOv?.excludeFromCenterHeadline);
+  });
 
   interface WeightedStationNode {
     obs: ProvinceLiveStationObs;
     distKm: number;
     dElevM: number;
+    wBarrier: number;
+    headlinePenalty: number;
     weight: number;
     precipWeight: number;
     transportedTempC: number;
@@ -938,25 +1457,33 @@ export function solveProvinceTopographicSurface(params: {
   }
 
   const nodes: WeightedStationNode[] = [];
-  const ambientWindDir = drivers.wind10mDirDeg ?? drivers.wind850DirDeg ?? undefined;
-  const ambientWindKmh = drivers.wind10mSpeedKmh ?? drivers.wind850SpeedKmh ?? 0;
+  const ambientWindDir =
+    drivers.wind10mDirDeg ?? preferredUpperWindDir ?? undefined;
+  const ambientWindKmh =
+    drivers.wind10mSpeedKmh ?? preferredUpperWindKmh ?? 0;
+  const hasMarineSea = spec.waterBodies.some(isTrueMarineWaterBody);
 
   for (const s of acceptedStations) {
-    const override =
-      spec.stationOverrides[String(s.stationId)] ??
-      (s.icaoId ? spec.stationOverrides[s.icaoId] : undefined);
+    const override = resolveStationOverride(spec, s);
 
     const stElevM = override?.demElevationM ?? s.elevationM;
-    const stSubBasin = s.subBasinId ?? override?.subBasinId ?? spec.primaryCenter.subBasinId;
+    const stSubBasin =
+      s.subBasinId ?? override?.subBasinId ?? spec.primaryCenter.subBasinId;
     const stUrban = s.urbanFraction ?? override?.urbanFraction ?? 0.35;
-    const stColdPool = s.coldPoolSusceptibility ?? override?.coldPoolSusceptibility ?? 0.2;
+    const stColdPool =
+      s.coldPoolSusceptibility ?? override?.coldPoolSusceptibility ?? 0.2;
     const stIsCoastal =
       s.isCoastal ??
       (s.zone === "coastal_marine" ||
         s.zone === "peninsula_exposed" ||
-        (stElevM <= 55 && spec.waterBodies.length > 0 && stSubBasin.includes("COAST")));
+        (stElevM <= 55 && hasMarineSea && stSubBasin.toUpperCase().includes("COAST")));
 
-    const distKm = haversineDistanceKm(resolvedTarget.lat, resolvedTarget.lon, s.lat, s.lon);
+    const distKm = haversineDistanceKm(
+      resolvedTarget.lat,
+      resolvedTarget.lon,
+      s.lat,
+      s.lon
+    );
     const dElevM = resolvedTarget.elevationM - stElevM;
 
     const wHoriz = Math.exp(-((distKm / rHorizKm) ** 2));
@@ -966,7 +1493,8 @@ export function solveProvinceTopographicSurface(params: {
     const wBarrier =
       stSubBasin === resolvedTarget.subBasinId
         ? 1.0
-        : spec.barrierCouplingMatrix[resolvedTarget.subBasinId]?.[stSubBasin] ?? 0.24;
+        : spec.barrierCouplingMatrix[resolvedTarget.subBasinId]?.[stSubBasin] ??
+          0.24;
 
     // Coast-inland decoupling weight
     const wCoastInland =
@@ -979,7 +1507,12 @@ export function solveProvinceTopographicSurface(params: {
     // Upwind advection anisotropy bonus
     let wUpwind = 1.0;
     if (ambientWindDir !== undefined && ambientWindKmh >= 11 && distKm >= 2.5) {
-      const stAzimuth = bearingDeg(resolvedTarget.lat, resolvedTarget.lon, s.lat, s.lon);
+      const stAzimuth = bearingDeg(
+        resolvedTarget.lat,
+        resolvedTarget.lon,
+        s.lat,
+        s.lon
+      );
       const dAng = angularDifferenceDeg(stAzimuth, ambientWindDir);
       if (dAng <= 55) {
         wUpwind = 1.0 + 0.36 * Math.cos((dAng * Math.PI) / 110);
@@ -987,23 +1520,36 @@ export function solveProvinceTopographicSurface(params: {
     }
 
     const qcW = clamp(s.qcWeight ?? 1.0, 0.05, 1.5);
-    const freshnessW = isFiniteNum(s.ageMinutes) ? Math.exp(-Math.max(0, s.ageMinutes) / 45) : 1.0;
+    const freshnessW = isFiniteNum(s.ageMinutes)
+      ? Math.exp(-Math.max(0, s.ageMinutes) / 45)
+      : 1.0;
 
     let transportedTempC =
       (s.tempC as number) +
-      integrateProvinceVerticalDeltaC(stElevM, resolvedTarget.elevationM, effectiveVerticalProfile);
+      integrateProvinceVerticalDeltaC(
+        stElevM,
+        resolvedTarget.elevationM,
+        effectiveVerticalProfile
+      );
 
     // Apply rural cold-basin / airport -> urban UHI transfer unbias when transporting across canopy contrast
-    const isColdAirport = Boolean(s.icaoId && coldAirportSet.has(s.icaoId.toUpperCase()));
+    const isColdAirport = Boolean(
+      s.icaoId && coldAirportSet.has(s.icaoId.toUpperCase())
+    );
     let usedColdBasinUnbias = false;
     if (
       !venturiEffect.suppressesNocturnalInversion &&
-      (isColdAirport || stColdPool >= 0.65 || resolvedTarget.urbanFraction - stUrban >= 0.25)
+      (isColdAirport ||
+        stColdPool >= 0.65 ||
+        resolvedTarget.urbanFraction - stUrban >= 0.25)
     ) {
       const stationToTargetMicro = computeProvinceMicroclimateOffsetC({
         spec,
         target: resolvedTarget,
-        drivers: { ...drivers, wind10mSpeedKmh: s.windSpeedKmh ?? drivers.wind10mSpeedKmh },
+        drivers: {
+          ...drivers,
+          wind10mSpeedKmh: s.windSpeedKmh ?? drivers.wind10mSpeedKmh
+        },
         referenceUrbanFraction: stUrban,
         referenceStationColdPool: stColdPool,
         referenceStationIcao: s.icaoId
@@ -1026,34 +1572,64 @@ export function solveProvinceTopographicSurface(params: {
     const excludeFromHeadline = Boolean(
       s.excludeFromCenterHeadline ?? override?.excludeFromCenterHeadline
     );
-    const hasNonExcludedPeer =
-      excludeFromHeadline &&
-      acceptedStations.some((peer) => {
-        const peerOv =
-          spec.stationOverrides[String(peer.stationId)] ??
-          (peer.icaoId ? spec.stationOverrides[peer.icaoId] : undefined);
-        return !(peer.excludeFromCenterHeadline ?? peerOv?.excludeFromCenterHeadline);
-      });
-    const isCenterTarget =
-      resolvedTarget.subBasinId === spec.primaryCenter.subBasinId &&
-      resolvedTarget.urbanFraction >= 0.4;
-    const airportPenalty =
-      (isColdAirport && resolvedTarget.urbanFraction >= 0.45 && acceptedStations.length > 1) ||
-      (excludeFromHeadline && isCenterTarget && hasNonExcludedPeer)
-        ? 0.22
-        : 1.0;
+
+    // Direct local selection of the airport / highland / valley district (`distToStation <= 8 km` & `|Δz| <= 120 m`):
+    // station operates at full 1.0x weight at its own local point, EXCEPT when target is the provincial
+    // center headline itself (`isNearPrimaryCenterHeadline`) and closer to `primaryCenter` than to the station.
+    const isLocalStationTarget =
+      distKm <= 8.0 &&
+      Math.abs(dElevM) <= 120 &&
+      (!isNearPrimaryCenterHeadline ||
+        distKm + 1.0 < resolvedTarget.distFromPrimaryCenterKm);
+
+    let headlinePenalty = 1.0;
+    if (!isLocalStationTarget) {
+      if (excludeFromHeadline && isNearPrimaryCenterHeadline) {
+        // Strict <= 0.05x suppression on provincial center headline!
+        headlinePenalty = hasNonExcludedPeer ? 0.03 : 0.05;
+      } else if (
+        (excludeFromHeadline &&
+          resolvedTarget.subBasinId === spec.primaryCenter.subBasinId &&
+          resolvedTarget.urbanFraction >= 0.4 &&
+          hasNonExcludedPeer) ||
+        (isColdAirport &&
+          resolvedTarget.urbanFraction >= 0.45 &&
+          acceptedStations.length > 1)
+      ) {
+        headlinePenalty = 0.05;
+      }
+    }
 
     const combinedWeight = Math.max(
       1e-7,
-      qcW * freshnessW * wHoriz * wVert * wBarrier * wCoastInland * wUpwind * airportPenalty
+      qcW *
+        freshnessW *
+        wHoriz *
+        wVert *
+        wBarrier *
+        wCoastInland *
+        wUpwind *
+        headlinePenalty
     );
     const wPrecipHoriz = Math.exp(-((distKm / 13.5) ** 2));
-    const precipWeight = qcW * freshnessW * wPrecipHoriz * wBarrier * wUpwind;
+    const wPrecipVert = Math.exp(-((dElevM / 520) ** 2));
+    const precipHeadlineFactor =
+      headlinePenalty < 0.1 && hasNonExcludedPeer ? headlinePenalty : 1.0;
+    const precipWeight =
+      qcW *
+      freshnessW *
+      wPrecipHoriz *
+      wPrecipVert *
+      wBarrier *
+      wUpwind *
+      precipHeadlineFactor;
 
     nodes.push({
       obs: s,
       distKm,
       dElevM,
+      wBarrier,
+      headlinePenalty,
       weight: combinedWeight,
       precipWeight,
       transportedTempC,
@@ -1071,22 +1647,40 @@ export function solveProvinceTopographicSurface(params: {
     tempPass1 += (n.weight / sumW) * n.transportedTempC;
   }
 
-  // Pass 2: Fine local Barnes residual pass (<= 11 km & <= 180 m elevation diff)
+  const activeLocalDists = nodes
+    .filter((n) => n.headlinePenalty >= 0.25)
+    .map((n) => n.distKm);
+  const minStationDistKm =
+    activeLocalDists.length > 0
+      ? Math.min(...activeLocalDists)
+      : Math.min(...nodes.map((n) => n.distKm));
+
+  // Pass 2: Fine local Barnes residual pass (<= 11 km & <= 180 m elevation diff),
+  // strictly gated by `headlinePenalty` and `wBarrier` so excluded stations never leak back in!
+  const hasCollocatedLocalGauge = minStationDistKm <= 2.0;
+  const rFineKm = hasCollocatedLocalGauge ? 3.2 : 5.5;
+  const barnesGain = hasCollocatedLocalGauge ? 0.9 : 0.72;
   let fineNum = 0;
   let fineDen = 0;
   for (const n of nodes) {
-    if ((n.obs.tier ?? 1) <= 2 && n.distKm <= 11 && Math.abs(n.dElevM) <= 180) {
-      const wFine = clamp(n.obs.qcWeight ?? 1.0, 0.1, 1.2) * Math.exp(-((n.distKm / 5.5) ** 2));
+    if (
+      (n.obs.tier ?? 1) <= 2 &&
+      n.distKm <= 11 &&
+      Math.abs(n.dElevM) <= 180 &&
+      n.headlinePenalty >= 0.25 &&
+      n.wBarrier >= 0.35
+    ) {
+      const wFine =
+        clamp(n.obs.qcWeight ?? 1.0, 0.1, 1.2) *
+        n.headlinePenalty *
+        n.wBarrier *
+        Math.exp(-((n.distKm / rFineKm) ** 2));
       fineNum += wFine * (n.transportedTempC - tempPass1);
       fineDen += wFine;
     }
   }
   const cressmanBaseTempC =
-    fineDen > 0.22 ? tempPass1 + 0.72 * (fineNum / fineDen) : tempPass1;
-
-  // Target-level daytime sea-breeze / coastal moderation + directional Foehn warming
-  // (only apply residual target offset when nearest station is not already collocated <= 2.5 km)
-  const minStationDistKm = Math.min(...nodes.map((n) => n.distKm));
+    fineDen > 0.22 ? tempPass1 + barnesGain * (fineNum / fineDen) : tempPass1;
   const spatialResidualScale = clamp((minStationDistKm - 1.5) / 8.0, 0, 1);
 
   const microclimateOffset = computeProvinceMicroclimateOffsetC({
@@ -1100,7 +1694,7 @@ export function solveProvinceTopographicSurface(params: {
     spatialResidualScale *
     (microclimateOffset.seaBreezeOffsetC +
       microclimateOffset.marineThermalModerationC +
-      barrierEffect.foehnTempDeltaC);
+      (barrierEffect.isGenuineLeeFoehn ? barrierEffect.foehnTempDeltaC : 0));
 
   const finalTempC = clamp(
     cressmanBaseTempC + nonStationLocalDeltaC,
@@ -1115,14 +1709,23 @@ export function solveProvinceTopographicSurface(params: {
     sumDewW > 0
       ? Math.min(
           finalTempC,
-          dewNodes.reduce((acc, n) => acc + (n.weight / sumDewW) * (n.transportedDewC as number), 0)
+          dewNodes.reduce(
+            (acc, n) =>
+              acc + (n.weight / sumDewW) * (n.transportedDewC as number),
+            0
+          )
         )
       : null;
 
   let relHumidityPct: number | null =
     dewPointC !== null ? relativeHumidityFromDewPoint(finalTempC, dewPointC) : null;
 
-  if (relHumidityPct !== null && barrierEffect.foehnRhDeltaPct < 0 && spatialResidualScale > 0) {
+  if (
+    relHumidityPct !== null &&
+    barrierEffect.isGenuineLeeFoehn &&
+    barrierEffect.foehnRhDeltaPct < 0 &&
+    spatialResidualScale > 0
+  ) {
     relHumidityPct = clamp(
       relHumidityPct + barrierEffect.foehnRhDeltaPct * spatialResidualScale,
       6,
@@ -1141,7 +1744,11 @@ export function solveProvinceTopographicSurface(params: {
   const sumPresW = presNodes.reduce((acc, n) => acc + n.weight, 0);
   const pressureMslHpa =
     sumPresW > 0
-      ? presNodes.reduce((acc, n) => acc + (n.weight / sumPresW) * (n.obs.pressureMslHpa as number), 0)
+      ? presNodes.reduce(
+          (acc, n) =>
+            acc + (n.weight / sumPresW) * (n.obs.pressureMslHpa as number),
+          0
+        )
       : null;
 
   // Vector + scalar hybrid wind + Venturi corridor multiplier
@@ -1232,7 +1839,8 @@ export function solveProvinceTopographicSurface(params: {
           Math.max(
             0,
             snowNodes.reduce(
-              (acc, n) => acc + (n.weight / sumSnowW) * (n.obs.snowDepthCm as number),
+              (acc, n) =>
+                acc + (n.weight / sumSnowW) * (n.obs.snowDepthCm as number),
               0
             )
           ).toFixed(1)
@@ -1241,18 +1849,23 @@ export function solveProvinceTopographicSurface(params: {
 
   const minSameBasinDistKm = Math.min(
     ...nodes
-      .filter(
-        (n) =>
-          (n.obs.subBasinId ?? spec.primaryCenter.subBasinId) === resolvedTarget.subBasinId
-      )
+      .filter((n) => {
+        const ov = resolveStationOverride(spec, n.obs);
+        const sbId =
+          n.obs.subBasinId ?? ov?.subBasinId ?? spec.primaryCenter.subBasinId;
+        return sbId === resolvedTarget.subBasinId;
+      })
       .map((n) => n.distKm),
     50
   );
   const weightedVar = nodes.reduce(
-    (acc, n) => acc + (n.weight / sumW) * (n.transportedTempC - cressmanBaseTempC) ** 2,
+    (acc, n) =>
+      acc + (n.weight / sumW) * (n.transportedTempC - cressmanBaseTempC) ** 2,
     0
   );
-  const uncertaintyC = Math.sqrt(weightedVar + (0.14 + 0.018 * minSameBasinDistKm) ** 2);
+  const uncertaintyC = Math.sqrt(
+    weightedVar + (0.14 + 0.018 * minSameBasinDistKm) ** 2
+  );
 
   const contributions: ProvinceStationContribution[] = [...nodes]
     .sort((a, b) => b.weight - a.weight)
@@ -1273,11 +1886,14 @@ export function solveProvinceTopographicSurface(params: {
     provinceCode: spec.provinceCode,
     tempC: Number(finalTempC.toFixed(2)),
     dewPointC: dewPointC !== null ? Number(dewPointC.toFixed(2)) : null,
-    relHumidityPct: relHumidityPct !== null ? Number(relHumidityPct.toFixed(1)) : null,
-    windSpeedKmh: windSpeedKmh !== null ? Number(windSpeedKmh.toFixed(1)) : null,
+    relHumidityPct:
+      relHumidityPct !== null ? Number(relHumidityPct.toFixed(1)) : null,
+    windSpeedKmh:
+      windSpeedKmh !== null ? Number(windSpeedKmh.toFixed(1)) : null,
     windGustKmh: windGustKmh !== null ? Number(windGustKmh.toFixed(1)) : null,
     windDirDeg: windDirDeg !== null ? Math.round(windDirDeg) : null,
-    pressureMslHpa: pressureMslHpa !== null ? Number(pressureMslHpa.toFixed(1)) : null,
+    pressureMslHpa:
+      pressureMslHpa !== null ? Number(pressureMslHpa.toFixed(1)) : null,
     precip1hMm,
     snowDepthCm,
     isPrecipitatingNow,

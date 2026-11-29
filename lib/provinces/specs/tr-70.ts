@@ -1,6 +1,11 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
-import type { ProvinceSpec } from "../types";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
+import type {
+  ProvinceCustomColumnPhysicsAdjustment,
+  ProvinceCustomColumnPhysicsContext,
+  ProvinceSpec
+} from "../types";
 
 export const TR_70_BESPOKE_LIMITS = Object.freeze({
   rainShadowMultiplier: 0.58,
@@ -14,6 +19,7 @@ export const TR_70_BESPOKE_LIMITS = Object.freeze({
 });
 
 function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
   return Math.max(lo, Math.min(hi, v));
 }
 
@@ -29,6 +35,215 @@ function isWindInSector(
 
 function angularDiffDeg(a: number, b: number): number {
   return Math.abs((((a - b) % 360) + 540) % 360 - 180);
+}
+
+function approxDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * toRad;
+  const dLon = (lon2 - lon1) * toRad;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLon / 2) ** 2;
+  return 12742 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/**
+ * Live column-physics hook (`SPEC_TR_70.customColumnPhysicsHook`) invoked by
+ * `runProvinceCustomColumnPhysicsHook` across Karaman's 3 physical regimes:
+ *  1) Sarıveliler (`1743 m`) / Başyayla (`1480 m`) / Ermenek (`1415 m`) Taşeli High Plateau &
+ *     Upper Göksu: Mediterranean cross-crest spillover heavy snow/precip (`precipMultiplier: 1.22..1.58`,
+ *     `snowLineDeltaM < 0`) during southerly cyclones, contrasting sharply with the dry Karaman plain!
+ *  2) Sertavul northern mouth (`36.93°N, 33.26°E` -> Karaman plain) bidirectional Lodos (`145°–230°`)
+ *     Foehn + Taurus lee rain shadow (`precipMultiplier: 0.48..0.62`, `windSpeedMultiplier > 1.0`) vs
+ *     Poyraz/Karayel (`315°–45°`) upslope snow & blizzard channeling (`windSpeedMultiplier > 1.0`).
+ *  3) Karaman – Kazımkarabekir – Ayrancı (`1033–1186 m`) enclosed southern Konya steppe basin:
+ *     severe winter nocturnal radiative frost (`tempDeltaC < 0`, amplified by snow-albedo feedback).
+ */
+function evaluateKaramanCustomColumnPhysics(
+  ctx: ProvinceCustomColumnPhysicsContext
+): ProvinceCustomColumnPhysicsAdjustment | null {
+  const w850Safe = Number.isFinite(ctx.wind850SpeedKmh) ? ctx.wind850SpeedKmh : 0;
+  const w10Safe = Number.isFinite(ctx.wind10mSpeedKmh) ? ctx.wind10mSpeedKmh : 0;
+  const synopticDirDeg = w850Safe >= 8 ? ctx.wind850DirDeg : ctx.wind10mDirDeg;
+  const effWindKmh = Math.max(w850Safe, w10Safe * 1.3);
+
+  const distToSertavulNorthMouthKm = approxDistanceKm(
+    ctx.targetLat,
+    ctx.targetLon,
+    36.93,
+    33.26
+  );
+  const inSertavulThroatOrMouth = distToSertavulNorthMouthKm <= 34;
+
+  const isSoutherlyLodosSector =
+    isWindInSector(synopticDirDeg, { fromDeg: 145, toDeg: 235 }) ||
+    isWindInSector(ctx.wind10mDirDeg, { fromDeg: 145, toDeg: 235 });
+  const isNortherlyPoyrazSector =
+    isWindInSector(synopticDirDeg, { fromDeg: 315, toDeg: 45 }) ||
+    isWindInSector(ctx.wind10mDirDeg, { fromDeg: 315, toDeg: 45 });
+
+  const isCoolSeasonOrAir =
+    ctx.month <= 4 ||
+    ctx.month >= 11 ||
+    (ctx.temp850C !== null && ctx.temp850C <= 4.0) ||
+    ctx.temp2mC <= 5.0;
+
+  // Sarıveliler (1743m) / Başyayla (1480m) / Ermenek (1415m) Taşeli yüksek platosu & Yukarı Göksu
+  const isTaseliHighPlateauSpilloverZone =
+    ctx.subBasinId === "ermenek_goksu_canyon" ||
+    (ctx.subBasinId === "sertavul_yellibel_taurus_ridge" &&
+      ctx.targetLat <= 37.0 &&
+      ctx.targetLon <= 33.05) ||
+    (!ctx.subBasinId && ctx.targetLat <= 36.86 && ctx.targetLon <= 33.15);
+
+  // 1) Güneyli Akdeniz cephesinde Taşeli (Sarıveliler/Başyayla/Ermenek) Toros aşımı yoğun kar/yağış
+  //    vs Karaman–Ayrancı ovası Sertavul kuzey ağzı Lodos fönü ve yağış gölgesi!
+  if (isSoutherlyLodosSector && effWindKmh >= 16) {
+    const windRamp = clamp((effWindKmh - 15) / 42, 0.2, 1.0);
+
+    if (isTaseliHighPlateauSpilloverZone) {
+      const elevFactor = clamp((ctx.targetElevationM - 1100) / 800, 0.25, 1.0);
+      const hasSpilloverMoisture =
+        ctx.precipMmHr >= 0.05 || ctx.cloudCoverPct >= 55 || ctx.relHumidityPct >= 60;
+
+      if (hasSpilloverMoisture) {
+        const precipMult = clamp(
+          1.22 + 0.36 * (0.5 * windRamp + 0.5 * elevFactor),
+          1.22,
+          1.58
+        );
+        const coolDeltaC = -clamp(0.65 + 1.15 * elevFactor, 0.6, 1.85);
+        const snowDropM = isCoolSeasonOrAir
+          ? -Math.round(clamp(150 + 125 * elevFactor + Math.min(35, ctx.precipMmHr * 4), 145, 290))
+          : 0;
+
+        return {
+          tempDeltaC: Number(coolDeltaC.toFixed(3)),
+          rhDeltaPct: Number(clamp(6 + 9 * windRamp, 6, 15).toFixed(2)),
+          precipMultiplier: Number(precipMult.toFixed(3)),
+          windSpeedMultiplier: Number(clamp(1.1 + 0.18 * windRamp, 1.1, 1.28).toFixed(3)),
+          windGustMultiplier: Number(clamp(1.18 + 0.24 * windRamp, 1.18, 1.42).toFixed(3)),
+          ...(snowDropM !== 0 ? { snowLineDeltaM: snowDropM } : {}),
+          regimeTag: isCoolSeasonOrAir
+            ? "KARAMAN_TASELI_SPILLOVER_SNOW"
+            : "KARAMAN_TASELI_SPILLOVER_PRECIP"
+        };
+      }
+    }
+
+    // Karaman–Ayrancı–Kazımkarabekir ovası ve Sertavul kuzey ağzı: Lodos kanalizasyonu + yağış gölgesi + fön
+    const isSertavulPassCrest =
+      ctx.subBasinId === "sertavul_yellibel_taurus_ridge" && ctx.targetElevationM >= 1550;
+    const chFactor = inSertavulThroatOrMouth
+      ? clamp(1 - distToSertavulNorthMouthKm / 42, 0.45, 1.0)
+      : 0.25;
+    const windSpeedMult = clamp(1.12 + 0.36 * windRamp * chFactor, 1.12, 1.48);
+    const windGustMult = clamp(1.2 + 0.42 * windRamp * chFactor, 1.2, 1.62);
+
+    if (isSertavulPassCrest) {
+      return {
+        tempDeltaC: Number((isCoolSeasonOrAir ? -0.65 : 0.45).toFixed(3)),
+        precipMultiplier: 0.78,
+        windSpeedMultiplier: Number(windSpeedMult.toFixed(3)),
+        windGustMultiplier: Number(windGustMult.toFixed(3)),
+        ...(isCoolSeasonOrAir ? { snowLineDeltaM: -140 } : {}),
+        regimeTag: "KARAMAN_SERTAVUL_LODOS_CHANNEL"
+      };
+    }
+
+    const foehnWarmC = clamp(1.15 + 2.65 * windRamp, 1.1, 3.8);
+    const rhDropPct = -clamp(8 + 16 * windRamp, 8, 25);
+    const shadowMult = clamp(0.62 - 0.14 * windRamp, 0.48, 0.62);
+
+    return {
+      tempDeltaC: Number(foehnWarmC.toFixed(3)),
+      dewPointDeltaC: Number((-clamp(0.9 + 2.1 * windRamp, 0.9, 3.0)).toFixed(3)),
+      rhDeltaPct: Number(rhDropPct.toFixed(2)),
+      precipMultiplier: Number(shadowMult.toFixed(3)),
+      windSpeedMultiplier: Number(windSpeedMult.toFixed(3)),
+      windGustMultiplier: Number(windGustMult.toFixed(3)),
+      regimeTag: "KARAMAN_SERTAVUL_LODOS_FOEHN_SHADOW"
+    };
+  }
+
+  // 2) Kuzeyli / Poyraz (315°–45°) Sertavul kuzey ağzı kanalizasyonu & Kuzey Toros yamaç kar/tipisi
+  if (isNortherlyPoyrazSector && (effWindKmh >= 18 || ctx.wind10mSpeedKmh >= 14)) {
+    const windRamp = clamp((effWindKmh - 16) / 40, 0.22, 1.0);
+    const elevFactor = clamp((ctx.targetElevationM - 980) / 950, 0.25, 1.0);
+    const chFactor = inSertavulThroatOrMouth
+      ? clamp(1 - distToSertavulNorthMouthKm / 42, 0.5, 1.0)
+      : 0.3;
+
+    const windSpeedMult = clamp(1.12 + 0.38 * windRamp * chFactor, 1.1, 1.5);
+    const windGustMult = clamp(1.22 + 0.42 * windRamp * chFactor, 1.2, 1.64);
+    const hasUpslopeMoisture =
+      ctx.precipMmHr >= 0.05 || ctx.cloudCoverPct >= 60 || ctx.relHumidityPct >= 66;
+    const precipMult = hasUpslopeMoisture
+      ? clamp(1.12 + 0.28 * windRamp * elevFactor, 1.12, 1.4)
+      : 1.0;
+    const coldAdvectC = -clamp(0.65 + 1.35 * windRamp * (0.5 + 0.5 * elevFactor), 0.6, 2.1);
+    const snowDropM = isCoolSeasonOrAir
+      ? -Math.round(clamp(160 + 135 * elevFactor, 155, 300))
+      : 0;
+
+    return {
+      tempDeltaC: Number(coldAdvectC.toFixed(3)),
+      rhDeltaPct: hasUpslopeMoisture ? Number(clamp(5 + 9 * windRamp, 5, 14).toFixed(2)) : 0,
+      precipMultiplier: Number(precipMult.toFixed(3)),
+      windSpeedMultiplier: Number(windSpeedMult.toFixed(3)),
+      windGustMultiplier: Number(windGustMult.toFixed(3)),
+      ...(snowDropM !== 0 ? { snowLineDeltaM: snowDropM } : {}),
+      regimeTag: "KARAMAN_SERTAVUL_POYRAZ_BLIZZARD"
+    };
+  }
+
+  // 3) Karaman – Ayrancı – Kazımkarabekir kapalı step çanağı (1033–1186 m) kış gece radyatif ayazı
+  const isClosedSteppeBasin =
+    ctx.subBasinId === "karaman_closed_plain" ||
+    (!ctx.subBasinId &&
+      ctx.targetElevationM >= 980 &&
+      ctx.targetElevationM <= 1320 &&
+      ctx.targetLat >= 36.98);
+
+  if (
+    isClosedSteppeBasin &&
+    ctx.isNight &&
+    ctx.cloudCoverPct <= 45 &&
+    ctx.wind10mSpeedKmh <= 14 &&
+    ctx.precipMmHr < 0.08
+  ) {
+    const clearSky = clamp(1 - ctx.cloudCoverPct / 55, 0.35, 1.0);
+    const calm = clamp(1 - ctx.wind10mSpeedKmh / 16, 0.25, 1.0);
+    const winterBoost = ctx.month <= 3 || ctx.month >= 11 ? 1.25 : 0.85;
+    const snowAlbedoC = ctx.hasSnowpack ? 2.1 : 0;
+    const frostDropC = -clamp(
+      (1.65 + 2.35 * clearSky * calm) * winterBoost + snowAlbedoC,
+      1.5,
+      5.8
+    );
+    const rhRisePct = clamp(8 + Math.abs(frostDropC) * 2.6, 8, 20);
+
+    return {
+      tempDeltaC: Number(frostDropC.toFixed(3)),
+      rhDeltaPct: Number(rhRisePct.toFixed(2)),
+      windSpeedMultiplier: 0.78,
+      ...(isCoolSeasonOrAir ? { snowLineDeltaM: -190 } : {}),
+      regimeTag: "KARAMAN_STEPPE_BASIN_RADIATIVE_FROST"
+    };
+  }
+
+  // 4) Taşeli yüksek platosu (Sarıveliler/Başyayla/Ermenek) kış kar sınırı koruma
+  if (isTaseliHighPlateauSpilloverZone && ctx.targetElevationM >= 1350 && isCoolSeasonOrAir) {
+    const elevFactor = clamp((ctx.targetElevationM - 1300) / 700, 0.2, 1.0);
+    return {
+      tempDeltaC: Number((-clamp(0.65 + 0.95 * elevFactor, 0.6, 1.65)).toFixed(3)),
+      precipMultiplier: ctx.precipMmHr >= 0.05 ? Number((1.1 + 0.14 * elevFactor).toFixed(3)) : 1.0,
+      snowLineDeltaM: -Math.round(clamp(135 + 110 * elevFactor, 130, 245)),
+      regimeTag: "KARAMAN_TASELI_HIGH_PLATEAU_SNOW"
+    };
+  }
+
+  return null;
 }
 
 const specTr70: ProvinceSpec = {
@@ -199,7 +414,7 @@ const specTr70: ProvinceSpec = {
       nameTr: "Karaman Merkez (1033m Ova)",
       lat: 37.1932,
       lon: 33.2202,
-      demElevationM: 1033,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17246],
       subBasinId: "karaman_closed_plain",
       urbanFraction: 0.58,
       coldPoolSusceptibility: 0.88,
@@ -210,29 +425,31 @@ const specTr70: ProvinceSpec = {
       nameTr: "Kazımkarabekir",
       lat: 37.2186,
       lon: 32.9564,
-      demElevationM: 1070,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18484],
       subBasinId: "karaman_closed_plain",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.84,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "18211": {
       stationId: 18211,
       nameTr: "Ayrancı",
       lat: 37.3372,
       lon: 33.7211,
-      demElevationM: 1186,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18211],
       subBasinId: "karaman_closed_plain",
       urbanFraction: 0.18,
       coldPoolSusceptibility: 0.72,
-      verticalStratumRole: "mid_slope"
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     },
     "18210": {
       stationId: 18210,
       nameTr: "Ermenek",
       lat: 36.6336,
       lon: 32.9075,
-      demElevationM: 1415,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18210],
       subBasinId: "ermenek_goksu_canyon",
       urbanFraction: 0.26,
       coldPoolSusceptibility: 0.32,
@@ -244,7 +461,7 @@ const specTr70: ProvinceSpec = {
       nameTr: "Başyayla",
       lat: 36.7589,
       lon: 32.6789,
-      demElevationM: 1480,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18890],
       subBasinId: "ermenek_goksu_canyon",
       urbanFraction: 0.16,
       coldPoolSusceptibility: 0.38,
@@ -256,7 +473,7 @@ const specTr70: ProvinceSpec = {
       nameTr: "Sarıveliler",
       lat: 36.7075,
       lon: 32.6223,
-      demElevationM: 1743,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18485],
       subBasinId: "sertavul_yellibel_taurus_ridge",
       urbanFraction: 0.14,
       coldPoolSusceptibility: 0.44,
@@ -268,7 +485,7 @@ const specTr70: ProvinceSpec = {
       nameTr: "Sertavul / Yellibel Kar İstasyonu",
       lat: 36.924,
       lon: 33.262,
-      demElevationM: 1769,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18892],
       subBasinId: "sertavul_yellibel_taurus_ridge",
       urbanFraction: 0.02,
       coldPoolSusceptibility: 0.25,
@@ -347,6 +564,11 @@ const specTr70: ProvinceSpec = {
       surfaceColdSectorDeg: { fromDeg: 340, toDeg: 65 },
       minWindShearVs850Deg: 65
     }
+  },
+  urbanHeatIsland: {
+    maxNocturnalUhiC: 2.4,
+    referenceUrbanFraction: 0.56,
+    coldBasinAirportIcaos: []
   },
   aridAndSevereDrivers: {
     dustTransportSusceptibility: 0.58,
@@ -433,10 +655,12 @@ const specTr70: ProvinceSpec = {
     minPlausibleMslpHpa: 984,
     maxPlausibleMslpHpa: 1046,
     kalmanTempBiasCapC: 6.5
-  }
+  },
+  customColumnPhysicsHook: evaluateKaramanCustomColumnPhysics
 };
 
 export const PROVINCE_SPEC_TR_70: ProvinceSpec = Object.freeze(specTr70);
+export const SPEC_TR_70: ProvinceSpec = PROVINCE_SPEC_TR_70;
 
 export interface Tr70KaramanColumnInput {
   subBasinId?: string;

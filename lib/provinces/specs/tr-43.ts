@@ -19,7 +19,9 @@ export const TR_43_BESPOKE_MODIFIERS = Object.freeze({
  *    kesin topografik ve idari sınır yalıtımı (`%0.00` istasyon/METAR sızıntısı; `LTBR` yasaklı).
  *  - Kütahya Ovası (`969 m`), Murat Dağı (`2309 m`) ve Akdağ alpin kütleleri.
  *  - Simav – Gediz çöküntü grabeninin mikro-ılımanlığına karşılık Altıntaş / Zafer Havalimanı
- *    (`LTBZ`, `1011 m`) kırsal kapalı çanağında sert gece radyasyon ayazı.
+ *    (`LTBZ`, `1011 m` ve Altıntaş `18093`, `1021 m`) kırsal açık don platosunda sert gece radyasyon ayazı;
+ *    `urbanHeatIsland.coldBasinAirportIcaos: ["LTBZ"]` ve `excludeFromCenterHeadline: true` ile Kütahya
+ *    merkezinden (`969 m`) ayrıştırılır.
  */
 export const PROVINCE_SPEC_TR_43: ProvinceSpec = {
   provinceCode: "TR-43",
@@ -502,7 +504,13 @@ export const PROVINCE_SPEC_TR_43: ProvinceSpec = {
     minPlausibleMslpHpa: 978,
     maxPlausibleMslpHpa: 1046,
     kalmanTempBiasCapC: 6.0
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.6,
+    referenceUrbanFraction: 0.72,
+    coldBasinAirportIcaos: Object.freeze(["LTBZ"] as const)
+  })
 };
 
+export const SPEC_TR_43: ProvinceSpec = PROVINCE_SPEC_TR_43;
 export default PROVINCE_SPEC_TR_43;

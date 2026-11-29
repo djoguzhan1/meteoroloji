@@ -4,7 +4,11 @@ import {
   isIcaoAllowedForProvince
 } from "../../lib/metar-verify";
 import { verifyBursaImmutabilityManifest } from "../../lib/provinces/bursa-vault-guard";
-import { TR_NATIONAL_CATALOG } from "../../lib/provinces/catalog-1102";
+import {
+  getTrCatalogByProvince,
+  searchTrNationalCatalog,
+  TR_NATIONAL_CATALOG
+} from "../../lib/provinces/catalog-1102";
 import {
   computeTrDailyClimatologyNormal,
   TR81_CLIMATOLOGY_1991_2020
@@ -30,22 +34,29 @@ import {
   resolveProvinceElevationBandSpecs,
   TR81_HYPSOMETRIC_PROFILES
 } from "../../lib/provinces/hypsometric-bands-tr81";
-import { STATIC_MGM_ISTNO_OWNER_PROVINCE } from "../../lib/provinces/mgm-dem-repair";
+import {
+  MGM_STATION_DEM_BY_ISTNO,
+  STATIC_MGM_ISTNO_OWNER_PROVINCE
+} from "../../lib/provinces/mgm-dem-repair";
 import PROVINCE_SPEC_TR_04_DEFAULT, {
   PROVINCE_SPEC_TR_04,
+  SPEC_TR_04,
   TR_04_SIBERIAN_POLE_META
 } from "../../lib/provinces/specs/tr-04";
 import PROVINCE_SPEC_TR_36_DEFAULT, {
   PROVINCE_SPEC_TR_36,
+  SPEC_TR_36,
   TR_36_KARS_PLATEAU_META
 } from "../../lib/provinces/specs/tr-36";
 import PROVINCE_SPEC_TR_76_DEFAULT, {
   PROVINCE_SPEC_TR_76,
+  SPEC_TR_76,
   TR_76_SURMELI_DEPRESSION_META
 } from "../../lib/provinces/specs/tr-76";
 import type { ProvinceSpec, TrProvinceCode } from "../../lib/provinces/types";
 import {
   buildElevationBandSpecs,
+  evaluateSeaEffectSnow,
   maxDekStatus,
   simulateCoupledSnowTimeline,
   type SnowSimulationHourInput
@@ -53,9 +64,9 @@ import {
 import type { DekSnowStatus } from "../../lib/weather-types";
 
 const REG_18_SPECS: readonly ProvinceSpec[] = [
-  PROVINCE_SPEC_TR_04,
-  PROVINCE_SPEC_TR_36,
-  PROVINCE_SPEC_TR_76
+  SPEC_TR_04,
+  SPEC_TR_36,
+  SPEC_TR_76
 ];
 
 function collectNumericMgmStationIds(spec: ProvinceSpec): number[] {
@@ -72,14 +83,19 @@ function collectNumericMgmStationIds(spec: ProvinceSpec): number[] {
   return [...ids];
 }
 
-describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çöküntüsü (TR-04 Ağrı, TR-36 Kars, TR-76 Iğdır)", () => {
-  it("1. sözleşme tamlığını, donmuş (frozen) yapıyı, simetrik bariyer matrisini ve ADM1 poligon sahipliğini doğrular", () => {
-    expect(PROVINCE_SPEC_TR_04_DEFAULT).toBe(PROVINCE_SPEC_TR_04);
-    expect(PROVINCE_SPEC_TR_36_DEFAULT).toBe(PROVINCE_SPEC_TR_36);
-    expect(PROVINCE_SPEC_TR_76_DEFAULT).toBe(PROVINCE_SPEC_TR_76);
+describe("Wave 3D REG-18: Ağrı–Kars Sibirya Platosu & Iğdır Sürmeli Mikro-Çöküntüsü (TR-04 Ağrı, TR-36 Kars, TR-76 Iğdır)", () => {
+  it("1. sözleşme tamlığını, donmuş (frozen) SPEC_TR_XX yapısını, simetrik bariyer matrisini ve ADM1 poligon sahipliğini doğrular", () => {
+    expect(PROVINCE_SPEC_TR_04_DEFAULT).toBe(SPEC_TR_04);
+    expect(PROVINCE_SPEC_TR_04).toBe(SPEC_TR_04);
+    expect(PROVINCE_SPEC_TR_36_DEFAULT).toBe(SPEC_TR_36);
+    expect(PROVINCE_SPEC_TR_36).toBe(SPEC_TR_36);
+    expect(PROVINCE_SPEC_TR_76_DEFAULT).toBe(SPEC_TR_76);
+    expect(PROVINCE_SPEC_TR_76).toBe(SPEC_TR_76);
 
     for (const spec of REG_18_SPECS) {
       expect(Object.isFrozen(spec)).toBe(true);
+      expect(Object.isFrozen(spec.urbanHeatIsland)).toBe(true);
+      expect(Object.isFrozen(spec.qcAndMosBounds)).toBe(true);
       expect(spec.region).toBe("EASTERN_ANATOLIA");
       expect(spec.climateRegion).toBe("DOGU_ANADOLU");
       expect(spec.waterBodies).toEqual([]);
@@ -140,28 +156,36 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
     }
   });
 
-  it("2. TR-04 Ağrı: Türkiye'nin mutlak soğuk kutbu (-46°C, kar-albedo 8.5°C, 700 hPa tavan), Tahir Geçidi (2470 m) Venturi ve Büyük Ağrı Dağı (5137 m) fiziğini doğrular", () => {
-    expect(PROVINCE_SPEC_TR_04.calibrationTier).toBe("TIER_A_WMO");
-    expect(PROVINCE_SPEC_TR_04.primaryCenter.wmoId).toBe("17099");
+  it("2. TR-04 Ağrı: Türkiye'nin mutlak soğuk kutbu (-46°C, 1060 hPa, 700 hPa tavan), LTCO/17104 meydan karantinası, Tahir Geçidi (2470 m) Venturi ve Büyük Ağrı Dağı (5137 m) fiziğini doğrular", () => {
+    expect(SPEC_TR_04.calibrationTier).toBe("TIER_A_WMO");
+    expect(SPEC_TR_04.primaryCenter.wmoId).toBe("17099");
     expect(TR_04_SIBERIAN_POLE_META.meteostatStationId).toBe("LTCO0");
-    expect(PROVINCE_SPEC_TR_04.icaoWhitelist).toEqual(["LTCO"]);
+    expect(SPEC_TR_04.icaoWhitelist).toEqual(["LTCO"]);
     expect(getAllowedTurkeyIcaosForProvince("TR-04")).toEqual(["LTCO"]);
-    expect(PROVINCE_SPEC_TR_04.qcAndMosBounds.minPlausibleTempC).toBe(-46);
-    expect(PROVINCE_SPEC_TR_04.inversionAndWedgeSpec.deltaPressureTopHpa).toBe(700);
-    expect(PROVINCE_SPEC_TR_04.inversionAndWedgeSpec.snowAlbedoFeedback).toEqual({
+    expect(SPEC_TR_04.urbanHeatIsland?.coldBasinAirportIcaos).toEqual(["LTCO"]);
+    expect(SPEC_TR_04.stationOverrides.LTCO?.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_04.stationOverrides["17104"]?.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_04.qcAndMosBounds.minPlausibleTempC).toBe(-46);
+    expect(SPEC_TR_04.qcAndMosBounds.minPlausibleTempC).toBeLessThanOrEqual(-45.6);
+    expect(SPEC_TR_04.qcAndMosBounds.maxPlausibleMslpHpa).toBe(1060);
+    expect(SPEC_TR_04.inversionAndWedgeSpec.deltaPressureTopHpa).toBe(700);
+    for (const barrier of SPEC_TR_04.directionalBarriers) {
+      expect(barrier.crestPressureHpa).toBeLessThanOrEqual(750);
+    }
+    expect(SPEC_TR_04.inversionAndWedgeSpec.snowAlbedoFeedback).toEqual({
       snowDepthTriggerCm: 5,
       maxExtraRadiativeCoolingC: 8.5
     });
-    expect(PROVINCE_SPEC_TR_04.verticalProfileSpec.maxPhysicalPeakM).toBe(5137);
+    expect(SPEC_TR_04.verticalProfileSpec.maxPhysicalPeakM).toBe(5137);
 
-    const araratSummit = PROVINCE_SPEC_TR_04.curatedSubLocations.find(
+    const araratSummit = SPEC_TR_04.curatedSubLocations.find(
       (s) => s.id === "tr-04-buyuk-agri-zirve"
     );
     expect(araratSummit?.elevationM).toBe(5137);
 
     // 2A. Kar örtüsüz vs 45 cm kar örtülü Sibirya gecesinde Murat Nehri çanağı (1632 m) enverziyon amplifikasyonu
     const bareProfile = computeProvinceLiveVerticalProfile({
-      spec: PROVINCE_SPEC_TR_04 as ProvinceEngineSpec,
+      spec: SPEC_TR_04 as ProvinceEngineSpec,
       stations: [],
       cloudCoverPct: 5,
       wind10mSpeedKmh: 2,
@@ -170,7 +194,7 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
       hasSnowpack: false
     });
     const siberianSnowProfile = computeProvinceLiveVerticalProfile({
-      spec: PROVINCE_SPEC_TR_04 as ProvinceEngineSpec,
+      spec: SPEC_TR_04 as ProvinceEngineSpec,
       stations: [
         {
           stationId: 17099,
@@ -207,9 +231,9 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
     );
     expect(siberianSnowProfile.inversionStrengthC).toBeGreaterThan(8.0);
 
-    // 2B. -44.8°C ekstrem Sibirya ayazı QC tarafından reddedilmeden kabul edilir + LTCO kırsal havalimanı unbias
+    // 2B. -44.8°C ekstrem Sibirya ayazı QC tarafından reddedilmeden kabul edilir + LTCO kırsal havalimanı unbias ve merkez karantinası
     const muratExtremeSurface = solveProvinceTopographicSurface({
-      spec: PROVINCE_SPEC_TR_04 as ProvinceEngineSpec,
+      spec: SPEC_TR_04 as ProvinceEngineSpec,
       target: { lat: 39.7253, lon: 43.0522, elevationM: 1632 },
       stations: [
         {
@@ -248,10 +272,11 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
     expect(muratExtremeSurface!.tempC).toBeLessThan(-40.5);
     const ltcoNode = muratExtremeSurface!.contributions.find((c) => c.stationId === "LTCO");
     expect(ltcoNode?.usedColdBasinUnbias).toBe(true);
+    expect(ltcoNode!.normalizedWeight).toBeLessThan(0.08);
 
     // 2C. Eleşkirt – Tahir Geçidi (2470 m) Venturi tipi ivmelenmesi ve mekanik enverziyon kırılması
     const tahirVenturi = applyVenturiCorridorRules({
-      corridors: PROVINCE_SPEC_TR_04.venturiCorridors,
+      corridors: SPEC_TR_04.venturiCorridors,
       targetLat: 39.855,
       targetLon: 42.455,
       windDirDeg: 285,
@@ -264,7 +289,7 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
 
     // 2D. Standart karışımlı gündüz atmosferinde Murat çanağından (1632 m) Büyük Ağrı zirvesine (5137 m) > 21°C soğuma
     const mixedProfile04 = computeProvinceLiveVerticalProfile({
-      spec: PROVINCE_SPEC_TR_04 as ProvinceEngineSpec,
+      spec: SPEC_TR_04 as ProvinceEngineSpec,
       stations: [],
       cloudCoverPct: 45,
       wind10mSpeedKmh: 18,
@@ -279,7 +304,7 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
       leadHours: 24,
       localHour: 6,
       month: 1,
-      spec: PROVINCE_SPEC_TR_04 as ProvinceEngineSpec,
+      spec: SPEC_TR_04 as ProvinceEngineSpec,
       bundle: PROVINCE_CALIBRATION_TR_04,
       tempSnapshot: {
         ecmwfIfs: -19.2,
@@ -297,13 +322,67 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
     expect(mos04.temperatureC).toBeLessThan(-19.0);
   });
 
-  it("3. TR-36 Kars: 1775 m bazalt platosu, Mayıs–Haziran konvektif yağış/dolu zirvesi, Sarıkamış Cıbıltepe (2100–2634 m) kristal toz karı ve Kağızman Aras (~1349 m) mikroklimasını doğrular", () => {
-    expect(PROVINCE_SPEC_TR_36.calibrationTier).toBe("TIER_A_WMO");
-    expect(PROVINCE_SPEC_TR_36.primaryCenter.wmoId).toBe("17098");
-    expect(PROVINCE_SPEC_TR_36.icaoWhitelist).toEqual(["LTCF"]);
+  it("3. TR-36 Kars: 1775 m bazalt platosu (-40°C, 1059 hPa, 700 hPa tavan), LTCF/17098 meydan karantinası, Mayıs–Haziran konvektif zirvesi, Sarıkamış Cıbıltepe (2100–2634 m) kristal toz karı ve Kağızman Aras (1349 m) mikroklimasını doğrular", () => {
+    expect(SPEC_TR_36.calibrationTier).toBe("TIER_A_WMO");
+    expect(SPEC_TR_36.primaryCenter.wmoId).toBe("17098");
+    expect(SPEC_TR_36.icaoWhitelist).toEqual(["LTCF"]);
     expect(getAllowedTurkeyIcaosForProvince("TR-36")).toEqual(["LTCF"]);
-    expect(PROVINCE_SPEC_TR_36.qcAndMosBounds.minPlausibleTempC).toBe(-40);
+    expect(SPEC_TR_36.urbanHeatIsland?.coldBasinAirportIcaos).toEqual(["LTCF"]);
+    expect(SPEC_TR_36.stationOverrides.LTCF?.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_36.stationOverrides["17098"]?.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_36.inversionAndWedgeSpec.deltaPressureTopHpa).toBe(700);
+    for (const barrier of SPEC_TR_36.directionalBarriers) {
+      expect(barrier.crestPressureHpa).toBeLessThanOrEqual(750);
+    }
+    expect(SPEC_TR_36.qcAndMosBounds.minPlausibleTempC).toBe(-40);
+    expect(SPEC_TR_36.qcAndMosBounds.maxPlausibleMslpHpa).toBe(1059);
     expect(TR_36_KARS_PLATEAU_META.annualPrecipPeakMonths).toEqual([5, 6]);
+
+    // LTCF / 17098 açık pist ayazının Kars Merkez (17097) başlığını ele geçirmemesi + coldBasinAirportIcaos unbias
+    const karsHeadlineSolved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_36 as ProvinceEngineSpec,
+      target: {
+        lat: SPEC_TR_36.primaryCenter.lat,
+        lon: SPEC_TR_36.primaryCenter.lon,
+        elevationM: SPEC_TR_36.primaryCenter.demVerifiedElevationM
+      },
+      stations: [
+        {
+          stationId: 17097,
+          provinceCode: "TR-36",
+          lat: 40.6042,
+          lon: 43.1073,
+          elevationM: 1775,
+          tempC: -24.5,
+          snowDepthCm: 34,
+          subBasinId: "TR36_KARS_SELIM_BASALT_PLATEAU"
+        },
+        {
+          stationId: "LTCF",
+          icaoId: "LTCF",
+          provinceCode: "TR-36",
+          lat: 40.5622,
+          lon: 43.115,
+          elevationM: 1795,
+          tempC: -31.8,
+          snowDepthCm: 38,
+          subBasinId: "TR36_KARS_SELIM_BASALT_PLATEAU"
+        }
+      ],
+      drivers: {
+        localHour: 5,
+        month: 1,
+        isNight: true,
+        cloudCoverPct: 5,
+        wind10mSpeedKmh: 3,
+        hasSnowpack: true
+      }
+    });
+    expect(karsHeadlineSolved).not.toBeNull();
+    expect(karsHeadlineSolved!.tempC).toBeGreaterThan(-25.5);
+    const ltcfNode = karsHeadlineSolved!.contributions.find((c) => c.stationId === "LTCF");
+    expect(ltcfNode?.usedColdBasinUnbias).toBe(true);
+    expect(ltcfNode!.normalizedWeight).toBeLessThan(0.08);
 
     // 3A. Klimatolojik rejim kanıtı: Yıllık yağış maksimumu Mayıs–Haziran (konvektif sağanak/dolu), kış kuru Sibirya ayazı!
     const clim36 = TR81_CLIMATOLOGY_1991_2020["TR-36"];
@@ -383,15 +462,15 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
 
     // 3C. Kağızman Aras derin vadisi (1349 m, MGM 18198) fön ısınması ve Kars platosundan bariyer izolasyonu
     expect(
-      PROVINCE_SPEC_TR_36.barrierCouplingMatrix.TR36_KAGIZMAN_ARAS_ORCHARD_VALLEY
+      SPEC_TR_36.barrierCouplingMatrix.TR36_KAGIZMAN_ARAS_ORCHARD_VALLEY
         .TR36_KARS_SELIM_BASALT_PLATEAU
     ).toBeLessThanOrEqual(0.2);
 
-    const kagizmanOverride = PROVINCE_SPEC_TR_36.stationOverrides["18198"];
+    const kagizmanOverride = SPEC_TR_36.stationOverrides["18198"];
     expect(kagizmanOverride.subBasinId).toBe("TR36_KAGIZMAN_ARAS_ORCHARD_VALLEY");
 
     const kagizmanTarget = resolveProvinceTargetMetadata(
-      PROVINCE_SPEC_TR_36 as ProvinceEngineSpec,
+      SPEC_TR_36 as ProvinceEngineSpec,
       {
         lat: 40.1533,
         lon: 43.1261,
@@ -402,7 +481,7 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
     expect(kagizmanTarget.subBasinId).toBe("TR36_KAGIZMAN_ARAS_ORCHARD_VALLEY");
 
     const kagizmanFoehn = applyDirectionalBarrierRules({
-      spec: PROVINCE_SPEC_TR_36 as ProvinceEngineSpec,
+      spec: SPEC_TR_36 as ProvinceEngineSpec,
       target: kagizmanTarget,
       drivers: {
         localHour: 14,
@@ -423,7 +502,7 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
       leadHours: 18,
       localHour: 5,
       month: 1,
-      spec: PROVINCE_SPEC_TR_36 as ProvinceEngineSpec,
+      spec: SPEC_TR_36 as ProvinceEngineSpec,
       bundle: PROVINCE_CALIBRATION_TR_36,
       tempSnapshot: {
         ecmwfIfs: -14.0,
@@ -442,28 +521,103 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
     expect(mos36.temperatureC).toBeLessThan(-18.5);
   });
 
-  it("4. TR-76 Iğdır: Sürmeli Çukuru (~856 m) +8..12°C sıcak anomali, ~268 mm yağış gölgesi, kış Aras sis/kirlilik kilidi (0.52) ve yabancı 37787 Erivan yasağını doğrular", () => {
-    expect(PROVINCE_SPEC_TR_76.calibrationTier).toBe("TIER_B_DONOR_KALMAN");
-    expect(PROVINCE_SPEC_TR_76.donorCluster).toBe("EAST_MICRO_DEPRESSION");
-    expect(PROVINCE_SPEC_TR_76.primaryCenter.wmoId).toBeUndefined();
+  it("4. TR-76 Iğdır: Sürmeli Çukuru (~856 m) +8..12°C sıcak anomali, LTCT/17763 meydan karantinası, Ağrı Dağı 5137 m ekstrem soğuk sınırı (-38°C), FİZİK-05 komşu donörleri (TR-04, TR-36, TR-65) ve yabancı istasyon yasağını doğrular", () => {
+    expect(SPEC_TR_76.calibrationTier).toBe("TIER_B_DONOR_KALMAN");
+    expect(SPEC_TR_76.donorCluster).toBe("EAST_MICRO_DEPRESSION");
+    expect(SPEC_TR_76.primaryCenter.wmoId).toBeUndefined();
     expect(PROVINCE_CALIBRATION_TR_76.wmoStationId).toBeNull();
-    expect(PROVINCE_SPEC_TR_76.icaoWhitelist).toEqual(["LTCT"]);
+    expect(SPEC_TR_76.icaoWhitelist).toEqual(["LTCT"]);
     expect(getAllowedTurkeyIcaosForProvince("TR-76")).toEqual(["LTCT"]);
+    expect(SPEC_TR_76.urbanHeatIsland?.coldBasinAirportIcaos).toEqual(["LTCT"]);
+    expect(SPEC_TR_76.stationOverrides.LTCT?.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_76.stationOverrides["17763"]?.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_76.qcAndMosBounds.minPlausibleTempC).toBe(-38);
+    expect(SPEC_TR_76.qcAndMosBounds.minPlausibleTempC).toBeLessThanOrEqual(-36);
+    expect(SPEC_TR_76.qcAndMosBounds.maxPlausibleMslpHpa).toBe(1056);
 
-    // 4A. Yabancı 37787 / 37789 Erivan & UDYZ / UDSG / UBBN istasyonlarının kesin yasağı!
+    // 4A. Yabancı sınır ötesi istasyonların kesin yasağı ve FİZİK-05 komşu Doğu Anadolu donörleri!
     for (const forbidden of TR_76_SURMELI_DEPRESSION_META.forbiddenForeignStationIds) {
       expect(isIcaoAllowedForProvince(forbidden, "TR-76")).toBe(false);
       expect(isIcaoAllowedForProvince(forbidden, "TR-36")).toBe(false);
       expect(isIcaoAllowedForProvince(forbidden, "TR-04")).toBe(false);
-      expect(PROVINCE_SPEC_TR_76.stationOverrides[forbidden]).toBeUndefined();
+      expect(SPEC_TR_76.stationOverrides[forbidden]).toBeUndefined();
     }
     expect(resolveProvinceCode({ lat: 40.1473, lon: 44.3959 }).provinceCode).toBe("GLOBAL");
     expect(resolveProvinceCode({ lat: 40.7504, lon: 43.8593 }).provinceCode).toBe("GLOBAL");
-    expect(PROVINCE_CALIBRATION_TR_76.donorProvinces).toEqual(["TR-24", "TR-04", "TR-44"]);
+    expect(PROVINCE_CALIBRATION_TR_76.donorProvinces).toEqual(["TR-04", "TR-36", "TR-65"]);
+    const donorWeightSum = (PROVINCE_CALIBRATION_TR_76.donorStations ?? []).reduce(
+      (acc, d) => acc + d.weight,
+      0
+    );
+    expect(donorWeightSum).toBeCloseTo(1.0, 6);
     for (const donor of PROVINCE_CALIBRATION_TR_76.donorStations ?? []) {
-      expect(donor.wmoStationId).not.toBe("37787");
+      expect(TR_76_SURMELI_DEPRESSION_META.forbiddenForeignStationIds).not.toContain(
+        donor.wmoStationId as never
+      );
       expect(donor.provinceCode.startsWith("TR-")).toBe(true);
     }
+    for (const season of ["DJF", "MAM", "JJA", "SON"] as const) {
+      expect(PROVINCE_CALIBRATION_TR_76.precipitation[season].orographicAlpha).toBe(0);
+    }
+
+    // LTCT / 17763 Küllük terası meydan karantinası + Ağrı Dağı kuzey yamacı (3200–5137 m) -36.8°C QC kabulü
+    const igdirCenterAndAraratSolved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_76 as ProvinceEngineSpec,
+      target: {
+        lat: SPEC_TR_76.primaryCenter.lat,
+        lon: SPEC_TR_76.primaryCenter.lon,
+        elevationM: SPEC_TR_76.primaryCenter.demVerifiedElevationM
+      },
+      stations: [
+        {
+          stationId: 17100,
+          provinceCode: "TR-76",
+          lat: 39.9227,
+          lon: 44.0523,
+          elevationM: 856,
+          tempC: -9.2,
+          snowDepthCm: 6,
+          subBasinId: "TR76_IGDIR_SURMELI_MICRO_DEPRESSION"
+        },
+        {
+          stationId: "LTCT",
+          icaoId: "LTCT",
+          provinceCode: "TR-76",
+          lat: 39.9831,
+          lon: 43.8664,
+          elevationM: 945,
+          tempC: -15.6,
+          snowDepthCm: 8,
+          subBasinId: "TR76_IGDIR_SURMELI_MICRO_DEPRESSION"
+        },
+        {
+          stationId: "ARARAT_NORTH_AWS",
+          provinceCode: "TR-76",
+          lat: 39.765,
+          lon: 44.28,
+          elevationM: 3200,
+          tempC: -36.8,
+          snowDepthCm: 140,
+          subBasinId: "TR76_ARARAT_NORTH_KORHAN_SLOPE"
+        }
+      ],
+      drivers: {
+        localHour: 5,
+        month: 1,
+        isNight: true,
+        cloudCoverPct: 8,
+        wind10mSpeedKmh: 3,
+        hasSnowpack: true
+      }
+    });
+    expect(igdirCenterAndAraratSolved).not.toBeNull();
+    expect(igdirCenterAndAraratSolved!.acceptedStationCount).toBe(3);
+    expect(igdirCenterAndAraratSolved!.tempC).toBeGreaterThan(-10.5);
+    const ltctNode = igdirCenterAndAraratSolved!.contributions.find(
+      (c) => c.stationId === "LTCT"
+    );
+    expect(ltctNode?.usedColdBasinUnbias).toBe(true);
+    expect(ltctNode!.normalizedWeight).toBeLessThan(0.08);
 
     // 4B. Türkiye'nin en kurak yağış gölgesi (~268.2 mm/yıl) ve Kars/Ağrı'dan +8..10°C sıcak bahar/yaz mikrokliması
     const clim76 = TR81_CLIMATOLOGY_1991_2020["TR-76"];
@@ -497,7 +651,7 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
 
     // 4C. Büyük Ağrı Dağı (5137 m) güneyli fön & tam yağış gölgesi (precipMultiplier <= 0.66)
     const igdirCenterTarget = resolveProvinceTargetMetadata(
-      PROVINCE_SPEC_TR_76 as ProvinceEngineSpec,
+      SPEC_TR_76 as ProvinceEngineSpec,
       {
         lat: 39.9227,
         lon: 44.0523,
@@ -505,7 +659,7 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
       }
     );
     const araratShadow = applyDirectionalBarrierRules({
-      spec: PROVINCE_SPEC_TR_76 as ProvinceEngineSpec,
+      spec: SPEC_TR_76 as ProvinceEngineSpec,
       target: igdirCenterTarget,
       drivers: {
         localHour: 15,
@@ -522,12 +676,12 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
     expect(araratShadow.precipMultiplier).toBeLessThanOrEqual(0.66);
 
     // 4D. Kış Aras çanağı kalıcı yoğun sis / hava kirliliği enverziyon kilidi (daytimeSolarDampingFactor === 0.52)
-    expect(PROVINCE_SPEC_TR_76.inversionAndWedgeSpec.persistentStratusLock).toEqual({
+    expect(SPEC_TR_76.inversionAndWedgeSpec.persistentStratusLock).toEqual({
       enabled: true,
       daytimeSolarDampingFactor: 0.52
     });
     const winterArasSmogProfile = computeProvinceLiveVerticalProfile({
-      spec: PROVINCE_SPEC_TR_76 as ProvinceEngineSpec,
+      spec: SPEC_TR_76 as ProvinceEngineSpec,
       stations: [
         {
           stationId: 17100,
@@ -579,7 +733,7 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
       leadHours: 12,
       localHour: 13,
       month: 1,
-      spec: PROVINCE_SPEC_TR_76 as ProvinceEngineSpec,
+      spec: SPEC_TR_76 as ProvinceEngineSpec,
       bundle: PROVINCE_CALIBRATION_TR_76,
       tempSnapshot: {
         ecmwfIfs: 3.5,
@@ -617,7 +771,7 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
     );
   });
 
-  it("5. TR-04, TR-36, TR-76, yabancı istasyonlar (37787/UDYZ) ve mühürlü TR-16 Bursa arasında %0.00 sızıntı ve SHA-256 kilidini doğrular", () => {
+  it("5. TR-04, TR-36, TR-76, sınır ötesi yabancı istasyonlar ve mühürlü TR-16 Bursa arasında %0.00 sızıntı ve SHA-256 kilidini doğrular", () => {
     const bursaIntegrity = verifyBursaImmutabilityManifest();
     expect(bursaIntegrity.ok).toBe(true);
     expect(bursaIntegrity.checkedCount).toBe(11);
@@ -636,12 +790,14 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
     const byProv = new Map<TrProvinceCode, Set<number>>();
     for (const spec of REG_18_SPECS) {
       expect(spec.icaoWhitelist).not.toContain("LTBR");
-      expect(spec.icaoWhitelist).not.toContain("UDYZ");
+      for (const forbidden of TR_76_SURMELI_DEPRESSION_META.forbiddenForeignStationIds) {
+        expect(spec.icaoWhitelist).not.toContain(forbidden);
+        expect(spec.stationOverrides[forbidden]).toBeUndefined();
+      }
       const ids = collectNumericMgmStationIds(spec);
       expect(ids.length).toBeGreaterThanOrEqual(6);
 
       for (const istNo of ids) {
-        expect(istNo).not.toBe(37787);
         expect(bursaStationIds.has(istNo)).toBe(false);
         expect(
           STATIC_MGM_ISTNO_OWNER_PROVINCE[istNo],
@@ -660,9 +816,9 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
       }
     }
 
-    // Canlı Cressman güvenlik duvarı: Iğdır'a (TR-76) sızdırılmaya çalışılan Erivan (37787/UDYZ), Kars (17097), Ağrı (17099) ve Bursa (17116) %100 reddedilir!
+    // Canlı Cressman güvenlik duvarı: Iğdır'a (TR-76) sızdırılmaya çalışılan sınır ötesi GLOBAL, Kars (17097), Ağrı (17099) ve Bursa (17116) %100 reddedilir!
     const igdirFirewall = solveProvinceTopographicSurface({
-      spec: PROVINCE_SPEC_TR_76 as ProvinceEngineSpec,
+      spec: SPEC_TR_76 as ProvinceEngineSpec,
       target: { lat: 39.9227, lon: 44.0523, elevationM: 856 },
       stations: [
         {
@@ -674,8 +830,7 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
           tempC: 11.4
         },
         {
-          stationId: "37787",
-          icaoId: "UDYZ",
+          stationId: "FOREIGN_BORDER_TEST",
           provinceCode: "GLOBAL",
           lat: 40.1473,
           lon: 44.3959,
@@ -719,5 +874,138 @@ describe("Wave 3C REG-18: Aras–Ağrı Sibirya Havzaları & Iğdır Mikro-Çök
     expect(igdirFirewall!.acceptedStationCount).toBe(1);
     expect(igdirFirewall!.rejectedCrossBorderCount).toBe(4);
     expect(igdirFirewall!.tempC).toBeCloseTo(11.4, 1);
+  });
+
+  it("6. onarılmış TR_NATIONAL_CATALOG alt-havza eşleşmelerini, MGM_STATION_DEM_BY_ISTNO 1:1 paritesini ve 360° sahte DEK yasağını doğrular", () => {
+    const expectedSubBasinByProvinceAndName: Record<string, Record<string, string>> = {
+      "TR-04": {
+        Ağrı: "TR04_AGRI_MURAT_SIBERIAN_BOWL",
+        "Ağrı Merkez": "TR04_AGRI_MURAT_SIBERIAN_BOWL",
+        Hamur: "TR04_AGRI_MURAT_SIBERIAN_BOWL",
+        Taşlıçay: "TR04_AGRI_MURAT_SIBERIAN_BOWL",
+        Tutak: "TR04_AGRI_MURAT_SIBERIAN_BOWL",
+        Patnos: "TR04_PATNOS_SOUTH_PLATEAU",
+        Eleşkirt: "TR04_ELESKIRT_TAHIR_BLIZZARD_PASS",
+        "Bubi Dağı Kayak Merkezi": "TR04_ELESKIRT_TAHIR_BLIZZARD_PASS",
+        Doğubayazıt: "TR04_DOGUBAYAZIT_DIYADIN_DEPRESSION",
+        Diyadin: "TR04_DOGUBAYAZIT_DIYADIN_DEPRESSION",
+        "Ağrı Dağı Zirve": "TR04_BUYUK_AGRI_GLACIER_SUMMIT"
+      },
+      "TR-36": {
+        Kars: "TR36_KARS_SELIM_BASALT_PLATEAU",
+        "Kars Merkez": "TR36_KARS_SELIM_BASALT_PLATEAU",
+        Selim: "TR36_KARS_SELIM_BASALT_PLATEAU",
+        Susuz: "TR36_KARS_SELIM_BASALT_PLATEAU",
+        Arpaçay: "TR36_ARPACAY_AKYAKA_DIGOR_EAST",
+        Akyaka: "TR36_ARPACAY_AKYAKA_DIGOR_EAST",
+        Digor: "TR36_ARPACAY_AKYAKA_DIGOR_EAST",
+        Sarıkamış: "TR36_SARIKAMIS_CIBILTEPE_POWDER_PINE",
+        "Sarıkamış Kayak Merkezi (Cıbıltepe)": "TR36_SARIKAMIS_CIBILTEPE_POWDER_PINE",
+        Kağızman: "TR36_KAGIZMAN_ARAS_ORCHARD_VALLEY"
+      },
+      "TR-76": {
+        Iğdır: "TR76_IGDIR_SURMELI_MICRO_DEPRESSION",
+        "Iğdır Merkez": "TR76_IGDIR_SURMELI_MICRO_DEPRESSION",
+        Karakoyunlu: "TR76_IGDIR_SURMELI_MICRO_DEPRESSION",
+        Aralık: "TR76_ARALIK_DILUCU_ARID_TROUGH",
+        Tuzluca: "TR76_TUZLUCA_WEST_ARAS_GORGE"
+      }
+    };
+
+    for (const spec of REG_18_SPECS) {
+      const catalogEntries = getTrCatalogByProvince(spec.provinceCode);
+      const expectedMap = expectedSubBasinByProvinceAndName[spec.provinceCode] ?? {};
+      expect(catalogEntries.length).toBe(Object.keys(expectedMap).length);
+
+      for (const entry of catalogEntries) {
+        const expectedSubBasin = expectedMap[entry.name];
+        expect(
+          expectedSubBasin,
+          `Katalogda beklenmeyen kayıt: ${spec.provinceCode} / ${entry.name}`
+        ).toBeDefined();
+
+        const resolved = resolveProvinceTargetMetadata(spec as ProvinceEngineSpec, {
+          lat: entry.lat,
+          lon: entry.lon,
+          elevationM: entry.elevationM
+        });
+        expect(
+          resolved.subBasinId,
+          `${spec.provinceCode} ${entry.name} (${entry.elevationM} m) yanlış alt-havzaya düştü`
+        ).toBe(expectedSubBasin);
+      }
+
+      // MGM_STATION_DEM_BY_ISTNO 1:1 paritesi
+      expect(MGM_STATION_DEM_BY_ISTNO[spec.primaryCenter.mgmIstNo]).toBe(
+        spec.primaryCenter.demVerifiedElevationM
+      );
+      for (const [key, ov] of Object.entries(spec.stationOverrides)) {
+        const numKey = Number(key);
+        if (Number.isFinite(numKey) && numKey > 0) {
+          expect(
+            ov.demElevationM,
+            `${spec.provinceCode} stationOverride ${key} DEM uyumsuzluğu`
+          ).toBe(MGM_STATION_DEM_BY_ISTNO[numKey]);
+        }
+      }
+
+      // 360° tam rüzgâr süpürmesinde sahte deniz/göl etkisi kar (DEK/LES) yasağı
+      for (let dirDeg = 0; dirDeg < 360; dirDeg += 15) {
+        const seaSnow = evaluateSeaEffectSnow({
+          lat: spec.primaryCenter.lat,
+          lon: spec.primaryCenter.lon,
+          provinceCode: spec.provinceCode,
+          waterBodies: spec.waterBodies,
+          temp850hPa: -14,
+          temp700hPa: -22,
+          surfaceTempC: -3,
+          windSpeedKmh: 32,
+          windDirDeg: dirDeg,
+          precipMmHr: 1.5,
+          month: 1
+        });
+        expect(
+          seaSnow.status,
+          `${spec.provinceCode} yön=${dirDeg}° sahte DEK üretti`
+        ).toBe("none");
+      }
+    }
+
+    // Kritik zirve ve mikro-vadi irtifa + searchTrNationalCatalog(provinceHint) doğrulamaları
+    const agriZirveHits = searchTrNationalCatalog("Ağrı Dağı Zirve", {
+      provinceHint: "TR-04"
+    });
+    expect(agriZirveHits[0]?.provinceCode).toBe("TR-04");
+    expect(agriZirveHits[0]?.elevationM).toBe(5137);
+
+    const cibiltepeHits = searchTrNationalCatalog("Cıbıltepe", {
+      provinceHint: "TR-36"
+    });
+    expect(cibiltepeHits[0]?.provinceCode).toBe("TR-36");
+    expect(cibiltepeHits[0]?.elevationM).toBe(2634);
+
+    const kagizmanHits = searchTrNationalCatalog("Kağızman", {
+      provinceHint: "TR-36"
+    });
+    expect(kagizmanHits[0]?.provinceCode).toBe("TR-36");
+    expect(kagizmanHits[0]?.elevationM).toBe(1349);
+    expect(
+      SPEC_TR_36.barrierCouplingMatrix.TR36_KAGIZMAN_ARAS_ORCHARD_VALLEY
+        .TR36_KARS_SELIM_BASALT_PLATEAU
+    ).toBeLessThanOrEqual(0.2);
+    expect(
+      SPEC_TR_36.barrierCouplingMatrix.TR36_KAGIZMAN_ARAS_ORCHARD_VALLEY
+        .TR36_SARIKAMIS_CIBILTEPE_POWDER_PINE
+    ).toBeLessThanOrEqual(0.2);
+
+    const arpacayHits = searchTrNationalCatalog("Arpaçay", {
+      provinceHint: "TR-36"
+    });
+    expect(arpacayHits[0]?.provinceCode).toBe("TR-36");
+
+    const karakoyunluHits = searchTrNationalCatalog("Karakoyunlu", {
+      provinceHint: "TR-76"
+    });
+    expect(karakoyunluHits[0]?.provinceCode).toBe("TR-76");
   });
 });

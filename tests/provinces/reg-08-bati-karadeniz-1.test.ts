@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  isIcaoAllowedForProvince,
+  TURKEY_ICAO_WHITELIST_BY_PROVINCE
+} from "../../lib/metar-verify";
+import {
+  getTrCatalogByProvince,
   getTrCatalogEntryById,
   searchTrNationalCatalog,
   TR_NATIONAL_CATALOG
@@ -7,12 +12,16 @@ import {
 import {
   applyDirectionalBarrierRules,
   applyVenturiCorridorRules,
+  computeProvinceMicroclimateOffsetC,
+  computeProvinceSeaMaritimityIndex,
+  isTrueMarineWaterBody,
   resolveProvinceTargetMetadata,
   solveProvinceTopographicSurface
 } from "../../lib/provinces/engine/province-cressman";
 import { evaluateProvinceCalibratedHour } from "../../lib/provinces/engine/province-mos-engine";
 import {
   computeProvinceLiveVerticalProfile,
+  evaluateProvinceWaterBodyRegime,
   integrateProvinceVerticalDeltaC,
   type ProvinceEngineSpec
 } from "../../lib/provinces/engine/province-vertical-profile";
@@ -21,21 +30,28 @@ import {
   interpolateProvinceOrographicWeight,
   TR81_HYPSOMETRIC_PROFILES
 } from "../../lib/provinces/hypsometric-bands-tr81";
-import { STATIC_MGM_ISTNO_OWNER_PROVINCE } from "../../lib/provinces/mgm-dem-repair";
+import {
+  MGM_STATION_DEM_BY_ISTNO,
+  STATIC_MGM_ISTNO_OWNER_PROVINCE
+} from "../../lib/provinces/mgm-dem-repair";
 import PROVINCE_SPEC_TR_14_DEFAULT, {
   PROVINCE_SPEC_TR_14,
+  SPEC_TR_14,
   TR_14_SNOW_BASIN_META
 } from "../../lib/provinces/specs/tr-14";
 import PROVINCE_SPEC_TR_67_DEFAULT, {
   PROVINCE_SPEC_TR_67,
+  SPEC_TR_67,
   TR_67_CALIBRATION_ANCHOR_META
 } from "../../lib/provinces/specs/tr-67";
 import PROVINCE_SPEC_TR_74_DEFAULT, {
   PROVINCE_SPEC_TR_74,
+  SPEC_TR_74,
   TR_74_CALIBRATION_ANCHOR_META
 } from "../../lib/provinces/specs/tr-74";
 import PROVINCE_SPEC_TR_81_DEFAULT, {
   PROVINCE_SPEC_TR_81,
+  SPEC_TR_81,
   TR_81_BOWL_INVERSION_META
 } from "../../lib/provinces/specs/tr-81";
 import type { ProvinceSpec, TrProvinceCode } from "../../lib/provinces/types";
@@ -66,14 +82,19 @@ function collectNumericMgmStationIds(spec: ProvinceSpec): number[] {
   return [...ids];
 }
 
-describe("Wave 3A REG-08: Western Black Sea DEK Wall & Bolu/Düzce Mountain Bowls (TR-14, TR-67, TR-74, TR-81)", () => {
+describe("Wave 3A/3B REG-08: Western Black Sea DEK Wall & Bolu/Düzce Mountain Bowls (TR-14, TR-67, TR-74, TR-81)", () => {
   it("exports frozen, contract-complete ProvinceSpecs with valid ADM1 polygon containment and symmetric barrier matrices", () => {
     expect(PROVINCE_SPEC_TR_14_DEFAULT).toBe(PROVINCE_SPEC_TR_14);
     expect(PROVINCE_SPEC_TR_67_DEFAULT).toBe(PROVINCE_SPEC_TR_67);
     expect(PROVINCE_SPEC_TR_74_DEFAULT).toBe(PROVINCE_SPEC_TR_74);
     expect(PROVINCE_SPEC_TR_81_DEFAULT).toBe(PROVINCE_SPEC_TR_81);
+    expect(SPEC_TR_14).toBe(PROVINCE_SPEC_TR_14);
+    expect(SPEC_TR_67).toBe(PROVINCE_SPEC_TR_67);
+    expect(SPEC_TR_74).toBe(PROVINCE_SPEC_TR_74);
+    expect(SPEC_TR_81).toBe(PROVINCE_SPEC_TR_81);
 
     for (const spec of REG_08_SPECS) {
+      expect(Object.isFrozen(spec)).toBe(true);
       expect(spec.region).toBe("BLACK_SEA_WEST_CENTRAL");
       expect(spec.climateRegion).toBe("KARADENIZ");
       expect(spec.curatedSubLocations).toHaveLength(4);
@@ -623,5 +644,445 @@ describe("Wave 3A REG-08: Western Black Sea DEK Wall & Bolu/Düzce Mountain Bowl
     expect(boluFirewall!.acceptedStationCount).toBe(1);
     expect(boluFirewall!.rejectedCrossBorderCount).toBe(3);
     expect(boluFirewall!.tempC).toBeCloseTo(-4.2, 1);
+  });
+
+  it("Wave 3B (a): wires SPEC_TR_67.urbanHeatIsland.coldBasinAirportIcaos (['LTAS']), 4-province urbanHeatIsland contracts, and Çaycuma/Saltukova vs Zonguldak Merkez nocturnal isolation", () => {
+    // 1. Direct SPEC_TR_XX.urbanHeatIsland contracts + preserved TR_67_CALIBRATION_ANCHOR_META
+    expect(TR_67_CALIBRATION_ANCHOR_META.provinceCode).toBe("TR-67");
+    expect(TR_67_CALIBRATION_ANCHOR_META.wmoStationId).toBe("17022");
+    expect(TR_67_CALIBRATION_ANCHOR_META.allowedMetarIcaos).toEqual(["LTAS"]);
+    expect(TR_67_CALIBRATION_ANCHOR_META.coldBasinAirportIcaos).toEqual(["LTAS"]);
+
+    expect(SPEC_TR_67.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 2.4,
+      referenceUrbanFraction: 0.72,
+      coldBasinAirportIcaos: ["LTAS"]
+    });
+    expect(SPEC_TR_14.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 1.9,
+      referenceUrbanFraction: 0.62,
+      coldBasinAirportIcaos: []
+    });
+    expect(SPEC_TR_74.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 1.7,
+      referenceUrbanFraction: 0.56,
+      coldBasinAirportIcaos: []
+    });
+    expect(SPEC_TR_81.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 2.0,
+      referenceUrbanFraction: 0.64,
+      coldBasinAirportIcaos: []
+    });
+
+    for (const spec of REG_08_SPECS) {
+      expect(spec.urbanHeatIsland).toBeDefined();
+      expect(Object.isFrozen(spec.urbanHeatIsland)).toBe(true);
+      expect(Object.isFrozen(spec.urbanHeatIsland!.coldBasinAirportIcaos)).toBe(true);
+      expect(spec.urbanHeatIsland!.maxNocturnalUhiC).toBeGreaterThan(0);
+      expect(spec.urbanHeatIsland!.referenceUrbanFraction).toBeCloseTo(
+        spec.primaryCenter.urbanFraction,
+        2
+      );
+      for (const icao of spec.urbanHeatIsland!.coldBasinAirportIcaos ?? []) {
+        expect(spec.icaoWhitelist).toContain(icao);
+      }
+    }
+
+    // 2. LTAS + numeric Filyos/Çaycuma stations (17023, 19356) sit in inner valley & quarantine center headline
+    expect(SPEC_TR_67.stationOverrides.LTAS?.subBasinId).toBe("TR67_FILYOS_DEVREK_VALLEY");
+    expect(SPEC_TR_67.stationOverrides.LTAS?.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_67.stationOverrides["17023"]?.subBasinId).toBe("TR67_FILYOS_DEVREK_VALLEY");
+    expect(SPEC_TR_67.stationOverrides["17023"]?.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_67.stationOverrides["19356"]?.subBasinId).toBe("TR67_FILYOS_DEVREK_VALLEY");
+    expect(SPEC_TR_67.stationOverrides["19356"]?.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_67.stationOverrides["17022"]?.subBasinId).toBe(
+      "TR67_ZONGULDAK_STEEP_DEK_COAST"
+    );
+    expect(SPEC_TR_67.stationOverrides["17022"]?.excludeFromCenterHeadline).toBeUndefined();
+
+    // 3. Simultaneous clear, calm winter night: Filyos valley floor (LTAS 13m & 17023 & 19356 Çaycuma) freezes in fog (~0.8..1.3°C)
+    //    while steep maritime Zonguldak Merkez (135m) stays > 5.0°C milder (~7.6°C)
+    const tr67NightStations = [
+      {
+        stationId: 17022,
+        provinceCode: "TR-67" as const,
+        lat: 41.4492,
+        lon: 31.7779,
+        elevationM: 135,
+        tempC: 7.6,
+        relHumidityPct: 66
+      },
+      {
+        stationId: "LTAS",
+        icaoId: "LTAS",
+        provinceCode: "TR-67" as const,
+        lat: 41.5064,
+        lon: 32.0886,
+        elevationM: 13,
+        tempC: 0.8,
+        relHumidityPct: 99
+      },
+      {
+        stationId: 17023,
+        provinceCode: "TR-67" as const,
+        lat: 41.5064,
+        lon: 32.0886,
+        elevationM: 13,
+        tempC: 0.9,
+        relHumidityPct: 99
+      },
+      {
+        stationId: 19356,
+        provinceCode: "TR-67" as const,
+        lat: 41.428,
+        lon: 32.076,
+        elevationM: 26,
+        tempC: 1.3,
+        relHumidityPct: 97
+      }
+    ];
+    const clearNightDrivers = {
+      localHour: 4,
+      month: 1,
+      isNight: true,
+      cloudCoverPct: 8,
+      wind10mSpeedKmh: 3,
+      wind10mDirDeg: 175
+    };
+
+    const zonguldakCenterSolved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_67,
+      target: { lat: 41.4492, lon: 31.7779, elevationM: 135 },
+      stations: tr67NightStations,
+      drivers: clearNightDrivers
+    });
+    const caycumaValleySolved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_67,
+      target: { lat: 41.428, lon: 32.076, elevationM: 26 },
+      stations: tr67NightStations,
+      drivers: clearNightDrivers
+    });
+    const saltukovaTownSolved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_67,
+      target: { lat: 41.5064, lon: 32.0886, elevationM: 13 },
+      stations: tr67NightStations,
+      drivers: clearNightDrivers
+    });
+    const saltukovaRunwaySolved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_67,
+      target: { lat: 41.5064, lon: 32.0886, elevationM: 13, urbanFraction: 0.1 },
+      stations: tr67NightStations,
+      drivers: clearNightDrivers
+    });
+
+    expect(zonguldakCenterSolved).not.toBeNull();
+    expect(caycumaValleySolved).not.toBeNull();
+    expect(saltukovaTownSolved).not.toBeNull();
+    expect(saltukovaRunwaySolved).not.toBeNull();
+
+    expect(zonguldakCenterSolved!.tempC).toBeGreaterThan(6.8);
+    expect(caycumaValleySolved!.tempC).toBeLessThan(2.0);
+    expect(saltukovaTownSolved!.tempC).toBeLessThan(2.1);
+    expect(saltukovaRunwaySolved!.tempC).toBeLessThan(1.2);
+    expect(zonguldakCenterSolved!.tempC - caycumaValleySolved!.tempC).toBeGreaterThan(5.0);
+    expect(zonguldakCenterSolved!.tempC - saltukovaRunwaySolved!.tempC).toBeGreaterThan(6.0);
+
+    for (const valleyId of ["LTAS", 17023, 19356]) {
+      const contrib = zonguldakCenterSolved!.contributions.find((c) => c.stationId === valleyId);
+      expect(contrib?.usedColdBasinUnbias).toBe(true);
+      expect(contrib!.normalizedWeight).toBeLessThanOrEqual(0.05);
+    }
+
+    // Even when WMO 17022 is offline and ONLY LTAS (0.8°C) reports, coldBasinAirportIcaos unbiases Zonguldak Merkez upward!
+    const ltasOnlyCenterSolved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_67,
+      target: { lat: 41.4492, lon: 31.7779, elevationM: 135 },
+      stations: [tr67NightStations[1]],
+      drivers: clearNightDrivers
+    });
+    expect(ltasOnlyCenterSolved).not.toBeNull();
+    expect(ltasOnlyCenterSolved!.contributions[0].usedColdBasinUnbias).toBe(true);
+    expect(ltasOnlyCenterSolved!.contributions[0].transportedTempC).toBeGreaterThan(2.8);
+
+    // 4. Nocturnal UHI / canopy & maritimity contrasts across TR-14 (Bolu vs Abant/Kartalkaya), TR-74 (Bartın Bowl vs Amasra), TR-81 (Düzce Bowl vs Efteni/Akçakoca)
+    const abantMeta = resolveProvinceTargetMetadata(SPEC_TR_14, {
+      lat: 40.606,
+      lon: 31.278,
+      elevationM: 1350
+    });
+    const boluToAbantMicro = computeProvinceMicroclimateOffsetC({
+      spec: SPEC_TR_14,
+      target: abantMeta,
+      drivers: clearNightDrivers
+    });
+    expect(boluToAbantMicro.uhiNocturnalOffsetC).toBeLessThan(-0.8);
+
+    const amasraMeta = resolveProvinceTargetMetadata(SPEC_TR_74, {
+      lat: 41.7465,
+      lon: 32.3865,
+      elevationM: 25
+    });
+    const bartinBowlMeta = resolveProvinceTargetMetadata(SPEC_TR_74, {
+      lat: 41.6248,
+      lon: 32.3569,
+      elevationM: 33
+    });
+    expect(amasraMeta.targetSeaMaritimityIndex).toBeGreaterThan(0.8);
+    expect(bartinBowlMeta.targetSeaMaritimityIndex).toBeLessThan(0.35);
+
+    const duzceSolved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_81,
+      target: { lat: 40.8437, lon: 31.1488, elevationM: 146 },
+      stations: [
+        {
+          stationId: 17072,
+          provinceCode: "TR-81",
+          lat: 40.8437,
+          lon: 31.1488,
+          elevationM: 146,
+          tempC: -1.5,
+          relHumidityPct: 98
+        },
+        {
+          stationId: 18259,
+          provinceCode: "TR-81",
+          lat: 40.7817,
+          lon: 31.0186,
+          elevationM: 118,
+          tempC: -5.4,
+          relHumidityPct: 100
+        },
+        {
+          stationId: 17015,
+          provinceCode: "TR-81",
+          lat: 41.0895,
+          lon: 31.1374,
+          elevationM: 10,
+          tempC: 6.2,
+          relHumidityPct: 76
+        }
+      ],
+      drivers: clearNightDrivers
+    });
+    expect(duzceSolved).not.toBeNull();
+    expect(duzceSolved!.tempC).toBeGreaterThan(-2.2);
+    expect(duzceSolved!.tempC).toBeLessThan(0.0);
+  });
+
+  it("Wave 3B (b): resolves 100% of TR_NATIONAL_CATALOG districts & ski summits across TR-14, TR-67, TR-74, TR-81 to their exact physical sub-basins while preserving unhinted primaryCenter", () => {
+    // 1. Unhinted primaryCenter -> primaryCenter.subBasinId lock across all 4 specs
+    for (const spec of REG_08_SPECS) {
+      const unhintedCenter = resolveProvinceTargetMetadata(spec, {
+        lat: spec.primaryCenter.lat,
+        lon: spec.primaryCenter.lon,
+        elevationM: spec.primaryCenter.demVerifiedElevationM
+      });
+      expect(unhintedCenter.subBasinId).toBe(spec.primaryCenter.subBasinId);
+    }
+
+    // 2. Complete 35-entry catalog mapping across TR-14, TR-67, TR-74, TR-81
+    const expectedSubBasinByCatalogName: Record<string, Record<string, string>> = {
+      "TR-14": {
+        Bolu: "TR14_BOLU_OVA_SNOW_BOWL",
+        "Bolu Merkez": "TR14_BOLU_OVA_SNOW_BOWL",
+        Gerede: "TR14_GEREDE_YENICAGA_FROST_CORRIDOR",
+        Yeniçağa: "TR14_GEREDE_YENICAGA_FROST_CORRIDOR",
+        Dörtdivan: "TR14_GEREDE_YENICAGA_FROST_CORRIDOR",
+        "Gerede Arkut Dağı Kayak Merkezi": "TR14_GEREDE_YENICAGA_FROST_CORRIDOR",
+        Göynük: "TR14_MUDURNU_GOYNUK_MENGEN_VALLEYS",
+        Mudurnu: "TR14_MUDURNU_GOYNUK_MENGEN_VALLEYS",
+        Seben: "TR14_MUDURNU_GOYNUK_MENGEN_VALLEYS",
+        Mengen: "TR14_MUDURNU_GOYNUK_MENGEN_VALLEYS",
+        Kıbrıscık: "TR14_KARTALKAYA_KOROGLU_ALPINE",
+        "Kartalkaya Kayak Merkezi": "TR14_KARTALKAYA_KOROGLU_ALPINE"
+      },
+      "TR-67": {
+        Zonguldak: "TR67_ZONGULDAK_STEEP_DEK_COAST",
+        "Zonguldak Merkez": "TR67_ZONGULDAK_STEEP_DEK_COAST",
+        Kilimli: "TR67_ZONGULDAK_STEEP_DEK_COAST",
+        Kozlu: "TR67_ZONGULDAK_STEEP_DEK_COAST",
+        Ereğli: "TR67_EREGLI_ALAPLI_WEST_COAST",
+        Alaplı: "TR67_EREGLI_ALAPLI_WEST_COAST",
+        Çaycuma: "TR67_FILYOS_DEVREK_VALLEY",
+        Devrek: "TR67_FILYOS_DEVREK_VALLEY",
+        Gökçebey: "TR67_FILYOS_DEVREK_VALLEY"
+      },
+      "TR-74": {
+        Bartın: "TR74_BARTIN_RIVER_BOWL",
+        "Bartın Merkez": "TR74_BARTIN_RIVER_BOWL",
+        Amasra: "TR74_AMASRA_KURUCASILE_CLIFF_COAST",
+        Kurucaşile: "TR74_AMASRA_KURUCASILE_CLIFF_COAST",
+        Ulus: "TR74_ULUS_KUMLUCA_FOOTHILLS"
+      },
+      "TR-81": {
+        Düzce: "TR81_DUZCE_ENCLOSED_BOWL",
+        "Düzce Merkez": "TR81_DUZCE_ENCLOSED_BOWL",
+        Gölyaka: "TR81_DUZCE_ENCLOSED_BOWL",
+        Cumayeri: "TR81_DUZCE_ENCLOSED_BOWL",
+        Gümüşova: "TR81_DUZCE_ENCLOSED_BOWL",
+        Çilimli: "TR81_DUZCE_ENCLOSED_BOWL",
+        Akçakoca: "TR81_AKCAKOCA_BLACKSEA_COAST",
+        Kaynaşlı: "TR81_BOLU_DAGI_YIGILCA_PASS",
+        Yığılca: "TR81_BOLU_DAGI_YIGILCA_PASS"
+      }
+    };
+
+    let verifiedCount = 0;
+    for (const spec of REG_08_SPECS) {
+      const entries = getTrCatalogByProvince(spec.provinceCode);
+      const expectedMap = expectedSubBasinByCatalogName[spec.provinceCode];
+      expect(entries.length).toBe(Object.keys(expectedMap).length);
+
+      for (const entry of entries) {
+        const expectedSubBasin = expectedMap[entry.name];
+        expect(
+          expectedSubBasin,
+          `Missing expected sub-basin entry for ${spec.provinceCode} / ${entry.name}`
+        ).toBeDefined();
+
+        const resolved = resolveProvinceTargetMetadata(spec, {
+          lat: entry.lat,
+          lon: entry.lon,
+          elevationM: entry.elevationM
+        });
+        expect(
+          resolved.subBasinId,
+          `${spec.provinceCode} ${entry.name} (${entry.elevationM}m) resolved to ${resolved.subBasinId}`
+        ).toBe(expectedSubBasin);
+
+        // Verify searchTrNationalCatalog with `provinceHint` (strict option contract)
+        const hits = searchTrNationalCatalog(entry.name, {
+          provinceHint: spec.provinceCode,
+          limit: 5
+        });
+        expect(hits.some((h) => h.id === entry.id)).toBe(true);
+        expect(hits[0]?.provinceCode).toBe(spec.provinceCode);
+        verifiedCount++;
+      }
+    }
+    expect(verifiedCount).toBe(35);
+
+    // Key physical contrasts across coastal vs inland/alpine districts
+    const akcakoca = searchTrNationalCatalog("Akçakoca", { provinceHint: "TR-81" })[0]!;
+    const duzceMerkez = searchTrNationalCatalog("Düzce Merkez", { provinceHint: "TR-81" })[0]!;
+    expect(
+      resolveProvinceTargetMetadata(SPEC_TR_81, {
+        lat: akcakoca.lat,
+        lon: akcakoca.lon,
+        elevationM: akcakoca.elevationM
+      }).isCoastal
+    ).toBe(true);
+    expect(
+      resolveProvinceTargetMetadata(SPEC_TR_81, {
+        lat: duzceMerkez.lat,
+        lon: duzceMerkez.lon,
+        elevationM: duzceMerkez.elevationM
+      }).isCoastal
+    ).toBe(false);
+
+    const abantResolved = resolveProvinceTargetMetadata(SPEC_TR_14, {
+      lat: 40.606,
+      lon: 31.278,
+      elevationM: 1350
+    });
+    expect(abantResolved.subBasinId).toBe("TR14_ABANT_YEDIGOLLER_PINE_BELT");
+  });
+
+  it("Wave 3B (c): enforces AUD-01 MGM_STATION_DEM_BY_ISTNO equality, hypsometric band identity, METAR whitelist parity, and Bolu zero-DEK vs Zonguldak/Bartın/Akçakoca heavy Black Sea DEK", () => {
+    // 1. 100% DEM equality (`demElevationM === MGM_STATION_DEM_BY_ISTNO[istNo]`), hypsometric reference lock, and ICAO parity
+    for (const spec of REG_08_SPECS) {
+      expect(spec.verticalProfileSpec.snowElevationBands).toBe(
+        TR81_HYPSOMETRIC_PROFILES[spec.provinceCode].bands
+      );
+      expect(spec.icaoWhitelist).toEqual(TURKEY_ICAO_WHITELIST_BY_PROVINCE[spec.provinceCode]);
+      expect(spec.primaryCenter.demVerifiedElevationM).toBe(
+        MGM_STATION_DEM_BY_ISTNO[spec.primaryCenter.mgmIstNo]
+      );
+
+      for (const [key, ov] of Object.entries(spec.stationOverrides)) {
+        const numericKey = Number(key);
+        if (Number.isFinite(numericKey) && numericKey > 0) {
+          expect(
+            ov.demElevationM,
+            `${spec.provinceCode} stationOverrides[${key}] DEM mismatch`
+          ).toBe(MGM_STATION_DEM_BY_ISTNO[numericKey]);
+        }
+      }
+    }
+
+    expect(isIcaoAllowedForProvince("LTAS", "TR-67")).toBe(true);
+    expect(isIcaoAllowedForProvince("LTAS", "TR-14")).toBe(false);
+    expect(isIcaoAllowedForProvince("LTAS", "TR-74")).toBe(false);
+    expect(isIcaoAllowedForProvince("LTAS", "TR-81")).toBe(false);
+
+    // 2. AUD-01 Marine & DEK locks
+    expect(SPEC_TR_14.waterBodies).toHaveLength(0);
+    expect(SPEC_TR_14.waterBodies.some((wb) => wb.useOpenMeteoMarineApi)).toBe(false);
+    expect(SPEC_TR_14.waterBodies.some(isTrueMarineWaterBody)).toBe(false);
+    expect(
+      computeProvinceSeaMaritimityIndex(SPEC_TR_14, {
+        lat: SPEC_TR_14.primaryCenter.lat,
+        lon: SPEC_TR_14.primaryCenter.lon,
+        elevationM: SPEC_TR_14.primaryCenter.demVerifiedElevationM,
+        subBasinId: SPEC_TR_14.primaryCenter.subBasinId
+      })
+    ).toBe(0);
+
+    for (const coastalSpec of [SPEC_TR_67, SPEC_TR_74, SPEC_TR_81]) {
+      expect(coastalSpec.waterBodies).toHaveLength(1);
+      const wb = coastalSpec.waterBodies[0];
+      expect(wb.kind).toBe("open_sea");
+      expect(wb.useOpenMeteoMarineApi).toBe(true);
+      expect(wb.effectiveFetchKm).toBeGreaterThanOrEqual(450);
+      expect(wb.dekWatchDeltaTC).toBeLessThanOrEqual(11.5);
+    }
+
+    // 3. Synoptic Cold Outbreak Proof: T_sst = 9.0°C, T_850 = -10.5°C (ΔT = 19.5°C), 345° 42 km/h Karayel/Yıldız
+    //    -> Heavy Black Sea DEK on TR-67 Zonguldak, TR-74 Amasra/Bartın, and TR-81 Akçakoca, vs STRICT ZERO DEK on inland TR-14 Bolu!
+    const outbreakParams = {
+      month: 1,
+      windDirDeg: 345,
+      windSpeedKmh: 42,
+      surfaceTempC: 0.8,
+      relHumidityPct: 92,
+      temp850C: -10.5,
+      precipMmHr: 1.8,
+      liveWaterTempC: 9.0
+    };
+
+    const boluDek = evaluateProvinceWaterBodyRegime({
+      spec: SPEC_TR_14,
+      subBasinId: "TR14_BOLU_OVA_SNOW_BOWL",
+      ...outbreakParams
+    });
+    expect(boluDek.dekStatus).toBe("none");
+    expect(boluDek.regime).toBe("none");
+    expect(boluDek.isTrueSeaBody).toBe(false);
+    expect(boluDek.activeWaterBodyId).toBeNull();
+    expect(boluDek.precipMultiplier).toBe(1.0);
+
+    const zonguldakDek = evaluateProvinceWaterBodyRegime({
+      spec: SPEC_TR_67,
+      subBasinId: "TR67_ZONGULDAK_STEEP_DEK_COAST",
+      ...outbreakParams
+    });
+    const bartinAmasraDek = evaluateProvinceWaterBodyRegime({
+      spec: SPEC_TR_74,
+      subBasinId: "TR74_AMASRA_KURUCASILE_CLIFF_COAST",
+      ...outbreakParams
+    });
+    const duzceAkcakocaDek = evaluateProvinceWaterBodyRegime({
+      spec: SPEC_TR_81,
+      subBasinId: "TR81_AKCAKOCA_BLACKSEA_COAST",
+      ...outbreakParams
+    });
+
+    for (const coastalDek of [zonguldakDek, bartinAmasraDek, duzceAkcakocaDek]) {
+      expect(coastalDek.dekStatus).toBe("heavy_dek");
+      expect(coastalDek.regime).toBe("heavy_dek");
+      expect(coastalDek.isTrueSeaBody).toBe(true);
+      expect(coastalDek.deltaTSstUpperC).toBeCloseTo(19.5, 1);
+      expect(coastalDek.precipMultiplier).toBeGreaterThan(1.35);
+    }
   });
 });

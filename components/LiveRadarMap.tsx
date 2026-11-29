@@ -28,6 +28,7 @@ import {
 } from "@/lib/radar-palette";
 import {
   ATMOS_REFRESH_ALL_EVENT,
+  canonicalizeStationIdentity,
   formatPrecip,
   formatRadarClock,
   formatTemperature,
@@ -123,6 +124,26 @@ export interface DecodedTr81Topology {
   }>;
 }
 
+export interface ReverseGeocodeResponsePayload {
+  id?: string;
+  name?: string;
+  admin1?: string;
+  district?: string;
+  provinceCode?: string;
+  country?: string;
+  countryCode?: string;
+  elevation?: number;
+  timezone?: string;
+}
+
+export interface RadarCanvasTapResolution {
+  kind: "coords";
+  lat: number;
+  lon: number;
+  zoom: number;
+  hitProvince: DecodedTr81Province | null;
+}
+
 export interface LiveRadarMapProps {
   selectedLat: number;
   selectedLon: number;
@@ -153,6 +174,45 @@ export interface LiveRadarMapProps {
   advectionSpeedKmh?: number;
   onFrameStateChange?: (state: LiveRadarFrameState) => void;
 }
+
+const MARMARA_COASTAL_CODES = new Set<string>([
+  "TR-10",
+  "TR-16",
+  "TR-17",
+  "TR-34",
+  "TR-41",
+  "TR-59",
+  "TR-77"
+]);
+
+const BURSA_EXCLUSIVE_RE =
+  /bursa|uludağ|uludag|17116|17676|ltbr|mudanya|gemlik|osmangazi|nilüfer|nilufer/i;
+
+const REJECTED_RADAR_GEO_REGION_NAMES = new Set<string>([
+  "marmara",
+  "marmara bolgesi",
+  "marmara region",
+  "ege",
+  "ege bolgesi",
+  "aegean",
+  "aegean region",
+  "akdeniz",
+  "akdeniz bolgesi",
+  "mediterranean",
+  "mediterranean region",
+  "ic anadolu",
+  "ic anadolu bolgesi",
+  "central anatolia",
+  "karadeniz",
+  "karadeniz bolgesi",
+  "black sea",
+  "dogu anadolu",
+  "dogu anadolu bolgesi",
+  "guneydogu anadolu",
+  "guneydogu anadolu bolgesi",
+  "turkiye",
+  "turkey"
+]);
 
 /**
  * Compact canonical 81-province MGM/WMO center metadata (`TR-01`..`TR-81`, including `TR-16` Bursa WMO 17116).
@@ -632,6 +692,227 @@ export function loadTr81Adm1Topology(): Promise<DecodedTr81Topology | null> {
   return g.__ATMOS_TR81_TOPO_PROMISE__;
 }
 
+function normalizeTrStationToken(raw: string): string {
+  return raw
+    .normalize("NFC")
+    .trim()
+    .replace(/İ/g, "i")
+    .replace(/I/g, "i")
+    .replace(/ı/g, "i")
+    .replace(/Ş/g, "s")
+    .replace(/ş/g, "s")
+    .replace(/Ğ/g, "g")
+    .replace(/ğ/g, "g")
+    .replace(/Ü/g, "u")
+    .replace(/ü/g, "u")
+    .replace(/Ö/g, "o")
+    .replace(/ö/g, "o")
+    .replace(/Ç/g, "c")
+    .replace(/ç/g, "c")
+    .replace(/Â/g, "a")
+    .replace(/â/g, "a")
+    .toLowerCase();
+}
+
+function isRadarGeographicRegionLabel(raw?: string | null): boolean {
+  if (!raw || typeof raw !== "string") return false;
+  const norm = normalizeTrStationToken(raw);
+  return (
+    REJECTED_RADAR_GEO_REGION_NAMES.has(norm) ||
+    norm.includes("bolgesi") ||
+    norm.includes("region")
+  );
+}
+
+/**
+ * Resolves any empty-canvas tap on `LiveRadarMap` strictly to the clicked `(lat, lon)` coordinate
+ * across ALL zoom levels (`zoom = 3..10`, including `zoom = 5` and `zoom = 9`).
+ * Never hijacks clicks at `zoom <= 6` to a metropolitan province center.
+ */
+export function resolveRadarCanvasTapTarget(params: {
+  lat: number;
+  lon: number;
+  zoom: number;
+  showProvinceBorders?: boolean;
+  trTopo?: DecodedTr81Topology | null;
+}): RadarCanvasTapResolution {
+  const latRounded = Number(params.lat.toFixed(4));
+  const lonRounded = Number(params.lon.toFixed(4));
+  const hitProvince =
+    (params.showProvinceBorders ?? true) && params.trTopo
+      ? findTrProvinceAtLatLon(params.trTopo, latRounded, lonRounded)
+      : null;
+
+  return {
+    kind: "coords",
+    lat: latRounded,
+    lon: lonRounded,
+    zoom: params.zoom,
+    hitProvince
+  };
+}
+
+/**
+ * Losslessly maps `/api/reverse-geocode` JSON fields (`id`, `name`, `admin1`, `district`,
+ * `provinceCode`, `country`, `countryCode`, `elevation`, `timezone`) into a `GeoLocation`.
+ * Preserves GLO-90 DEM elevation, `TR-XX` plate code, and district/curated/slope `id` without
+ * snapping mountain flanks or districts to sea-level `0 m` or adjacent city centers.
+ */
+export function mergeReverseGeocodeToGeoLocation(params: {
+  lat: number;
+  lon: number;
+  payload?: ReverseGeocodeResponsePayload | null;
+  fallbackProvince?: { code: TrProvinceCode; nameTr: string } | null;
+}): GeoLocation {
+  const { lat, lon, payload, fallbackProvince } = params;
+  const fallbackCoordLabel = `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
+
+  const rawId =
+    typeof payload?.id === "string" && payload.id.trim().length > 0
+      ? payload.id.trim()
+      : `coord_${lat.toFixed(4)}_${lon.toFixed(4)}`;
+
+  const cleanName =
+    typeof payload?.name === "string" &&
+    payload.name.trim().length > 0 &&
+    !isRadarGeographicRegionLabel(payload.name)
+      ? payload.name.trim()
+      : fallbackProvince?.nameTr ?? fallbackCoordLabel;
+
+  const cleanAdmin1 =
+    typeof payload?.admin1 === "string" &&
+    payload.admin1.trim().length > 0 &&
+    !isRadarGeographicRegionLabel(payload.admin1)
+      ? payload.admin1.trim()
+      : fallbackProvince?.nameTr;
+
+  const cleanDistrict =
+    typeof payload?.district === "string" &&
+    payload.district.trim().length > 0 &&
+    !isRadarGeographicRegionLabel(payload.district)
+      ? payload.district.trim()
+      : undefined;
+
+  const rawPayloadPc =
+    typeof payload?.provinceCode === "string"
+      ? payload.provinceCode.trim().toUpperCase()
+      : "";
+  const explicitPc =
+    isTrProvinceCode(rawPayloadPc) || rawPayloadPc === "GLOBAL"
+      ? rawPayloadPc
+      : undefined;
+
+  const rawPayloadCc =
+    typeof payload?.countryCode === "string" && payload.countryCode.trim().length > 0
+      ? payload.countryCode.trim().toUpperCase()
+      : undefined;
+
+  const resolvedProvinceCode =
+    explicitPc ??
+    fallbackProvince?.code ??
+    (rawPayloadCc && rawPayloadCc !== "TR" ? "GLOBAL" : undefined);
+
+  const resolvedCountryCode =
+    rawPayloadCc ??
+    (resolvedProvinceCode && isTrProvinceCode(resolvedProvinceCode) ? "TR" : undefined);
+
+  const resolvedCountry =
+    typeof payload?.country === "string" && payload.country.trim().length > 0
+      ? payload.country.trim()
+      : resolvedCountryCode === "TR" ||
+          (resolvedProvinceCode !== undefined && isTrProvinceCode(resolvedProvinceCode))
+        ? "Türkiye"
+        : "Koordinat";
+
+  const resolvedElevation =
+    typeof payload?.elevation === "number" && Number.isFinite(payload.elevation)
+      ? Math.round(payload.elevation)
+      : undefined;
+
+  const resolvedTimezone =
+    typeof payload?.timezone === "string" && payload.timezone.trim().length > 0
+      ? payload.timezone.trim()
+      : resolvedCountryCode === "TR" ||
+          (resolvedProvinceCode !== undefined && isTrProvinceCode(resolvedProvinceCode))
+        ? "Europe/Istanbul"
+        : undefined;
+
+  const baseLoc: GeoLocation = {
+    id: rawId,
+    name: cleanName,
+    ...(cleanAdmin1 ? { admin1: cleanAdmin1 } : {}),
+    ...(cleanDistrict ? { district: cleanDistrict } : {}),
+    ...(resolvedProvinceCode ? { provinceCode: resolvedProvinceCode } : {}),
+    country: resolvedCountry,
+    ...(resolvedCountryCode ? { countryCode: resolvedCountryCode } : {}),
+    lat,
+    lon,
+    ...(resolvedElevation !== undefined ? { elevation: resolvedElevation } : {}),
+    ...(resolvedTimezone ? { timezone: resolvedTimezone } : {})
+  };
+
+  if (rawId === "bursa-tr" || rawId.startsWith("bursa-")) {
+    const canonBursa = canonicalizeStationIdentity(baseLoc);
+    return {
+      ...canonBursa,
+      ...(cleanDistrict ? { district: cleanDistrict } : {}),
+      ...(resolvedProvinceCode ? { provinceCode: resolvedProvinceCode } : {}),
+      ...(resolvedElevation !== undefined ? { elevation: resolvedElevation } : {}),
+      ...(resolvedTimezone ? { timezone: resolvedTimezone } : {})
+    };
+  }
+
+  return baseLoc;
+}
+
+/**
+ * Executes zoom-invariant `/api/reverse-geocode` resolution for any clicked `(lat, lon)` on `LiveRadarMap`
+ * (`zoom = 5`, `zoom = 9`, or any zoom `3..10`), preserving `id`, `name`, `admin1`, `district`,
+ * `provinceCode`, `country`, `countryCode`, `elevation`, and `timezone` without province-center hijacking.
+ */
+export async function resolveRadarClickReverseGeocode(params: {
+  lat: number;
+  lon: number;
+  zoom?: number;
+  trTopo?: DecodedTr81Topology | null;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+}): Promise<GeoLocation> {
+  const tap = resolveRadarCanvasTapTarget({
+    lat: params.lat,
+    lon: params.lon,
+    zoom: params.zoom ?? 6,
+    showProvinceBorders: true,
+    trTopo: params.trTopo ?? null
+  });
+
+  const fetchFn = params.fetchImpl ?? globalThis.fetch;
+  let payload: ReverseGeocodeResponsePayload | null = null;
+
+  try {
+    const res = await fetchFn(
+      `/api/reverse-geocode?lat=${tap.lat.toFixed(4)}&lon=${tap.lon.toFixed(4)}`,
+      params.signal ? { signal: params.signal } : undefined
+    );
+    if (res.ok) {
+      payload = (await res.json()) as ReverseGeocodeResponsePayload;
+    }
+  } catch (err) {
+    if (params.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+      throw err;
+    }
+  }
+
+  return mergeReverseGeocodeToGeoLocation({
+    lat: tap.lat,
+    lon: tap.lon,
+    payload,
+    fallbackProvince: tap.hitProvince
+      ? { code: tap.hitProvince.code, nameTr: tap.hitProvince.nameTr }
+      : null
+  });
+}
+
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
@@ -775,26 +1056,6 @@ function resolveInitialObservedFrameIndex(data: RadarMetadata): number {
   return Math.max(0, data.frames.length - 1);
 }
 
-function normalizeTrStationToken(raw: string): string {
-  return raw
-    .normalize("NFC")
-    .trim()
-    .replace(/İ/g, "i")
-    .replace(/I/g, "i")
-    .replace(/ı/g, "i")
-    .replace(/Ş/g, "s")
-    .replace(/ş/g, "s")
-    .replace(/Ğ/g, "g")
-    .replace(/ğ/g, "g")
-    .replace(/Ü/g, "u")
-    .replace(/ü/g, "u")
-    .replace(/Ö/g, "o")
-    .replace(/ö/g, "o")
-    .replace(/Ç/g, "c")
-    .replace(/ç/g, "c")
-    .toLowerCase();
-}
-
 interface ActivePointerSample {
   x: number;
   y: number;
@@ -814,7 +1075,6 @@ function LiveRadarMapBase({
   presetCities,
   onPickCoords,
   onPickCity,
-  onPickProvince,
   unit = "metric",
   timeZone,
   utcOffsetSeconds,
@@ -1542,17 +1802,41 @@ function LiveRadarMapBase({
     return null;
   }, [selectedProvinceCode, trTopo, selectedLat, selectedLon]);
 
+  const isNonBursaSelection =
+    Boolean(effectiveTrProvinceCode && effectiveTrProvinceCode !== "TR-16") ||
+    selectedProvinceCode === "GLOBAL";
+
+  const safeActiveWaterBody = useMemo(() => {
+    if (!activeWaterBody) return null;
+    const lbl = activeWaterBody.labelTr?.trim();
+    if (!lbl) return null;
+    if (isNonBursaSelection && BURSA_EXCLUSIVE_RE.test(lbl)) {
+      return null;
+    }
+    const isMarmaraCoast =
+      effectiveTrProvinceCode !== null && MARMARA_COASTAL_CODES.has(effectiveTrProvinceCode);
+    if (!isMarmaraCoast && /marmara/i.test(lbl)) {
+      return null;
+    }
+    return activeWaterBody;
+  }, [activeWaterBody, isNonBursaSelection, effectiveTrProvinceCode]);
+
   const effectiveProvinceBadgeText = useMemo(() => {
     if (effectiveTrProvinceCode) {
+      const cleanPropName =
+        selectedProvinceName &&
+        (!isNonBursaSelection || !BURSA_EXCLUSIVE_RE.test(selectedProvinceName))
+          ? selectedProvinceName
+          : undefined;
       const name =
-        selectedProvinceName || TR81_PROVINCE_CENTERS[effectiveTrProvinceCode]?.nameTr;
+        cleanPropName || TR81_PROVINCE_CENTERS[effectiveTrProvinceCode]?.nameTr;
       return name ? `${effectiveTrProvinceCode} · ${name}` : effectiveTrProvinceCode;
     }
     if (selectedProvinceCode === "GLOBAL") {
       return "KÜRESEL";
     }
     return null;
-  }, [effectiveTrProvinceCode, selectedProvinceCode, selectedProvinceName]);
+  }, [effectiveTrProvinceCode, selectedProvinceCode, selectedProvinceName, isNonBursaSelection]);
 
   // 81-Province Vector SVG Geometry (1 combined arc path + active cyan/amber highlight + hover outline)
   const trBorderPaths = useMemo(() => {
@@ -1628,7 +1912,8 @@ function LiveRadarMapBase({
     const hoveredProv =
       hoveredProvinceCode &&
       hoveredProvinceCode !== effectiveTrProvinceCode &&
-      !isDragging
+      !isDragging &&
+      (!isNonBursaSelection || hoveredProvinceCode !== "TR-16")
         ? trTopo.byCode[hoveredProvinceCode] ?? null
         : null;
     const hoveredD = hoveredProv ? buildClosedRingsPath(hoveredProv.rings) : "";
@@ -1650,7 +1935,8 @@ function LiveRadarMapBase({
     projectToScreen,
     effectiveTrProvinceCode,
     hoveredProvinceCode,
-    isDragging
+    isDragging,
+    isNonBursaSelection
   ]);
 
   // Province-locked Live Station Markers (`bundle?.hybrid?.verification?.stations`)
@@ -1668,6 +1954,9 @@ function LiveRadarMapBase({
     for (const st of verificationStations) {
       const codeKey = String(st.icaoId || "").trim().toUpperCase();
       if (!codeKey || seen.has(codeKey)) continue;
+      if (isNonBursaSelection && BURSA_EXCLUSIVE_RE.test(`${codeKey} ${st.stationName ?? ""}`)) {
+        continue;
+      }
 
       let stLat: number | null = null;
       let stLon: number | null = null;
@@ -1759,6 +2048,7 @@ function LiveRadarMapBase({
     verificationStations,
     effectiveTrProvinceCode,
     selectedProvinceCode,
+    isNonBursaSelection,
     trTopo,
     provinceSubLocations,
     selectedLat,
@@ -1999,24 +2289,14 @@ function LiveRadarMapBase({
       const clickX = e.clientX - rect.left;
       const clickY = e.clientY - rect.top;
       const pt = screenToLatLon(clickX, clickY);
-      const latRounded = Number(pt.lat.toFixed(3));
-      const lonRounded = Number(pt.lon.toFixed(3));
-
-      const hitProvince =
-        showProvinceBorders && trTopo
-          ? findTrProvinceAtLatLon(trTopo, latRounded, lonRounded)
-          : null;
-
-      if (hitProvince && onPickProvince && viewRef.current.zoom <= 6) {
-        const centerMeta = TR81_PROVINCE_CENTERS[hitProvince.code];
-        if (centerMeta) {
-          onPickProvince(centerMeta);
-        } else {
-          onPickCoords(latRounded, lonRounded);
-        }
-      } else {
-        onPickCoords(latRounded, lonRounded);
-      }
+      const tapTarget = resolveRadarCanvasTapTarget({
+        lat: pt.lat,
+        lon: pt.lon,
+        zoom: viewRef.current.zoom,
+        showProvinceBorders,
+        trTopo
+      });
+      onPickCoords(tapTarget.lat, tapTarget.lon);
     }
 
     hadMultiTouchRef.current = false;
@@ -2069,7 +2349,7 @@ function LiveRadarMapBase({
     }
     if (e.key === "Enter") {
       e.preventDefault();
-      onPickCoords(Number(center.lat.toFixed(3)), Number(center.lon.toFixed(3)));
+      onPickCoords(Number(center.lat.toFixed(4)), Number(center.lon.toFixed(4)));
       return;
     }
     if (e.key === "Home") {
@@ -2506,8 +2786,16 @@ function LiveRadarMapBase({
           </div>
         ))}
 
-        {/* Hazır Şehir İşaretçileri (Üst/alt HUD barlarıyla ve aktif istasyonlarla çakışmaz) */}
+        {/* Hazır Şehir İşaretçileri (Doğrudan düğmeye tıklandığında şehri seçer; aktif Bursa değilse Bursa sabitlenmez) */}
         {presetCities.map((city) => {
+          if (
+            isNonBursaSelection &&
+            (city.id === "bursa-tr" ||
+              city.provinceCode === "TR-16" ||
+              BURSA_EXCLUSIVE_RE.test(city.name))
+          ) {
+            return null;
+          }
           const pt = projectToScreen(city.lat, city.lon);
           if (
             pt.x < 24 ||
@@ -2607,12 +2895,12 @@ function LiveRadarMapBase({
                     {effectiveProvinceBadgeText}
                   </span>
                 )}
-                {activeWaterBody && (
+                {safeActiveWaterBody && (
                   <span className="hidden md:inline-flex items-center gap-1 rounded border border-cyan-400/30 bg-cyan-400/10 px-1.5 py-0.2 text-[10px] text-cyan-200">
                     <Waves className="h-2.5 w-2.5 text-cyan-300" />
                     <span>
-                      {activeWaterBody.labelTr}{" "}
-                      {formatTemperature(activeWaterBody.tempC, unit)}
+                      {safeActiveWaterBody.labelTr}{" "}
+                      {formatTemperature(safeActiveWaterBody.tempC, unit)}
                     </span>
                   </span>
                 )}
@@ -2784,7 +3072,7 @@ function LiveRadarMapBase({
                 {trBorderPaths.hoveredProv.code} · {trBorderPaths.hoveredProv.nameTr}
               </span>
               <span className="text-[10px] text-ink-muted">
-                ({zoom <= 6 ? "Tıkla: İl Seç" : "Tıkla: Nokta Ölç"})
+                (Tıkla: Nokta & Rakım Ölç)
               </span>
             </div>
           )}
@@ -3005,9 +3293,9 @@ function LiveRadarMapBase({
 
         <div className="pointer-events-none hidden sm:flex items-center gap-2 rounded-xl border border-white/10 bg-obsidian-950/85 px-2.5 py-2 text-[11px] text-ink-muted">
           <span>
-            {showProvinceBorders && zoom <= 6
-              ? "Tıkla: İl Seç (Z7+ Nokta Ölç) · Esri · RainViewer HD · Open-Meteo"
-              : "Tıkla: Koordinat Ölç · Esri · RainViewer HD · Open-Meteo"}
+            {effectiveProvinceBadgeText
+              ? `${effectiveProvinceBadgeText} · Tıkla: Nokta & DEM Rakım Ölç · RainViewer HD`
+              : "Tıkla: Koordinat & DEM Rakım Ölç · Esri · RainViewer HD · Open-Meteo"}
           </span>
         </div>
       </div>

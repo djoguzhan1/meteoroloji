@@ -8,24 +8,29 @@ const SIVAS_HYPSO = TR81_HYPSOMETRIC_PROFILES["TR-58"];
 /**
  * Bespoke continental frost-basin & valley-decoupling contract for `TR-58` Sivas.
  * Captures:
- * 1) Upper Kızılırmak Sivas basin (~1,285 m) vs Nuri Demirağ `LTAR` windy ridge (1,596 m, +311 m offset, excluded from center headline),
- * 2) İmranlı–Kangal–Altınyayla extreme inner-steppe frost sector (-38 °C plausible floor),
+ * 1) Upper Kızılırmak Sivas basin (~1,285 m) vs Nuri Demirağ `LTAR` / `17091` windy frost-ridge
+ *    airfield (1,596 m, +311 m offset, separate sub-basin `coupling <= 0.58`, `excludeFromCenterHeadline: true`,
+ *    Master Plan `kalmanTempBiasCapC: 4.5`),
+ * 2) İmranlı–Kangal–Altınyayla–Ulaş extreme inner-steppe frost sector (-38 °C plausible floor, 1,058 hPa Siberian high ceiling),
  * 3) Yıldız Dağı ski massif (2,552 m) & Kızıldağ/Köse divide (3,015 m),
- * 4) Suşehri–Koyulhisar–Akıncılar Kelkit low valley trough (~860–950 m) sheltered north of Köse Mountains.
+ * 4) Suşehri–Koyulhisar–Akıncılar (995 m)–Gölova Kelkit Black Sea transition valley sheltered north of Köse Mountains,
+ * 5) Divriği (1,121 m)–Gürün (1,390 m) Upper Euphrates (Çaltı & Tohma) canyon branch decoupled across Tecer/Hezanlı divide.
  */
 export const TR_58_CONTINENTAL_FROST_AND_KELKIT_CONTRACT = Object.freeze({
   sivasCenterElevationM: 1285,
   ltarRidgeElevationM: 1596,
   ltarVsCenterElevationDeltaM: 311,
   ltarExcludedFromCenterHeadline: true,
+  kalmanTempBiasCapC: 4.5,
   kangalImranliExtremeFrostFloorC: -38,
   yildizDagiSummitElevationM: 2552,
   kelkitValleyFloorElevationM: 950,
+  coldBasinAirportIcaos: Object.freeze(["LTAR"] as const),
   allowedMetarIcaos: Object.freeze(["LTAR"] as const),
   blockedNeighborMetarIcaos: Object.freeze(["LTAU", "LTAT", "LTCD", "LTAW", "LTCW"] as const)
 });
 
-const specTr58: ProvinceSpec = {
+export const PROVINCE_SPEC_TR_58: ProvinceSpec = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-58",
   plateCode: 58,
   slug: "sivas",
@@ -34,7 +39,7 @@ const specTr58: ProvinceSpec = {
   climateRegion: "IC_ANADOLU",
   calibrationTier: "TIER_A_WMO",
   donorCluster: "INLAND_PASS_PLATEAU",
-  icaoWhitelist: ["LTAR"],
+  icaoWhitelist: Object.freeze(["LTAR"]),
   domainBounds: {
     minLat: 38.537,
     maxLat: 40.5525,
@@ -60,9 +65,17 @@ const specTr58: ProvinceSpec = {
       id: "sivas-kelkit-koyulhisar-susehri-tr",
       name: "Suşehri / Koyulhisar (Kelkit Alçak Vadisi)",
       role: "plain",
-      lat: 40.3008,
-      lon: 37.8239,
+      lat: 40.2985,
+      lon: 37.8225,
       elevationM: 950
+    },
+    {
+      id: "sivas-divrigi-firat-kanyon-tr",
+      name: "Divriği / Gürün (Yukarı Fırat Kolu Vadisi)",
+      role: "plain",
+      lat: 39.3618,
+      lon: 38.1142,
+      elevationM: 1121
     },
     {
       id: "sivas-merkez-kizilirmak-tr",
@@ -100,81 +113,131 @@ const specTr58: ProvinceSpec = {
   subBasins: [
     {
       id: "yukari_kizilirmak_sivas_basin",
-      labelTr: "Yukarı Kızılırmak Çanağı (Sivas Merkez – Hafik – Zara – Şarkışla – Gemerek)",
+      labelTr: "Yukarı Kızılırmak Çanağı (Sivas Merkez – Hafik – Zara – Yıldızeli)",
       polygonOrBbox: {
-        minLat: 39.15,
-        maxLat: 39.96,
-        minLon: 35.8537,
-        maxLon: 37.88
+        minLat: 39.62,
+        maxLat: 39.94,
+        minLon: 36.48,
+        maxLon: 37.85
       },
-      elevationRangeM: [1150, 1420],
+      elevationRangeM: [1240, 1380],
       defaultZone: "rural_closed_basin",
       defaultUrbanFraction: 0.48
     },
     {
-      id: "imranli_kangal_altinyayla_frost_steppe",
-      labelTr: "İmranlı – Kangal – Altınyayla – Ulaş – Gürün Yüksek Kontinental Ayaz Bozkırı",
+      id: "sarkisla_gemerek_kizilirmak_corridor",
+      labelTr: "Şarkışla – Gemerek Batı Kızılırmak Bozkır Oluk Koridoru",
       polygonOrBbox: {
-        minLat: 38.537,
-        maxLat: 39.95,
-        minLon: 36.55,
-        maxLon: 38.45
+        minLat: 39.1,
+        maxLat: 39.61,
+        minLon: 35.8537,
+        maxLon: 36.64
       },
-      elevationRangeM: [1380, 1980],
+      elevationRangeM: [1140, 1320],
+      defaultZone: "rural_closed_basin",
+      defaultUrbanFraction: 0.28
+    },
+    {
+      id: "imranli_kangal_altinyayla_frost_steppe",
+      labelTr: "İmranlı – Kangal – Altınyayla – Ulaş Yüksek Kontinental Ayaz Bozkırı",
+      polygonOrBbox: {
+        minLat: 39.1,
+        maxLat: 39.94,
+        minLon: 36.66,
+        maxLon: 38.35
+      },
+      elevationRangeM: [1385, 1980],
       defaultZone: "high_plateau",
       defaultUrbanFraction: 0.12
     },
     {
       id: "yildiz_kose_kizildag_alpine_ridge",
-      labelTr: "Yıldız Dağı (2552m) – Nuri Demirağ Sırtı (1596m) – Köse & Kızıldağ Zirve Kuşağı",
+      labelTr: "Yıldız Dağı (2552m) – Nuri Demirağ Sırtı (LTAR 1596m) – Doğanşar – Köse & Kızıldağ Kuşağı",
       polygonOrBbox: {
-        minLat: 39.78,
-        maxLat: 40.32,
+        minLat: 39.8,
+        maxLat: 40.35,
         minLon: 36.45,
-        maxLon: 38.7722
+        maxLon: 37.76
       },
-      elevationRangeM: [1550, 3015],
+      elevationRangeM: [1540, 3015],
       defaultZone: "alpine_summit",
       defaultUrbanFraction: 0.06
     },
     {
       id: "kelkit_susehri_koyulhisar_trough",
-      labelTr: "Suşehri – Koyulhisar – Akıncılar Kelkit Alçak ve Ilıman Vadi Oluğu",
+      labelTr: "Suşehri – Koyulhisar – Akıncılar (995m) – Gölova Kelkit Karadeniz Geçiş Vadisi",
       polygonOrBbox: {
         minLat: 40.02,
         maxLat: 40.5525,
-        minLon: 37.55,
-        maxLon: 38.68
+        minLon: 37.77,
+        maxLon: 38.72
       },
-      elevationRangeM: [820, 1220],
+      elevationRangeM: [800, 1390],
       defaultZone: "graben_valley",
       defaultUrbanFraction: 0.24
+    },
+    {
+      id: "divrigi_gurun_firat_valley",
+      labelTr: "Divriği (1121m) – Gürün (1390m) Yukarı Fırat (Çaltı & Tohma) Kanyon Kolu",
+      polygonOrBbox: {
+        minLat: 38.537,
+        maxLat: 39.55,
+        minLon: 37.1,
+        maxLon: 38.7722
+      },
+      elevationRangeM: [980, 1405],
+      defaultZone: "graben_valley",
+      defaultUrbanFraction: 0.22
     }
   ],
   barrierCouplingMatrix: {
     yukari_kizilirmak_sivas_basin: {
       yukari_kizilirmak_sivas_basin: 1.0,
-      imranli_kangal_altinyayla_frost_steppe: 0.54,
+      sarkisla_gemerek_kizilirmak_corridor: 0.72,
+      imranli_kangal_altinyayla_frost_steppe: 0.44,
       yildiz_kose_kizildag_alpine_ridge: 0.22,
-      kelkit_susehri_koyulhisar_trough: 0.06
+      kelkit_susehri_koyulhisar_trough: 0.06,
+      divrigi_gurun_firat_valley: 0.16
+    },
+    sarkisla_gemerek_kizilirmak_corridor: {
+      yukari_kizilirmak_sivas_basin: 0.72,
+      sarkisla_gemerek_kizilirmak_corridor: 1.0,
+      imranli_kangal_altinyayla_frost_steppe: 0.42,
+      yildiz_kose_kizildag_alpine_ridge: 0.2,
+      kelkit_susehri_koyulhisar_trough: 0.05,
+      divrigi_gurun_firat_valley: 0.18
     },
     imranli_kangal_altinyayla_frost_steppe: {
-      yukari_kizilirmak_sivas_basin: 0.52,
+      yukari_kizilirmak_sivas_basin: 0.44,
+      sarkisla_gemerek_kizilirmak_corridor: 0.42,
       imranli_kangal_altinyayla_frost_steppe: 1.0,
-      yildiz_kose_kizildag_alpine_ridge: 0.36,
-      kelkit_susehri_koyulhisar_trough: 0.05
+      yildiz_kose_kizildag_alpine_ridge: 0.34,
+      kelkit_susehri_koyulhisar_trough: 0.05,
+      divrigi_gurun_firat_valley: 0.22
     },
     yildiz_kose_kizildag_alpine_ridge: {
       yukari_kizilirmak_sivas_basin: 0.2,
+      sarkisla_gemerek_kizilirmak_corridor: 0.18,
       imranli_kangal_altinyayla_frost_steppe: 0.34,
       yildiz_kose_kizildag_alpine_ridge: 1.0,
-      kelkit_susehri_koyulhisar_trough: 0.14
+      kelkit_susehri_koyulhisar_trough: 0.14,
+      divrigi_gurun_firat_valley: 0.1
     },
     kelkit_susehri_koyulhisar_trough: {
       yukari_kizilirmak_sivas_basin: 0.06,
+      sarkisla_gemerek_kizilirmak_corridor: 0.05,
       imranli_kangal_altinyayla_frost_steppe: 0.04,
       yildiz_kose_kizildag_alpine_ridge: 0.14,
-      kelkit_susehri_koyulhisar_trough: 1.0
+      kelkit_susehri_koyulhisar_trough: 1.0,
+      divrigi_gurun_firat_valley: 0.05
+    },
+    divrigi_gurun_firat_valley: {
+      yukari_kizilirmak_sivas_basin: 0.16,
+      sarkisla_gemerek_kizilirmak_corridor: 0.18,
+      imranli_kangal_altinyayla_frost_steppe: 0.22,
+      yildiz_kose_kizildag_alpine_ridge: 0.1,
+      kelkit_susehri_koyulhisar_trough: 0.05,
+      divrigi_gurun_firat_valley: 1.0
     }
   },
   stationOverrides: {
@@ -211,6 +274,66 @@ const specTr58: ProvinceSpec = {
       urbanFraction: 0.12,
       coldPoolSusceptibility: 0.3,
       verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
+    "18469": {
+      stationId: 18469,
+      nameTr: "Sivas Hafik (Yukarı Kızılırmak Ayaz Çanağı)",
+      lat: 39.8531,
+      lon: 37.3842,
+      demElevationM: 1305,
+      subBasinId: "yukari_kizilirmak_sivas_basin",
+      urbanFraction: 0.2,
+      coldPoolSusceptibility: 0.88,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "17716": {
+      stationId: 17716,
+      nameTr: "Sivas Zara (Kızılırmak Boğaz Çanağı)",
+      lat: 39.8928,
+      lon: 37.7473,
+      demElevationM: 1350,
+      subBasinId: "yukari_kizilirmak_sivas_basin",
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.9,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "18140": {
+      stationId: 18140,
+      nameTr: "Sivas Yıldızeli (Çamlıbel Eteği)",
+      lat: 39.8639,
+      lon: 36.58,
+      demElevationM: 1385,
+      subBasinId: "yukari_kizilirmak_sivas_basin",
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.82,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
+    "18139": {
+      stationId: 18139,
+      nameTr: "Sivas Şarkışla (Batı Kızılırmak Ovası)",
+      lat: 39.3519,
+      lon: 36.4098,
+      demElevationM: 1253,
+      subBasinId: "sarkisla_gemerek_kizilirmak_corridor",
+      urbanFraction: 0.32,
+      coldPoolSusceptibility: 0.84,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "17162": {
+      stationId: 17162,
+      nameTr: "Sivas Gemerek (Kızılırmak Batı Eşiği)",
+      lat: 39.186,
+      lon: 36.0814,
+      demElevationM: 1174,
+      subBasinId: "sarkisla_gemerek_kizilirmak_corridor",
+      urbanFraction: 0.28,
+      coldPoolSusceptibility: 0.8,
+      verticalStratumRole: "basin_floor",
       excludeFromCenterHeadline: true
     },
     "18470": {
@@ -275,7 +398,7 @@ const specTr58: ProvinceSpec = {
     },
     "18674": {
       stationId: 18674,
-      nameTr: "Sivas Yüksek Sırt Kar Gözlem İstasyonu",
+      nameTr: "Sivas Kızıldağ / Köse Yüksek Sırt Kar Gözlem İstasyonu",
       lat: 39.96,
       lon: 37.72,
       demElevationM: 1968,
@@ -285,11 +408,23 @@ const specTr58: ProvinceSpec = {
       verticalStratumRole: "alpine_snow",
       excludeFromCenterHeadline: true
     },
+    "18467": {
+      stationId: 18467,
+      nameTr: "Sivas Doğanşar (Kuzey Dağ Geçidi)",
+      lat: 40.2169,
+      lon: 37.5333,
+      demElevationM: 1340,
+      subBasinId: "yildiz_kose_kizildag_alpine_ridge",
+      urbanFraction: 0.14,
+      coldPoolSusceptibility: 0.45,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
     "17684": {
       stationId: 17684,
       nameTr: "Sivas Suşehri (Kelkit Havzası)",
-      lat: 40.1623,
-      lon: 38.0752,
+      lat: 40.1695,
+      lon: 38.0915,
       demElevationM: 1164,
       subBasinId: "kelkit_susehri_koyulhisar_trough",
       urbanFraction: 0.3,
@@ -300,8 +435,8 @@ const specTr58: ProvinceSpec = {
     "18471": {
       stationId: 18471,
       nameTr: "Sivas Koyulhisar (Aşağı Kelkit Ilıman Vadi Tabanı)",
-      lat: 40.3008,
-      lon: 37.8239,
+      lat: 40.2985,
+      lon: 37.8225,
       demElevationM: 860,
       subBasinId: "kelkit_susehri_koyulhisar_trough",
       urbanFraction: 0.22,
@@ -312,13 +447,49 @@ const specTr58: ProvinceSpec = {
     "18465": {
       stationId: 18465,
       nameTr: "Sivas Akıncılar (Kelkit Vadi Oluğu)",
-      lat: 40.1108,
-      lon: 38.3411,
+      lat: 40.0753,
+      lon: 38.3472,
       demElevationM: 885,
       subBasinId: "kelkit_susehri_koyulhisar_trough",
       urbanFraction: 0.2,
       coldPoolSusceptibility: 0.38,
       verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    "18468": {
+      stationId: 18468,
+      nameTr: "Sivas Gölova (Yukarı Kelkit Eşiği)",
+      lat: 40.0636,
+      lon: 38.6078,
+      demElevationM: 1375,
+      subBasinId: "kelkit_susehri_koyulhisar_trough",
+      urbanFraction: 0.16,
+      coldPoolSusceptibility: 0.54,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
+    "17734": {
+      stationId: 17734,
+      nameTr: "Sivas Divriği (Çaltı Çayı / Fırat Kanyonu)",
+      lat: 39.3618,
+      lon: 38.1142,
+      demElevationM: 1121,
+      subBasinId: "divrigi_gurun_firat_valley",
+      urbanFraction: 0.28,
+      coldPoolSusceptibility: 0.62,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "17841": {
+      stationId: 17841,
+      nameTr: "Sivas Gürün (Tohma Çayı / Fırat Vadisi)",
+      lat: 38.7239,
+      lon: 37.2714,
+      demElevationM: 1390,
+      subBasinId: "divrigi_gurun_firat_valley",
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.72,
+      verticalStratumRole: "mid_slope",
       excludeFromCenterHeadline: true
     }
   },
@@ -331,12 +502,11 @@ const specTr58: ProvinceSpec = {
   directionalBarriers: [
     {
       id: "kose_yildiz_kelkit_divide_barrier",
-      labelTr: "Köse Dağları & Yıldız Dağı (2552m) — Kelkit Fön İnişi ve Karadeniz Kalkanı",
+      labelTr: "Köse Dağları & Yıldız Dağı (2552m) — Kelkit Fön İnişi ve Karadeniz Yamaç Kalkanı",
       effectiveBarrierHeightM: 2350,
       crestPressureHpa: 750,
       applicableSubBasins: [
         "kelkit_susehri_koyulhisar_trough",
-        "yukari_kizilirmak_sivas_basin",
         "yildiz_kose_kizildag_alpine_ridge"
       ],
       foehnSpec: {
@@ -358,7 +528,40 @@ const specTr58: ProvinceSpec = {
         maxPrecipMultiplierCap: 1.46
       },
       rainShadowSpec: {
-        shadowedWindFromSectorDeg: { fromDeg: 340, toDeg: 30 },
+        shadowedWindFromSectorDeg: { fromDeg: 175, toDeg: 225 },
+        precipAttenuationFactor: 0.62
+      }
+    },
+    {
+      id: "kose_camlibel_interior_sivas_shadow_barrier",
+      labelTr: "Köse & Yıldız Su Bölümü — İç Sivas Karadeniz Yağış Gölgesi ve Güneybatı Cephe Yükselimi",
+      effectiveBarrierHeightM: 2280,
+      crestPressureHpa: 750,
+      applicableSubBasins: [
+        "yukari_kizilirmak_sivas_basin",
+        "sarkisla_gemerek_kizilirmak_corridor",
+        "imranli_kangal_altinyayla_frost_steppe"
+      ],
+      foehnSpec: {
+        enabled: false,
+        windFromSectorDeg: { fromDeg: 175, toDeg: 215 },
+        minCrossCrestSpeedMs: 11.0,
+        minFroudeNumber: 0.9,
+        sourcePlateauElevationM: 1550,
+        maxTargetElevationM: 1290,
+        maxWarmingCapC: 2.0,
+        subCloudVirgaFactor: 0.7,
+        wetCutoffMmHr: 0.3
+      },
+      upslopeSpec: {
+        enabled: true,
+        windFromSectorDeg: { fromDeg: 215, toDeg: 275 },
+        minOnshoreOrUpslopeSpeedMs: 6.5,
+        coastalFrictionalConvergenceBoost: 1.08,
+        maxPrecipMultiplierCap: 1.28
+      },
+      rainShadowSpec: {
+        shadowedWindFromSectorDeg: { fromDeg: 340, toDeg: 35 },
         precipAttenuationFactor: 0.54
       }
     }
@@ -472,16 +675,16 @@ const specTr58: ProvinceSpec = {
     {
       key: "LEE_KELKIT_KOYULHISAR",
       labelTr: "Koyulhisar – Suşehri Kelkit Alçak Vadisi (860m)",
-      lat: 40.3008,
-      lon: 37.8239,
+      lat: 40.2985,
+      lon: 37.8225,
       elevationM: 860,
       role: "lee_shadow"
     },
     {
       key: "COR_SARKISLA_GEMEREK",
       labelTr: "Şarkışla – Gemerek Batı Kızılırmak Koridoru (1253m)",
-      lat: 39.3331,
-      lon: 36.4408,
+      lat: 39.3519,
+      lon: 36.4098,
       elevationM: 1253,
       role: "corridor"
     }
@@ -490,10 +693,15 @@ const specTr58: ProvinceSpec = {
     minPlausibleTempC: -38,
     maxPlausibleTempC: 42,
     minPlausibleMslpHpa: 976,
-    maxPlausibleMslpHpa: 1055,
-    kalmanTempBiasCapC: 8.5
-  }
-};
+    maxPlausibleMslpHpa: 1058,
+    kalmanTempBiasCapC: 4.5
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.3,
+    referenceUrbanFraction: 0.65,
+    coldBasinAirportIcaos: Object.freeze(["LTAR"] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_58: ProvinceSpec = Object.freeze(specTr58);
+export const SPEC_TR_58: ProvinceSpec = PROVINCE_SPEC_TR_58;
 export default PROVINCE_SPEC_TR_58;

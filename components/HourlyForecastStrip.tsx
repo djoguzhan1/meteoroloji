@@ -16,6 +16,7 @@ import {
   Droplets,
   Gauge,
   Lock,
+  MapPin,
   RotateCcw,
   ShieldCheck,
   Snowflake,
@@ -25,6 +26,7 @@ import {
   Wind,
   Zap
 } from "lucide-react";
+import { useWeatherData } from "@/context/WeatherContext";
 import {
   buildConfidenceBandPath,
   buildHourlyDayGroups,
@@ -38,6 +40,10 @@ import {
   resolveHourlyDisplaySemantics
 } from "@/lib/hourly-meteogram";
 import { computeVirtualHourWindow } from "@/lib/perf-budgets";
+import {
+  computeCanonicalPrecipSplit,
+  type CanonicalPrecipSplit
+} from "@/lib/temporal-view";
 import { atmosUiSfx } from "@/lib/ui-sfx";
 import {
   convertTempValue,
@@ -49,22 +55,28 @@ import {
   formatTemperature,
   formatWindSpeed,
   isSnowLinePhysicallyRelevant,
+  isWetActiveSample,
+  PRECIP_WETNESS_CONTRACT,
   windDirectionToCompass,
   type HourlyHorizonHours
 } from "@/lib/weather-client";
 import type {
   DailyPoint,
+  GeoLocation,
   HourlyPoint,
   Minutely15Point,
+  PrecipPhase,
   UnitSystem
 } from "@/lib/weather-types";
 import AnimatedNumber from "./AnimatedNumber";
 import AnimatedWeatherIcon from "./AnimatedWeatherIcon";
 
-type MeteogramLens = "synoptic" | "snow" | "thermo" | "wind" | "convective";
+export type MeteogramLens = "synoptic" | "snow" | "thermo" | "wind" | "convective";
 
-type HourlyPointWithSubHour = HourlyPoint & {
+export type HourlyPointWithSubHour = HourlyPoint & {
   subHourOffsetFrac?: number;
+  snowSlrRatio?: number;
+  snowfall?: number;
 };
 
 const LENS_OPTIONS: ReadonlyArray<{ key: MeteogramLens; label: string }> = [
@@ -82,6 +94,225 @@ const CURVE_TOP = 114;
 const CURVE_BOT = 208;
 const HYETO_BASE_Y = 316;
 const HYETO_MAX_H = 54;
+
+function useOptionalWeatherData() {
+  try {
+    return useWeatherData();
+  } catch {
+    return null;
+  }
+}
+
+function resolveEffectiveSlr(pt: {
+  snowSlr?: number | null;
+  snowSlrRatio?: number | null;
+}): number {
+  if (
+    pt.snowSlr !== undefined &&
+    pt.snowSlr !== null &&
+    Number.isFinite(pt.snowSlr) &&
+    pt.snowSlr > 0
+  ) {
+    return Number(pt.snowSlr);
+  }
+  if (
+    pt.snowSlrRatio !== undefined &&
+    pt.snowSlrRatio !== null &&
+    Number.isFinite(pt.snowSlrRatio) &&
+    pt.snowSlrRatio > 0
+  ) {
+    return Number(pt.snowSlrRatio);
+  }
+  return 10;
+}
+
+function resolveRawSnowCm(pt: {
+  airSnowCm?: number | null;
+  snowfall?: number | null;
+}): number {
+  const raw = pt.airSnowCm ?? pt.snowfall ?? 0;
+  return Number.isFinite(raw) ? Math.max(0, Number(raw)) : 0;
+}
+
+/**
+ * `lib/temporal-view.ts` (`resolveActiveTemporalView` / `computeCanonicalPrecipSplit`) ile
+ * virgülüne kadar birebir özdeş SLR-tabanlı yağmur (`liquidRainMm`) ve kar su eşdeğeri (`snowSweMm`)
+ * ayrıştırıcısı. Sabit `0.85` gibi birim-hatalı çarpanlar yerine gerçek fiziksel SLR (`6:1`, `10:1`, `18:1` vb.) kullanır.
+ */
+export function computeHourlyStripPrecipSplit(
+  pt: Pick<
+    HourlyPointWithSubHour,
+    | "precipitation"
+    | "precipProbability"
+    | "airSnowCm"
+    | "snowfall"
+    | "groundSnowCm"
+    | "roadSnowCm"
+    | "snowSlr"
+    | "snowSlrRatio"
+    | "precipPhase"
+    | "precipType"
+    | "wetBulbC"
+    | "temperature"
+  >
+): CanonicalPrecipSplit {
+  const slr = resolveEffectiveSlr(pt);
+  const rawSnowCm = resolveRawSnowCm(pt);
+  const precipMm = Math.max(0, Number(pt.precipitation ?? 0) || 0);
+  const popPct = Math.max(0, Math.min(100, Math.round(Number(pt.precipProbability ?? 100) || 0)));
+  const isBoneDry =
+    precipMm < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM && popPct < 15;
+  const prelimWet = !isBoneDry && isWetActiveSample(precipMm, rawSnowCm);
+
+  const tw = pt.wetBulbC ?? pt.temperature;
+  let effectivePhase: PrecipPhase = "none";
+  if (prelimWet) {
+    if (pt.precipPhase && pt.precipPhase !== "none") {
+      effectivePhase = pt.precipPhase;
+    } else if (
+      pt.precipType === "snow" ||
+      (rawSnowCm >= PRECIP_WETNESS_CONTRACT.SNOW_FLURRY_ACTIVE_CM && pt.precipType !== "rain")
+    ) {
+      effectivePhase = "snow";
+    } else if (pt.precipType === "rain") {
+      effectivePhase = "rain";
+    } else {
+      effectivePhase = tw <= 0.4 ? "snow" : "rain";
+    }
+  }
+
+  return computeCanonicalPrecipSplit({
+    precipitationMm: precipMm,
+    precipProbabilityPct: popPct,
+    airSnowCm: rawSnowCm,
+    groundSnowCm: pt.groundSnowCm,
+    roadSnowCm: pt.roadSnowCm,
+    snowSlr: slr,
+    precipPhase: effectivePhase
+  });
+}
+
+export function resolveHourlyEffectiveSnowProbPct(
+  pt: Pick<HourlyPointWithSubHour, "precipitation" | "precipProbability" | "airSnowProbPct">,
+  isWetActive: boolean
+): number {
+  const precipMm = Math.max(0, Number(pt.precipitation ?? 0) || 0);
+  const popPct = Math.max(0, Math.min(100, Math.round(Number(pt.precipProbability ?? 0) || 0)));
+  const rawSnowProb = Math.max(0, Math.min(100, Math.round(Number(pt.airSnowProbPct ?? 0) || 0)));
+  const isBoneDry =
+    precipMm < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM && popPct < 15;
+  if (isBoneDry) return 0;
+  if (!isWetActive) return Math.min(rawSnowProb, popPct);
+  return rawSnowProb;
+}
+
+export function isHourlySnowLineRelevantConsistent(
+  pt: Pick<
+    HourlyPointWithSubHour,
+    | "snowLineElevationM"
+    | "temperature"
+    | "temp850hPa"
+    | "precipitation"
+    | "precipProbability"
+    | "airSnowProbPct"
+    | "snowpackDepthCm"
+  >,
+  split: CanonicalPrecipSplit,
+  baseElevationM?: number
+): boolean {
+  const precipMm = Math.max(0, Number(pt.precipitation ?? 0) || 0);
+  const popPct = Math.max(0, Math.min(100, Math.round(Number(pt.precipProbability ?? 0) || 0)));
+  const isBoneDry =
+    precipMm < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM && popPct < 15;
+  if (isBoneDry && (pt.snowpackDepthCm ?? 0) < 0.2) {
+    return false;
+  }
+  const effectiveAirSnowProbPct = resolveHourlyEffectiveSnowProbPct(pt, split.isWetActive);
+  return isSnowLinePhysicallyRelevant({
+    snowLineElevationM: pt.snowLineElevationM,
+    baseElevationM,
+    temperatureC: pt.temperature,
+    temp850hPa: pt.temp850hPa,
+    precipMmHr: split.isWetActive ? precipMm : 0,
+    precipProbabilityPct: popPct,
+    airSnowProbPct: effectiveAirSnowProbPct,
+    snowpackDepthCm: pt.snowpackDepthCm
+  });
+}
+
+function isBursaLocationIdentity(loc: {
+  id?: string | null;
+  name?: string | null;
+  provinceCode?: string | null;
+  admin1?: string | null;
+}): boolean {
+  const pc = loc.provinceCode?.trim().toUpperCase();
+  if (pc && pc.length > 0) return pc === "TR-16";
+  if (loc.id?.trim().toLowerCase().startsWith("bursa-")) return true;
+  if (loc.admin1?.includes("WMO 17116")) return true;
+  const n = (loc.name ?? "").trim().toLocaleLowerCase("tr-TR");
+  return n === "bursa" || n.startsWith("bursa ") || n === "uludağ" || n.startsWith("uludağ ");
+}
+
+function formatMeteogramLocationBadge(params: {
+  location?: Partial<GeoLocation> | null;
+  locationName?: string;
+  districtName?: string;
+  provinceCode?: string;
+  baseElevationM?: number;
+  unit: UnitSystem;
+}): { label: string | null; isBursa: boolean } {
+  const { location, locationName, districtName, provinceCode, baseElevationM, unit } = params;
+  const rawName = (locationName ?? location?.name ?? "").trim();
+  const rawDist = (districtName ?? location?.district ?? "").trim();
+  const elevM =
+    baseElevationM !== undefined && Number.isFinite(baseElevationM)
+      ? baseElevationM
+      : location?.elevation !== undefined && Number.isFinite(location.elevation)
+        ? location.elevation
+        : undefined;
+
+  const isBursa = isBursaLocationIdentity({
+    id: location?.id,
+    name: rawName,
+    provinceCode: provinceCode ?? location?.provinceCode,
+    admin1: location?.admin1
+  });
+
+  let placePart = rawName;
+  if (rawDist) {
+    const lowerName = rawName.toLocaleLowerCase("tr-TR");
+    const lowerDist = rawDist.toLocaleLowerCase("tr-TR");
+    if (!placePart) {
+      placePart = rawDist;
+    } else if (lowerName !== lowerDist && !lowerName.includes(lowerDist)) {
+      placePart = `${rawName} · ${rawDist}`;
+    }
+  }
+
+  if (!placePart) {
+    return { label: null, isBursa };
+  }
+
+  const elevPart = elevM !== undefined ? ` (${formatElevation(elevM, unit)})` : "";
+  return {
+    label: `${placePart}${elevPart}`,
+    isBursa
+  };
+}
+
+function sanitizeForeignBursaLeakText(
+  text: string,
+  isBursa: boolean,
+  fallbackLocationLabel: string | null
+): string {
+  if (!text || isBursa || !fallbackLocationLabel) return text;
+  return text
+    .replace(/\bBursa\s*Merkez\s*\([^)]*\)/gi, fallbackLocationLabel)
+    .replace(/\bWMO\s*17116\b/gi, fallbackLocationLabel)
+    .replace(/\bUludağ(?:\s+Oteller\s*\/?\s*Zirve|\s+Zirve)?\b/gi, `${fallbackLocationLabel} Zirve`)
+    .replace(/\bBursa\b/gi, fallbackLocationLabel);
+}
 
 function skyBandColor(solarElevDeg: number): string {
   if (solarElevDeg < -10) return "rgba(15, 23, 42, 0.72)";
@@ -151,7 +382,7 @@ function stabilityLabelTr(grade?: "LOCKED" | "CONVERGING" | "WATCH"): {
 }
 
 export interface HourlyForecastStripProps {
-  hourly: HourlyPoint[];
+  hourly: HourlyPointWithSubHour[];
   daily?: DailyPoint[];
   minutely15?: Minutely15Point[];
   unit: UnitSystem;
@@ -166,6 +397,11 @@ export interface HourlyForecastStripProps {
   onFocusDate?: (ymd: string) => void;
   baseElevationM?: number;
   subHourOffsetFrac?: number;
+  location?: Partial<GeoLocation> | null;
+  locationName?: string;
+  districtName?: string;
+  provinceCode?: string;
+  defaultLens?: MeteogramLens;
 }
 
 function HourlyForecastStripBase({
@@ -182,9 +418,36 @@ function HourlyForecastStripBase({
   focusedDate,
   onFocusDate,
   baseElevationM,
-  subHourOffsetFrac
+  subHourOffsetFrac,
+  location,
+  locationName,
+  districtName,
+  provinceCode,
+  defaultLens = "synoptic"
 }: HourlyForecastStripProps) {
-  const [lens, setLens] = useState<MeteogramLens>("synoptic");
+  const weatherCtx = useOptionalWeatherData();
+  const ctxLocation = location ?? weatherCtx?.bundle?.location ?? weatherCtx?.activeLocation ?? null;
+  const resolvedBaseElevationM =
+    baseElevationM !== undefined && Number.isFinite(baseElevationM)
+      ? baseElevationM
+      : ctxLocation?.elevation !== undefined && Number.isFinite(ctxLocation.elevation)
+        ? ctxLocation.elevation
+        : undefined;
+
+  const locMeta = useMemo(
+    () =>
+      formatMeteogramLocationBadge({
+        location: ctxLocation,
+        locationName,
+        districtName,
+        provinceCode,
+        baseElevationM: resolvedBaseElevationM,
+        unit
+      }),
+    [ctxLocation, districtName, locationName, provinceCode, resolvedBaseElevationM, unit]
+  );
+
+  const [lens, setLens] = useState<MeteogramLens>(defaultLens);
   const [internalExtended240, setInternalExtended240] = useState(false);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [scrollDayDate, setScrollDayDate] = useState<string | null>(null);
@@ -225,12 +488,29 @@ function HourlyForecastStripBase({
     [onHorizonChange, onHorizonDaysChange]
   );
 
+  const normalizedFullHourly: ReadonlyArray<HourlyPointWithSubHour> = useMemo(
+    () =>
+      fullHourly.map((pt) => {
+        const effSlr = resolveEffectiveSlr(pt);
+        const effAirSnow = resolveRawSnowCm(pt);
+        if (pt.snowSlr === effSlr && pt.airSnowCm === effAirSnow) {
+          return pt;
+        }
+        return {
+          ...pt,
+          snowSlr: effSlr,
+          airSnowCm: effAirSnow
+        };
+      }),
+    [fullHourly]
+  );
+
   const visibleHours: ReadonlyArray<HourlyPointWithSubHour> = useMemo(
     () =>
       showExtended
-        ? fullHourly
-        : fullHourly.slice(0, Math.min(168, fullHourly.length)),
-    [fullHourly, showExtended]
+        ? normalizedFullHourly
+        : normalizedFullHourly.slice(0, Math.min(168, normalizedFullHourly.length)),
+    [normalizedFullHourly, showExtended]
   );
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -280,6 +560,10 @@ function HourlyForecastStripBase({
   const synopticEvents = useMemo(
     () => detectSynopticEvents(visibleHours, unit),
     [visibleHours, unit]
+  );
+  const precipSplits = useMemo(
+    () => visibleHours.map((h) => computeHourlyStripPrecipSplit(h)),
+    [visibleHours]
   );
   const semanticsList = useMemo(
     () => visibleHours.map((h) => resolveHourlyDisplaySemantics(h)),
@@ -758,22 +1042,28 @@ function HourlyForecastStripBase({
   if (count < 2) return null;
 
   const inspected = visibleHours[inspectedIdx];
+  const inspectedSplit =
+    precipSplits[inspectedIdx] ?? computeHourlyStripPrecipSplit(inspected);
   const inspectedSem = semanticsList[inspectedIdx] ?? resolveHourlyDisplaySemantics(inspected);
   const inspectedPhaseVis = getPrecipPhaseVisual(
     inspectedSem.isWetActive ? inspectedSem.iconPhase : inspectedSem.potentialPhase,
     inspected.precipType
   );
   const stabMeta = stabilityLabelTr(inspected.stabilityGrade);
-  const inspectedSnowLineRelevant = isSnowLinePhysicallyRelevant({
-    snowLineElevationM: inspected.snowLineElevationM,
-    baseElevationM,
-    temperatureC: inspected.temperature,
-    temp850hPa: inspected.temp850hPa,
-    precipMmHr: inspected.precipitation,
-    precipProbabilityPct: inspected.precipProbability,
-    airSnowProbPct: inspected.airSnowProbPct,
-    snowpackDepthCm: inspected.snowpackDepthCm
-  });
+  const inspectedEffectiveSnowProbPct = resolveHourlyEffectiveSnowProbPct(
+    inspected,
+    inspectedSplit.isWetActive
+  );
+  const inspectedSnowLineRelevant = isHourlySnowLineRelevantConsistent(
+    inspected,
+    inspectedSplit,
+    resolvedBaseElevationM
+  );
+  const inspectedStatusText = sanitizeForeignBursaLeakText(
+    inspectedSem.statusLabelTr,
+    locMeta.isBursa,
+    locMeta.label
+  );
 
   const isPreviewingOther = hoverIdx !== null && hoverIdx !== clampedSelected;
 
@@ -827,11 +1117,17 @@ function HourlyForecastStripBase({
             <span className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] tracking-wider text-ink-secondary tabular">
               {count} SAAT · 8-ŞERİTLİ RASATHANE AKIŞI
             </span>
+            {locMeta.label && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-sky-400/25 bg-sky-400/10 px-2 py-0.5 font-mono text-[10px] text-sky-200 tabular">
+                <MapPin className="h-2.5 w-2.5 text-sky-300" />
+                <span>{locMeta.label}</span>
+              </span>
+            )}
           </div>
           <p className="mt-0.5 text-xs text-ink-muted">
             {showExtended
-              ? "10 günlük (240s) birleşik EMOS kesinlik + sinoptik AI/Ensemble saatlik akış"
-              : "Kaydırarak saatlik cephe, yağış, kar tutması ve oraj geçişlerini incele; saate tıklayarak 3D sahneyi kilitle"}
+              ? `${locMeta.label ? `${locMeta.label} · ` : ""}10 günlük (240s) birleşik EMOS kesinlik + sinoptik AI/Ensemble saatlik akış`
+              : `${locMeta.label ? `${locMeta.label} için k` : "K"}aydırarak saatlik cephe, yağış, kar tutması ve oraj geçişlerini incele; saate tıklayarak 3D sahneyi kilitle`}
           </p>
         </div>
 
@@ -948,6 +1244,14 @@ function HourlyForecastStripBase({
             {dayGroups.map((g, dIdx) => {
               const isDayActive = activeDayDate === g.date;
               const isDryGroup = g.precipSumMm < 0.08 && g.snowAirSumCm < 0.1;
+              const safeGroupCode =
+                isDryGroup &&
+                g.dominantCode >= 51 &&
+                !(g.dominantCode >= 95 && g.maxLightningProbPct >= 48)
+                  ? g.maxPopPct >= 35
+                    ? 3
+                    : 2
+                  : g.dominantCode;
               return (
                 <button
                   key={g.date}
@@ -970,13 +1274,9 @@ function HourlyForecastStripBase({
                 >
                   <div className="flex items-center gap-2">
                     <AnimatedWeatherIcon
-                      code={
-                        isDryGroup && g.dominantCode >= 51 && g.dominantCode < 95
-                          ? 3
-                          : g.dominantCode
-                      }
+                      code={safeGroupCode}
                       precipPhase={isDryGroup ? "none" : g.dominantPhase}
-                      intensityMm={g.precipSumMm / Math.max(1, g.hourCount)}
+                      intensityMm={isDryGroup ? 0 : g.precipSumMm / Math.max(1, g.hourCount)}
                       phaseSeed={dIdx * 11 + 3}
                       className="h-4 w-4 shrink-0"
                     />
@@ -995,7 +1295,7 @@ function HourlyForecastStripBase({
                         <span className="font-medium text-ink-primary">
                           {formatTemperature(g.tempMax, unit)}
                         </span>
-                        {g.snowAirSumCm >= 0.2 ? (
+                        {!isDryGroup && g.snowAirSumCm >= 0.2 ? (
                           <span className="text-sky-200">
                             · ❄{formatSnowDepth(g.snowAirSumCm, unit)}
                           </span>
@@ -1070,7 +1370,7 @@ function HourlyForecastStripBase({
               code={inspectedSem.effectiveCode}
               isNight={inspected.solarElevationDeg < -3}
               precipPhase={inspectedSem.iconPhase}
-              intensityMm={inspected.precipitation}
+              intensityMm={inspectedSplit.isWetActive ? inspected.precipitation : 0}
               windSpeedKmh={inspected.windSpeed}
               phaseSeed={inspectedIdx}
               className="h-6 w-6 shrink-0"
@@ -1081,7 +1381,7 @@ function HourlyForecastStripBase({
                 : `${inspected.dayLabel} · ${inspected.hourLabel}`}
             </span>
             <span className="text-xs sm:text-sm font-medium text-ink-primary">
-              {inspectedSem.statusLabelTr}
+              {inspectedStatusText}
             </span>
           </div>
 
@@ -1148,14 +1448,15 @@ function HourlyForecastStripBase({
             </p>
           </div>
 
-          {/* Pod 3: Yağış & Model Uzlaşısı */}
+          {/* Pod 3: SLR-Tutarlı Yağmur / Kar SWE & Model Uzlaşısı */}
           <div className="rounded-xl border border-white/[0.06] bg-white/[0.025] px-2.5 py-2">
             <div className="flex items-center justify-between text-[10px] text-ink-muted">
               <span>Yağış & Uzlaşı</span>
               <Droplets className="h-3 w-3 text-sky-300" />
             </div>
             <p className={`mt-0.5 text-xs font-semibold ${inspectedPhaseVis.badgeTextClass}`}>
-              %{inspected.precipProbability} · {formatPrecip(inspected.precipitation, unit)}
+              %{inspected.precipProbability} ·{" "}
+              {formatPrecip(inspectedSplit.isWetActive ? inspected.precipitation : 0, unit)}
               {inspected.precipConsensus.totalModels > 0 && (
                 <span className="ml-1 text-[10px] font-normal text-ink-muted">
                   ({inspected.precipConsensus.agreeingModels}/
@@ -1163,6 +1464,13 @@ function HourlyForecastStripBase({
                 </span>
               )}
             </p>
+            {inspectedSplit.isWetActive && inspectedSplit.snowSweMm > 0 && (
+              <p className="mt-0.5 text-[10px] text-sky-200/90 truncate">
+                {inspectedSplit.liquidRainMm > 0
+                  ? `Yğm ${formatPrecip(inspectedSplit.liquidRainMm, unit)} · Kar SWE ${formatPrecip(inspectedSplit.snowSweMm, unit)}`
+                  : `Kar SWE ${formatPrecip(inspectedSplit.snowSweMm, unit)} · SLR ${Math.round(inspectedSplit.effectiveSlr * 10) / 10}:1`}
+              </p>
+            )}
           </div>
 
           {/* Pod 4: Havada/Zeminde Saatlik Kar & Fiziksel Kar Sınırı Kapısı */}
@@ -1171,14 +1479,22 @@ function HourlyForecastStripBase({
               <span>Kar & Sınır</span>
               <Snowflake className="h-3 w-3 text-sky-200" />
             </div>
-            {(inspected.airSnowCm ?? 0) > 0 || (inspected.groundSnowCm ?? 0) > 0 ? (
-              <p className="mt-0.5 text-xs font-semibold text-white">
-                Saatlik: H {formatSnowDepth(inspected.airSnowCm ?? 0, unit, { showUnit: false })} · Y{" "}
-                {formatSnowDepth(inspected.groundSnowCm ?? 0, unit)}
-              </p>
-            ) : (inspected.airSnowProbPct ?? 0) >= 15 ? (
+            {inspectedSplit.isWetActive &&
+            (inspectedSplit.airSnowCm > 0 || inspectedSplit.groundSnowCm > 0) ? (
+              <>
+                <p className="mt-0.5 text-xs font-semibold text-white">
+                  Saatlik: H {formatSnowDepth(inspectedSplit.airSnowCm, unit, { showUnit: false })} · Y{" "}
+                  {formatSnowDepth(inspectedSplit.groundSnowCm, unit)}
+                </p>
+                {inspectedSnowLineRelevant && (
+                  <p className="mt-0.5 text-[10px] text-sky-200/90 truncate">
+                    Kar Sınırı: {formatElevation(inspected.snowLineElevationM, unit)}
+                  </p>
+                )}
+              </>
+            ) : inspectedEffectiveSnowProbPct >= 15 ? (
               <p className="mt-0.5 text-xs font-semibold text-sky-200">
-                Saatlik: %{inspected.airSnowProbPct} · {formatSnowDepth(0, unit)}
+                Saatlik: %{inspectedEffectiveSnowProbPct} · {formatSnowDepth(0, unit)}
               </p>
             ) : (inspected.snowpackDepthCm ?? 0) >= 0.2 ? (
               <p className="mt-0.5 text-xs font-semibold text-sky-100">
@@ -1187,6 +1503,14 @@ function HourlyForecastStripBase({
             ) : inspectedSnowLineRelevant ? (
               <p className="mt-0.5 text-xs font-semibold text-sky-200">
                 Kar Sınırı: {formatElevation(inspected.snowLineElevationM, unit)}
+              </p>
+            ) : inspected.icingRisk === "black_ice" || inspected.icingRisk === "high" ? (
+              <p className="mt-0.5 text-xs font-semibold text-rose-200">
+                Gizli Buzlanma / Don Riski
+              </p>
+            ) : inspected.temperature <= 0.5 ? (
+              <p className="mt-0.5 text-xs font-medium text-ink-secondary">
+                Yağışsız Kuru Soğuk
               </p>
             ) : (
               <p className="mt-0.5 text-xs font-medium text-ink-muted">
@@ -1524,9 +1848,10 @@ function HourlyForecastStripBase({
                 />
               )}
 
-              {/* Şerit 7 (y=258..316px): P50 Dolu Bar + P90 Bıyık Çizgisi VEYA Kesikli Olasılık Hayalet Çerçevesi */}
+              {/* Şerit 7 (y=258..316px): SLR-Tabanlı P50 Yağmur/Kar SWE Bar + P90 Bıyık Çizgisi VEYA Kesikli Olasılık Hayalet Çerçevesi */}
               {visibleIndices.map((i) => {
                 const h = visibleHours[i];
+                const split = precipSplits[i] ?? computeHourlyStripPrecipSplit(h);
                 const sem = semanticsList[i] ?? resolveHourlyDisplaySemantics(h);
                 const cx = i * COL_W + COL_W / 2;
                 const isFocus = i === clampedSelected || i === hoverIdx;
@@ -1557,11 +1882,11 @@ function HourlyForecastStripBase({
                   );
                 }
 
-                // Mercek 2: Kar & Tutma (Havada vs Zeminde Çift Katmanlı Kar Barı)
+                // Mercek 2: Kar & Tutma (Havada vs Zeminde Çift Katmanlı Kar Barı — Kuru Saat Korumalı)
                 if (lens === "snow") {
-                  const airCm = h.airSnowCm ?? 0;
-                  const gndCm = h.groundSnowCm ?? 0;
-                  const sProb = h.airSnowProbPct ?? 0;
+                  const airCm = split.isWetActive ? split.airSnowCm : 0;
+                  const gndCm = split.isWetActive ? split.groundSnowCm : 0;
+                  const sProb = resolveHourlyEffectiveSnowProbPct(h, split.isWetActive);
                   if (airCm < 0.05 && sProb < 15) return null;
 
                   if (airCm < 0.05) {
@@ -1616,7 +1941,7 @@ function HourlyForecastStripBase({
 
                 // Standart Yağış Hyetografı:
                 // 1) Kuru ama olasılık >= %20 -> Kesikli Hayalet Olasılık Çerçevesi
-                if (!sem.isWetActive) {
+                if (!sem.isWetActive || !split.isWetActive) {
                   if (!sem.isProbabilisticGhost) return null;
                   const potVis = getPrecipPhaseVisual(sem.potentialPhase, h.precipType);
                   const ghostH = Math.max(
@@ -1641,7 +1966,7 @@ function HourlyForecastStripBase({
                   );
                 }
 
-                // 2) Gerçek Aktif Yağış (`>= 0.05 mm`): Dolu P50 Bar + P90 Üst Senaryo Bıyık Çizgisi (Whisker)
+                // 2) Gerçek Aktif Yağış (`>= 0.05 mm`): SLR-Tabanlı Sıvı Yağmur + Kar SWE Barı + P90 Bıyık Çizgisi
                 const phaseVis = getPrecipPhaseVisual(sem.iconPhase, h.precipType);
                 const mmRatio = Math.min(1, Math.sqrt(Math.max(0, h.precipitation) / 9));
                 const barH = Math.max(5, Math.round(mmRatio * HYETO_MAX_H));
@@ -1650,8 +1975,20 @@ function HourlyForecastStripBase({
                 const p90H = Math.round(p90Ratio * HYETO_MAX_H);
                 const showWhisker = p90Mm > h.precipitation + 0.25 && p90H > barH + 3;
 
+                const hasMixedRainAndSnow =
+                  split.liquidRainMm > 0 && split.snowSweMm > 0 && barH >= 5;
+                const sweTotal = split.liquidRainMm + split.snowSweMm;
+                const snowPartH = hasMixedRainAndSnow
+                  ? Math.max(2, Math.min(barH - 2, Math.round((split.snowSweMm / sweTotal) * barH)))
+                  : 0;
+                const rainPartH = hasMixedRainAndSnow ? Math.max(2, barH - snowPartH) : barH;
+
                 return (
-                  <g key={`hyeto-wet-${h.time}`}>
+                  <g
+                    key={`hyeto-wet-${h.time}`}
+                    data-rain-swe={split.liquidRainMm}
+                    data-snow-swe={split.snowSweMm}
+                  >
                     {showWhisker && (
                       <>
                         <line
@@ -1674,14 +2011,35 @@ function HourlyForecastStripBase({
                         />
                       </>
                     )}
-                    <rect
-                      x={cx - 11}
-                      y={HYETO_BASE_Y - barH}
-                      width={22}
-                      height={barH}
-                      rx={3.5}
-                      fill={isFocus ? phaseVis.barFocusFill : phaseVis.barFill}
-                    />
+                    {hasMixedRainAndSnow ? (
+                      <>
+                        <rect
+                          x={cx - 11}
+                          y={HYETO_BASE_Y - rainPartH}
+                          width={22}
+                          height={rainPartH}
+                          rx={2.5}
+                          fill={isFocus ? "#38bdf8" : "rgba(56, 189, 248, 0.52)"}
+                        />
+                        <rect
+                          x={cx - 11}
+                          y={HYETO_BASE_Y - barH}
+                          width={22}
+                          height={snowPartH}
+                          rx={2.5}
+                          fill={isFocus ? "#f8fafc" : "rgba(226, 232, 240, 0.72)"}
+                        />
+                      </>
+                    ) : (
+                      <rect
+                        x={cx - 11}
+                        y={HYETO_BASE_Y - barH}
+                        width={22}
+                        height={barH}
+                        rx={3.5}
+                        fill={isFocus ? phaseVis.barFocusFill : phaseVis.barFill}
+                      />
+                    )}
                   </g>
                 );
               })}
@@ -1800,7 +2158,12 @@ function HourlyForecastStripBase({
             >
               {visibleIndices.map((i) => {
                 const h = visibleHours[i];
+                const split = precipSplits[i] ?? computeHourlyStripPrecipSplit(h);
                 const sem = semanticsList[i] ?? resolveHourlyDisplaySemantics(h);
+                const effectiveSnowProbPct = resolveHourlyEffectiveSnowProbPct(
+                  h,
+                  split.isWetActive
+                );
                 const isSelected = i === clampedSelected;
                 const isMidnight = i > 0 && h.hourLabel === "00:00";
                 const ext =
@@ -1813,16 +2176,16 @@ function HourlyForecastStripBase({
                   h.precipType
                 );
                 const windVis = beaufortWindVisual(h.windSpeed, h.windGusts, isSelected);
-                const snowLineRelevant = isSnowLinePhysicallyRelevant({
-                  snowLineElevationM: h.snowLineElevationM,
-                  baseElevationM,
-                  temperatureC: h.temperature,
-                  temp850hPa: h.temp850hPa,
-                  precipMmHr: h.precipitation,
-                  precipProbabilityPct: h.precipProbability,
-                  airSnowProbPct: h.airSnowProbPct,
-                  snowpackDepthCm: h.snowpackDepthCm
-                });
+                const snowLineRelevant = isHourlySnowLineRelevantConsistent(
+                  h,
+                  split,
+                  resolvedBaseElevationM
+                );
+                const colStatusLabel = sanitizeForeignBursaLeakText(
+                  sem.statusLabelTr,
+                  locMeta.isBursa,
+                  locMeta.label
+                );
 
                 const primaryReadout =
                   lens === "wind"
@@ -1853,7 +2216,7 @@ function HourlyForecastStripBase({
                     }}
                     onClick={() => handleColumnClick(i)}
                     aria-pressed={isSelected}
-                    aria-label={`${h.dayLabel} ${h.hourLabel}, ${sem.statusLabelTr}, ${formatTemperature(h.temperature, unit)}, yağış olasılığı yüzde ${h.precipProbability}`}
+                    aria-label={`${h.dayLabel} ${h.hourLabel}, ${colStatusLabel}, ${formatTemperature(h.temperature, unit)}, yağış olasılığı yüzde ${h.precipProbability}`}
                     style={{ width: `${COL_W}px` }}
                     className="group relative block h-full shrink-0 p-0 text-center focus:outline-none tabular"
                   >
@@ -1897,7 +2260,7 @@ function HourlyForecastStripBase({
                           code={sem.effectiveCode}
                           isNight={h.solarElevationDeg < -3}
                           precipPhase={sem.iconPhase}
-                          intensityMm={h.precipitation}
+                          intensityMm={split.isWetActive ? h.precipitation : 0}
                           windSpeedKmh={h.windSpeed}
                           phaseSeed={i}
                           className={`h-7 w-7 transition-transform duration-200 ${
@@ -1953,13 +2316,14 @@ function HourlyForecastStripBase({
                           <span className="text-[9px] text-white/25">—</span>
                         )
                       ) : lens === "snow" ? (
-                        (h.airSnowCm ?? 0) >= 0.05 || (h.airSnowProbPct ?? 0) >= 15 ? (
+                        (split.isWetActive && split.airSnowCm >= 0.05) ||
+                        effectiveSnowProbPct >= 15 ? (
                           <>
                             <span className="text-[10px] font-semibold text-sky-200">
-                              H {formatSnowDepth(h.airSnowCm ?? 0, unit, { showUnit: false })}
+                              H {formatSnowDepth(split.isWetActive ? split.airSnowCm : 0, unit, { showUnit: false })}
                             </span>
                             <span className="text-[9px] font-semibold text-white">
-                              Y {formatSnowDepth(h.groundSnowCm ?? 0, unit, { showUnit: false })}
+                              Y {formatSnowDepth(split.isWetActive ? split.groundSnowCm : 0, unit, { showUnit: false })}
                             </span>
                           </>
                         ) : h.icingRisk === "black_ice" ? (
@@ -2008,24 +2372,22 @@ function HourlyForecastStripBase({
                             {unit === "imperial" ? "inHg" : "hPa"}
                           </span>
                         </>
-                      ) : sem.isWetActive ? (
+                      ) : sem.isWetActive && split.isWetActive ? (
                         <>
                           <span className={`text-[10px] font-semibold ${phaseVis.badgeTextClass}`}>
                             %{h.precipProbability}
                           </span>
-                          {(h.airSnowCm ?? 0) >= 0.1 ? (
+                          {split.airSnowCm >= 0.1 ? (
                             <span className="text-[9px] text-sky-200">
                               ❄
                               {formatSnowDepth(
-                                (h.groundSnowCm ?? 0) >= 0.1
-                                  ? h.groundSnowCm
-                                  : h.airSnowCm,
+                                split.groundSnowCm >= 0.1 ? split.groundSnowCm : split.airSnowCm,
                                 unit
                               )}
                             </span>
                           ) : (
                             <span className="text-[9px] text-ink-secondary">
-                              {formatPrecip(h.precipitation, unit, { showUnit: false })}
+                              {formatPrecip(split.liquidRainMm > 0 ? split.liquidRainMm : h.precipitation, unit, { showUnit: false })}
                             </span>
                           )}
                         </>

@@ -1,12 +1,30 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
-import type { ProvinceSpec } from "../types";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
+import type {
+  ProvinceCustomColumnPhysicsAdjustment,
+  ProvinceCustomColumnPhysicsContext,
+  ProvinceSpec
+} from "../types";
 
 const CLIM_TR_08 = TR81_CLIMATOLOGY_1991_2020["TR-08"];
 const HYPSO_TR_08 = TR81_HYPSOMETRIC_PROFILES["TR-08"];
 
+function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function isSectorMatch(deg: number, sector: { fromDeg: number; toDeg: number }): boolean {
+  const d = ((deg % 360) + 360) % 360;
+  if (sector.fromDeg <= sector.toDeg) {
+    return d >= sector.fromDeg && d <= sector.toDeg;
+  }
+  return d >= sector.fromDeg || d <= sector.toDeg;
+}
+
 /**
- * ATMOS v5.0 — Wave 3B (REG-12) Bespoke Microclimate Spec: TR-08 Artvin
+ * ATMOS v5.0 — Wave 3B/3C (REG-12) Bespoke Microclimate Spec: TR-08 Artvin
  *
  * Fiziksel ve Sinoptik Kilitler:
  *  1. Türkiye'nin En Sert Topografik Üçlüsü:
@@ -29,6 +47,209 @@ export const TR_08_BESPOKE_META = Object.freeze({
   allowedMetarIcaos: Object.freeze([] as const),
   forbiddenForeignAndNeighborIcaos: Object.freeze(["UGSB", "UGKO", "LTFO", "LTCG", "LTCF"] as const)
 });
+
+const MONTHLY_EAST_BLACK_SEA_SST_TR_08: readonly [
+  number, number, number, number, number, number,
+  number, number, number, number, number, number
+] = [10.4, 9.4, 9.8, 12.1, 16.4, 21.6, 25.2, 26.4, 24.1, 20.2, 15.8, 12.4];
+
+/**
+ * Canlı kolon fiziği kancası (`SPEC_TR_08.customColumnPhysicsHook`):
+ *  - Hopa–Arhavi–Kemalpaşa amfitiyatrosunda kuzeybatılı/kuzeyli (`280°–35°`) nemli Karadeniz akışında
+ *    hiper-orografik yağış artışı (`precipMultiplier: 1.25..1.85`)
+ *  - Yusufeli–Ardanuç derin Çoruh mikro-Akdeniz kanyonunda dramatik yağış gölgesi (`precipMultiplier: 0.35..0.60`)
+ *    ve kuru adyabatik Föhn ısınması
+ *  - Artvin Merkez (`613 m` Çoruh yamacı) ara yarı-gölge rejimi (`precipMultiplier: 0.64..0.82`)
+ *  - Şavşat / Karçal / Mersivan (`1.100–3.932 m`) alpin kuşağında kar sınırı düşüşü (`snowLineDeltaM: -150..-320 m`)
+ */
+export function evaluateArtvinCustomColumnPhysics(
+  ctx: ProvinceCustomColumnPhysicsContext
+): ProvinceCustomColumnPhysicsAdjustment | null {
+  const w850Safe = Number.isFinite(ctx.wind850SpeedKmh) ? ctx.wind850SpeedKmh : 0;
+  const w10Safe = Number.isFinite(ctx.wind10mSpeedKmh) ? ctx.wind10mSpeedKmh : 0;
+  const synopticDirDeg = w850Safe >= 8 ? ctx.wind850DirDeg : ctx.wind10mDirDeg;
+  const effWindKmh = Math.max(w850Safe, w10Safe * 1.35);
+  const monthIdx = clamp(Math.round(ctx.month) - 1, 0, 11);
+  const sstC = ctx.seaOrLakeTempC ?? MONTHLY_EAST_BLACK_SEA_SST_TR_08[monthIdx];
+
+  const isHopaArhaviCoast =
+    ctx.subBasinId === "hopa_arhavi_kemalpasa_coast" ||
+    (!ctx.subBasinId &&
+      (ctx.isCoastal ||
+        (ctx.targetLat >= 41.26 && ctx.targetLon <= 41.56 && ctx.targetElevationM <= 450)));
+
+  const isBorckaLowerGorge =
+    ctx.subBasinId === "borcka_murgul_lower_coruh_gate" ||
+    (!ctx.subBasinId &&
+      !isHopaArhaviCoast &&
+      ctx.targetLat >= 41.2 &&
+      ctx.targetLon > 41.48 &&
+      ctx.targetLon <= 41.78 &&
+      ctx.targetElevationM <= 880);
+
+  const isDeepCoruhMicroMedCanyon =
+    ctx.subBasinId === "yusufeli_inner_coruh_micro_med" ||
+    (ctx.subBasinId === "artvin_merkez_coruh_slope" &&
+      ctx.targetLon >= 41.98 &&
+      ctx.targetElevationM <= 650) ||
+    (!ctx.subBasinId && ctx.targetLat < 41.02 && ctx.targetElevationM <= 1250);
+
+  const isSavsatKarcalAlpine =
+    ctx.subBasinId === "savsat_karcal_mersivan_alpine" ||
+    (!ctx.subBasinId && !isDeepCoruhMicroMedCanyon && ctx.targetElevationM >= 1100);
+
+  // 1) Karadeniz Kuzeybatılı / Kuzeyli (`280°–35°`) Nemli Denizel Akış
+  const isBlackSeaOnshore =
+    isSectorMatch(synopticDirDeg, { fromDeg: 280, toDeg: 35 }) ||
+    isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 285, toDeg: 25 });
+
+  if (isBlackSeaOnshore && effWindKmh >= 13) {
+    const windRamp = clamp((effWindKmh - 13) / 42, 0.14, 1.0);
+    const dekDeltaT = ctx.temp850C !== null ? Math.max(0, sstC - ctx.temp850C) : 10.5;
+    const dekBoost = dekDeltaT >= 14.0 ? 0.22 : dekDeltaT >= 11.2 ? 0.12 : 0.0;
+
+    if (isHopaArhaviCoast) {
+      const precipMultiplier = clamp(1.25 + 0.42 * windRamp + dekBoost, 1.25, 1.85);
+      const winterDekSnow =
+        dekDeltaT >= 13.8 &&
+        (ctx.temp2mC <= 4.5 || (ctx.temp850C !== null && ctx.temp850C <= -4.5));
+
+      return {
+        tempDeltaC: Number((-clamp(0.2 + 0.55 * windRamp, 0.2, 0.8)).toFixed(3)),
+        dewPointDeltaC: Number(clamp(0.3 + 0.7 * windRamp, 0.3, 1.0).toFixed(3)),
+        rhDeltaPct: Number(clamp(4 + 9 * windRamp, 4, 14).toFixed(2)),
+        precipMultiplier: Number(precipMultiplier.toFixed(3)),
+        windSpeedMultiplier: Number(clamp(1.06 + 0.16 * windRamp, 1.06, 1.22).toFixed(3)),
+        windGustMultiplier: Number(clamp(1.12 + 0.22 * windRamp, 1.12, 1.34).toFixed(3)),
+        ...(winterDekSnow ? { snowLineDeltaM: -160 } : {}),
+        regimeTag: "ARTVIN_HOPA_ARHAVI_HYPER_OROGRAPHIC"
+      };
+    }
+
+    if (isBorckaLowerGorge) {
+      const precipMultiplier = clamp(1.08 + 0.24 * windRamp + 0.5 * dekBoost, 1.08, 1.38);
+      const isCool =
+        ctx.temp2mC <= 5.5 || (ctx.temp850C !== null && ctx.temp850C <= 0.5);
+
+      return {
+        tempDeltaC: Number((-clamp(0.3 + 0.5 * windRamp, 0.3, 0.85)).toFixed(3)),
+        rhDeltaPct: Number(clamp(3 + 6 * windRamp, 3, 9).toFixed(2)),
+        precipMultiplier: Number(precipMultiplier.toFixed(3)),
+        ...(isCool ? { snowLineDeltaM: -120 } : {}),
+        regimeTag: "ARTVIN_BORCKA_LOWER_CORUH_SPILLOVER"
+      };
+    }
+
+    if (isDeepCoruhMicroMedCanyon) {
+      const precipMultiplier = clamp(0.58 - 0.23 * windRamp, 0.35, 0.6);
+      const foehnWarmC = clamp(1.1 + 2.4 * windRamp, 1.1, 3.5);
+      const rhDropPct = -clamp(10 + 16 * windRamp, 10, 26);
+      const dewDropC = -clamp(1.0 + 2.1 * windRamp, 1.0, 3.1);
+
+      return {
+        tempDeltaC: Number(foehnWarmC.toFixed(3)),
+        dewPointDeltaC: Number(dewDropC.toFixed(3)),
+        rhDeltaPct: Number(rhDropPct.toFixed(2)),
+        precipMultiplier: Number(precipMultiplier.toFixed(3)),
+        snowLineDeltaM: 180,
+        regimeTag: "ARTVIN_YUSUFELI_CORUH_RAIN_SHADOW_FOEHN"
+      };
+    }
+
+    if (isSavsatKarcalAlpine) {
+      const elevFactor = clamp((ctx.targetElevationM - 1050) / 1800, 0.2, 1.0);
+      const precipMultiplier = clamp(1.12 + 0.32 * windRamp * elevFactor, 1.12, 1.46);
+      const alpineCoolC = -clamp(
+        0.6 + 1.3 * elevFactor * (0.5 + 0.5 * windRamp),
+        0.6,
+        1.95
+      );
+      const snowLineDeltaM = -Math.round(
+        clamp(150 + 170 * elevFactor * (0.4 + 0.6 * windRamp), 150, 320)
+      );
+
+      return {
+        tempDeltaC: Number(alpineCoolC.toFixed(3)),
+        rhDeltaPct: Number(clamp(4 + 8 * windRamp, 4, 12).toFixed(2)),
+        precipMultiplier: Number(precipMultiplier.toFixed(3)),
+        snowLineDeltaM,
+        regimeTag: "ARTVIN_KARCAL_SAVSAT_ALPINE_SNOW"
+      };
+    }
+
+    // Artvin Merkez (613 m Çoruh yamacı): Cankurtaran gerisinde yarı-gölge (Hopa > Artvin Merkez > Yusufeli)
+    return {
+      tempDeltaC: Number(clamp(0.3 + 0.8 * windRamp, 0.3, 1.1).toFixed(3)),
+      rhDeltaPct: Number((-clamp(4 + 7 * windRamp, 4, 11)).toFixed(2)),
+      precipMultiplier: Number(clamp(0.8 - 0.16 * windRamp, 0.64, 0.82).toFixed(3)),
+      regimeTag: "ARTVIN_MERKEZ_SLOPE_SEMI_SHADOW"
+    };
+  }
+
+  // 2) Güneyli (`145°–220°`) Cankurtaran Kıyı Föhnü & Çoruh Kanyon Kanalizasyonu
+  const isSoutherlyFoehn =
+    isSectorMatch(synopticDirDeg, { fromDeg: 145, toDeg: 220 }) ||
+    isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 150, toDeg: 215 });
+
+  if (isSoutherlyFoehn && effWindKmh >= 18) {
+    const windRamp = clamp((effWindKmh - 18) / 38, 0.2, 1.0);
+
+    if ((isHopaArhaviCoast || isBorckaLowerGorge) && ctx.targetElevationM <= 450) {
+      const descentFactor = clamp((480 - ctx.targetElevationM) / 450, 0.35, 1.0);
+      const foehnWarmC = clamp(1.8 + 3.6 * windRamp * descentFactor, 1.8, 5.4);
+      const rhDropPct = -clamp(14 + 18 * windRamp * descentFactor, 14, 32);
+      const dewDropC = -clamp(1.5 + 2.8 * windRamp * descentFactor, 1.5, 4.3);
+
+      return {
+        tempDeltaC: Number(foehnWarmC.toFixed(3)),
+        dewPointDeltaC: Number(dewDropC.toFixed(3)),
+        rhDeltaPct: Number(rhDropPct.toFixed(2)),
+        precipMultiplier: Number(clamp(0.52 - 0.17 * windRamp, 0.35, 0.55).toFixed(3)),
+        windSpeedMultiplier: Number(clamp(1.14 + 0.2 * windRamp, 1.14, 1.34).toFixed(3)),
+        windGustMultiplier: Number(clamp(1.22 + 0.26 * windRamp, 1.22, 1.48).toFixed(3)),
+        snowLineDeltaM: 220,
+        regimeTag: "ARTVIN_CANKURTARAN_HOPA_LEE_FOEHN"
+      };
+    }
+
+    if (isDeepCoruhMicroMedCanyon) {
+      return {
+        tempDeltaC: Number(clamp(1.2 + 2.0 * windRamp, 1.2, 3.2).toFixed(3)),
+        rhDeltaPct: Number((-clamp(10 + 14 * windRamp, 10, 24)).toFixed(2)),
+        precipMultiplier: Number(clamp(0.58 - 0.18 * windRamp, 0.4, 0.58).toFixed(3)),
+        windSpeedMultiplier: Number(clamp(1.1 + 0.16 * windRamp, 1.1, 1.26).toFixed(3)),
+        windGustMultiplier: Number(clamp(1.18 + 0.2 * windRamp, 1.18, 1.38).toFixed(3)),
+        regimeTag: "ARTVIN_CORUH_GORGE_DRY_FOEHN"
+      };
+    }
+  }
+
+  // 3) Şavşat / Karçal / Mersivan Alpin Çanak Gece Ayazı ve Kar Sınırı Düşüşü
+  if (
+    isSavsatKarcalAlpine &&
+    ctx.isNight &&
+    ctx.cloudCoverPct <= 45 &&
+    ctx.wind10mSpeedKmh <= 14 &&
+    ctx.precipMmHr < 0.08
+  ) {
+    const clearFactor = clamp(1 - ctx.cloudCoverPct / 55, 0.35, 1.0);
+    const frostDropC = -clamp(
+      1.6 + 1.4 * clearFactor + (ctx.hasSnowpack ? 1.5 : 0),
+      1.6,
+      4.4
+    );
+
+    return {
+      tempDeltaC: Number(frostDropC.toFixed(3)),
+      rhDeltaPct: Number(clamp(6 + Math.abs(frostDropC) * 2.2, 6, 16).toFixed(2)),
+      windSpeedMultiplier: 0.82,
+      snowLineDeltaM: -210,
+      regimeTag: "ARTVIN_SAVSAT_ALPINE_RADIATIVE_FROST"
+    };
+  }
+
+  return null;
+}
 
 const RAW_PROVINCE_SPEC_TR_08: ProvinceSpec = {
   provinceCode: "TR-08",
@@ -122,7 +343,7 @@ const RAW_PROVINCE_SPEC_TR_08: ProvinceSpec = {
     {
       id: "borcka_murgul_lower_coruh_gate",
       labelTr: "Borçka – Cankurtaran Doğu Eteği – Murgul Alt Çoruh Boğazı",
-      polygonOrBbox: { minLat: 41.20, maxLat: 41.48, minLon: 41.48, maxLon: 41.78 },
+      polygonOrBbox: { minLat: 41.2, maxLat: 41.48, minLon: 41.48, maxLon: 41.78 },
       elevationRangeM: [150, 850],
       defaultZone: "mountain_slope",
       defaultUrbanFraction: 0.28
@@ -130,10 +351,10 @@ const RAW_PROVINCE_SPEC_TR_08: ProvinceSpec = {
     {
       id: "artvin_merkez_coruh_slope",
       labelTr: "Artvin Merkez (613m Çoruh Yamacı) – Ardanuç Orta Çoruh Kanyonu",
-      polygonOrBbox: { minLat: 41.02, maxLat: 41.28, minLon: 41.70, maxLon: 42.18 },
+      polygonOrBbox: { minLat: 41.02, maxLat: 41.28, minLon: 41.7, maxLon: 42.18 },
       elevationRangeM: [340, 1150],
       defaultZone: "urban_foothill",
-      defaultUrbanFraction: 0.40
+      defaultUrbanFraction: 0.4
     },
     {
       id: "yusufeli_inner_coruh_micro_med",
@@ -146,7 +367,7 @@ const RAW_PROVINCE_SPEC_TR_08: ProvinceSpec = {
     {
       id: "savsat_karcal_mersivan_alpine",
       labelTr: "Şavşat – Kafkasör/Mersivan – Karçal (3.428m) & Kaçkar Doğu (3.932m) Alpin Kar Kuşağı",
-      polygonOrBbox: { minLat: 41.05, maxLat: 41.50, minLon: 41.72, maxLon: 42.591 },
+      polygonOrBbox: { minLat: 41.05, maxLat: 41.5, minLon: 41.72, maxLon: 42.591 },
       elevationRangeM: [1100, 3932],
       defaultZone: "alpine_summit",
       defaultUrbanFraction: 0.08
@@ -195,7 +416,7 @@ const RAW_PROVINCE_SPEC_TR_08: ProvinceSpec = {
       nameTr: "Artvin Merkez WMO (Çoruh Yamacı 613–628m)",
       lat: 41.1752,
       lon: 41.8187,
-      demElevationM: 613,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17045],
       subBasinId: "artvin_merkez_coruh_slope",
       urbanFraction: 0.44,
       coldPoolSusceptibility: 0.28,
@@ -206,7 +427,7 @@ const RAW_PROVINCE_SPEC_TR_08: ProvinceSpec = {
       nameTr: "Hopa Kıyı WMO",
       lat: 41.4065,
       lon: 41.433,
-      demElevationM: 18,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17042],
       subBasinId: "hopa_arhavi_kemalpasa_coast",
       urbanFraction: 0.48,
       coldPoolSusceptibility: 0.06,
@@ -218,10 +439,10 @@ const RAW_PROVINCE_SPEC_TR_08: ProvinceSpec = {
       nameTr: "Arhavi Kıyı Yamacı",
       lat: 41.342,
       lon: 41.312,
-      demElevationM: 284,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18554],
       subBasinId: "hopa_arhavi_kemalpasa_coast",
       urbanFraction: 0.32,
-      coldPoolSusceptibility: 0.10,
+      coldPoolSusceptibility: 0.1,
       verticalStratumRole: "coastal_or_gap",
       excludeFromCenterHeadline: true
     },
@@ -230,10 +451,34 @@ const RAW_PROVINCE_SPEC_TR_08: ProvinceSpec = {
       nameTr: "Borçka Alt Çoruh",
       lat: 41.375,
       lon: 41.6281,
-      demElevationM: 190,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18555],
       subBasinId: "borcka_murgul_lower_coruh_gate",
       urbanFraction: 0.34,
       coldPoolSusceptibility: 0.38,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "18556": {
+      stationId: 18556,
+      nameTr: "Murgul Damar Yamaç Vadisi",
+      lat: 41.2617,
+      lon: 41.5564,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18556],
+      subBasinId: "borcka_murgul_lower_coruh_gate",
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.34,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
+    "18218": {
+      stationId: 18218,
+      nameTr: "Ardanuç Kanyon Havzası",
+      lat: 41.1267,
+      lon: 42.0653,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18218],
+      subBasinId: "artvin_merkez_coruh_slope",
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.52,
       verticalStratumRole: "basin_floor",
       excludeFromCenterHeadline: true
     },
@@ -242,7 +487,7 @@ const RAW_PROVINCE_SPEC_TR_08: ProvinceSpec = {
       nameTr: "Yusufeli Mikro-Akdeniz Kanyonu",
       lat: 40.7994,
       lon: 41.5193,
-      demElevationM: 605,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18216],
       subBasinId: "yusufeli_inner_coruh_micro_med",
       urbanFraction: 0.26,
       coldPoolSusceptibility: 0.56,
@@ -254,9 +499,9 @@ const RAW_PROVINCE_SPEC_TR_08: ProvinceSpec = {
       nameTr: "Şavşat",
       lat: 41.2433,
       lon: 42.3206,
-      demElevationM: 1125,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18217],
       subBasinId: "savsat_karcal_mersivan_alpine",
-      urbanFraction: 0.20,
+      urbanFraction: 0.2,
       coldPoolSusceptibility: 0.64,
       verticalStratumRole: "mid_slope",
       excludeFromCenterHeadline: true
@@ -266,7 +511,7 @@ const RAW_PROVINCE_SPEC_TR_08: ProvinceSpec = {
       nameTr: "Atabarı (Mersivan) Kayak Merkezi",
       lat: 41.1514,
       lon: 41.767,
-      demElevationM: 1648,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18964],
       subBasinId: "savsat_karcal_mersivan_alpine",
       urbanFraction: 0.02,
       coldPoolSusceptibility: 0.22,
@@ -294,20 +539,17 @@ const RAW_PROVINCE_SPEC_TR_08: ProvinceSpec = {
       useOpenMeteoMarineApi: true,
       surfaceElevationM: 0,
       freezingPointC: -1.0,
-      monthlyWaterTempNormalsC: [
-        10.4, 9.4, 9.8, 12.1, 16.4, 21.6,
-        25.2, 26.4, 24.1, 20.2, 15.8, 12.4
-      ],
+      monthlyWaterTempNormalsC: MONTHLY_EAST_BLACK_SEA_SST_TR_08,
       subBasinInfluenceWeights: {
         hopa_arhavi_kemalpasa_coast: 0.98,
         borcka_murgul_lower_coruh_gate: 0.44,
-        artvin_merkez_coruh_slope: 0.10,
+        artvin_merkez_coruh_slope: 0.1,
         yusufeli_inner_coruh_micro_med: 0.02,
         savsat_karcal_mersivan_alpine: 0.12
       },
       onshoreWindSectorDeg: { fromDeg: 285, toDeg: 25 },
       effectiveFetchKm: 650,
-      convectiveInstabilityUpperHpa: 700,
+      convectiveInstabilityUpperHpa: 850,
       dekWatchDeltaTC: 11.2,
       dekHeavyDeltaTC: 14.0,
       seaBreezeSpec: {
@@ -372,7 +614,7 @@ const RAW_PROVINCE_SPEC_TR_08: ProvinceSpec = {
         enabled: true,
         windFromSectorDeg: { fromDeg: 35, toDeg: 115 },
         minOnshoreOrUpslopeSpeedMs: 6.0,
-        coastalFrictionalConvergenceBoost: 0.10,
+        coastalFrictionalConvergenceBoost: 0.1,
         maxPrecipMultiplierCap: 1.48
       },
       rainShadowSpec: {
@@ -506,10 +748,17 @@ const RAW_PROVINCE_SPEC_TR_08: ProvinceSpec = {
     minPlausibleMslpHpa: 980,
     maxPlausibleMslpHpa: 1046,
     kalmanTempBiasCapC: 6.5
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 1.6,
+    referenceUrbanFraction: 0.44,
+    coldBasinAirportIcaos: TR_08_BESPOKE_META.allowedMetarIcaos
+  }),
+  customColumnPhysicsHook: evaluateArtvinCustomColumnPhysics
 };
 
-export const PROVINCE_SPEC_TR_08: ProvinceSpec = Object.freeze(RAW_PROVINCE_SPEC_TR_08);
+export const SPEC_TR_08: ProvinceSpec = Object.freeze<ProvinceSpec>(RAW_PROVINCE_SPEC_TR_08);
+export const PROVINCE_SPEC_TR_08: ProvinceSpec = SPEC_TR_08;
 
 /**
  * Artvin'de Karayel/Yıldız (`320°`) denizel sisteminde Hopa–Arhavi kıyı duvarı (`1.75x` upslope) ile

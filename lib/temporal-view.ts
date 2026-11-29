@@ -59,6 +59,8 @@ export interface TemporalTelemetry {
   uvIndex: number;
   uvLabel: string;
   precipitation: number;
+  liquidRainMm: number;
+  snowSweMm: number;
   precipProbability: number;
   precipConsensus: PrecipitationConsensus;
   isWetActive: boolean;
@@ -77,6 +79,7 @@ export interface TemporalTelemetry {
   snowpackDepthCm: number;
   roadSnowDepthCm: number;
   snowLineElevationM: number | null;
+  snowLineM: number | null;
   showSnowLine: boolean;
   wetBulbZeroM: number | null;
   freezingLevelM: number | null;
@@ -191,7 +194,30 @@ export interface StormSceneDrive {
   activeParticleCount: number;
 }
 
+export interface AnalyzeSoundingSurfaceOptions {
+  surfaceTempC?: number;
+  surfaceHumidity?: number;
+  surfacePressureHpa?: number;
+  elevationM?: number;
+  isStationPressure?: boolean;
+  surfaceWindSpeedKmh?: number;
+  surfaceWindSpeedKt?: number;
+  surfaceWindDirection?: number;
+}
+
+export interface CanonicalPrecipSplit {
+  isWetActive: boolean;
+  liquidRainMm: number;
+  snowSweMm: number;
+  airSnowCm: number;
+  groundSnowCm: number;
+  roadSnowCm: number;
+  effectiveSlr: number;
+}
+
 const COMPASS_8_TR = ["K", "KD", "D", "GD", "G", "GB", "B", "KB"] as const;
+const WET_CONDITION_HINT_RE =
+  /yağmur|yağış|sağanak|kar|çisenti|dolu|sulu|sepken|oraj|thundersnow|rain|snow|drizzle|shower|sleet|hail/i;
 
 function clamp(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) return lo;
@@ -199,6 +225,7 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 function normalizeZero(v: number): number {
+  if (!Number.isFinite(v)) return 0;
   return Math.abs(v) < 1e-12 ? 0 : v;
 }
 
@@ -357,24 +384,32 @@ export function computeModularSolarArc(params: {
 }
 
 /**
- * Tekil sondaj analiz sarmalayıcısı (`lib/thermo-cape.ts` tabanlı saf hesap).
- * Yüzey sıcaklık/nem/basınç bilgileri verildiğinde yüzey parselini o saatle kenetler.
+ * Tekil irtifa-duyarlı sondaj analiz sarmalayıcısı (`lib/thermo-cape.ts` tabanlı saf hesap).
+ * Yüzey sıcaklık, nem, MSL basıncı, istasyon rakımı (`elevationM`) ve yüzey rüzgar vektörünü
+ * eksiksiz ileterek yüksek rakımlı istasyonlarda (örn. Erzurum 1890 m, Uludağ 1850 m, Sarıkamış 2102 m)
+ * yeraltı izobar sızıntısını ve sahte konvektif CAPE/LCL/donma sınırı üretimini engeller.
  */
 export function analyzeSounding(
   levels: SoundingLevel[],
-  surface?: {
-    surfaceTempC?: number;
-    surfaceHumidity?: number;
-    surfacePressureHpa?: number;
-  }
+  surface?: AnalyzeSoundingSurfaceOptions
 ): CapeAnalysisResult | null {
   if (!levels || levels.length < 3) return null;
   const sorted = [...levels].sort((a, b) => b.pressure - a.pressure);
   const lowest = sorted[0];
+  const resolvedElevationM =
+    surface?.elevationM !== undefined && Number.isFinite(surface.elevationM)
+      ? Math.max(0, surface.elevationM)
+      : 0;
+
   return analyzeConvectiveProfile({
     surfaceTempC: surface?.surfaceTempC ?? lowest.temperature,
     surfaceHumidity: surface?.surfaceHumidity ?? lowest.humidity,
     surfacePressureHpa: surface?.surfacePressureHpa ?? lowest.pressure,
+    elevationM: resolvedElevationM,
+    isStationPressure: surface?.isStationPressure,
+    surfaceWindSpeedKmh: surface?.surfaceWindSpeedKmh,
+    surfaceWindSpeedKt: surface?.surfaceWindSpeedKt,
+    surfaceWindDirection: surface?.surfaceWindDirection,
     levels
   });
 }
@@ -391,10 +426,10 @@ export function computeTemporalPressureDelta3h(
 ): number {
   const h = bundle.hourly;
   if (clampedIdx <= 0 || h.length === 0) {
-    return Number((bundle.current.pressureDelta3h ?? 0).toFixed(1));
+    return normalizeZero(Number((bundle.current.pressureDelta3h ?? 0).toFixed(1)));
   }
   const hi = h[clampedIdx];
-  if (!hi) return Number((bundle.current.pressureDelta3h ?? 0).toFixed(1));
+  if (!hi) return normalizeZero(Number((bundle.current.pressureDelta3h ?? 0).toFixed(1)));
   if (clampedIdx < 3) {
     const p0 = h[0]?.pressure ?? bundle.current.pressure;
     const blended =
@@ -431,7 +466,12 @@ function resolveWetPrecipType(
   ) {
     return "snow";
   }
-  if (rawType === "rain" || rawPhase === "rain" || rawPhase === "freezing_rain" || rawPhase === "hail") {
+  if (
+    rawType === "rain" ||
+    rawPhase === "rain" ||
+    rawPhase === "freezing_rain" ||
+    rawPhase === "hail"
+  ) {
     return "rain";
   }
   if (rawPhase === "sleet") {
@@ -440,38 +480,255 @@ function resolveWetPrecipType(
   return wetBulbC <= 0.4 ? "snow" : "rain";
 }
 
-function sanitizeDryWeatherSky(params: {
+function drySkyCodeToConditionTr(code: number): string {
+  if (code === 45 || code === 48) return "Sisli";
+  if (code === 3) return "Çok Bulutlu";
+  if (code === 2) return "Parçalı Bulutlu";
+  if (code === 1) return "Az Bulutlu";
+  return "Açık";
+}
+
+function boundSubThresholdAirSnowCm(
+  precipMm: number,
+  rawAirSnowCm: number,
+  effectiveSlr: number
+): number {
+  if (precipMm >= PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM) {
+    return rawAirSnowCm;
+  }
+  if (precipMm <= 0) return 0;
+  // < 0.05 mm kuru/iz saatlerde kalibre edilmemiş ham model kar sızıntısını fiziksel SLR üst sınırıyla sınırla
+  const maxConsistentSnowCm = precipMm * (effectiveSlr / 10) * 1.25;
+  return Math.min(rawAirSnowCm, maxConsistentSnowCm);
+}
+
+/**
+ * `PRECIP_WETNESS_CONTRACT` uyumlu, SLR-tabanlı (`snowSweMm = (airSnowCm * 10) / slr`)
+ * kanonik sıvı yağmur (`liquidRainMm`) ve kar su eşdeğeri (`snowSweMm`) ayrıştırıcısı.
+ * Keyfi `0.85` çarpanı yerine gerçek fiziksel SLR oranını kullanır.
+ */
+export function computeCanonicalPrecipSplit(params: {
+  precipitationMm: number | null | undefined;
+  precipProbabilityPct?: number | null;
+  airSnowCm?: number | null;
+  groundSnowCm?: number | null;
+  roadSnowCm?: number | null;
+  snowSlr?: number | null;
+  precipPhase?: PrecipPhase;
+}): CanonicalPrecipSplit {
+  const precipMm = Math.max(0, Number(params.precipitationMm ?? 0) || 0);
+  const popPct = clamp(Math.round(Number(params.precipProbabilityPct ?? 100) || 0), 0, 100);
+  const effectiveSlr =
+    params.snowSlr !== undefined &&
+    params.snowSlr !== null &&
+    Number.isFinite(params.snowSlr) &&
+    params.snowSlr > 0
+      ? Number(params.snowSlr)
+      : 10;
+  const rawAirSnow = boundSubThresholdAirSnowCm(
+    precipMm,
+    Math.max(0, Number(params.airSnowCm ?? 0) || 0),
+    effectiveSlr
+  );
+  const rawGroundSnow = Math.max(0, Number(params.groundSnowCm ?? 0) || 0);
+  const rawRoadSnow = Math.max(0, Number(params.roadSnowCm ?? 0) || 0);
+
+  const isBoneDry =
+    precipMm < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM && popPct < 15;
+  const isWetActive = !isBoneDry && isWetActiveSample(precipMm, rawAirSnow);
+
+  if (!isWetActive) {
+    return {
+      isWetActive: false,
+      liquidRainMm: 0,
+      snowSweMm: 0,
+      airSnowCm: 0,
+      groundSnowCm: 0,
+      roadSnowCm: 0,
+      effectiveSlr
+    };
+  }
+
+  const airSnowCm = normalizeZero(Number(rawAirSnow.toFixed(2)));
+  const groundSnowCm = normalizeZero(Number(rawGroundSnow.toFixed(2)));
+  const roadSnowCm = normalizeZero(Number(rawRoadSnow.toFixed(2)));
+
+  const rawSnowSweMm = airSnowCm > 0 ? (airSnowCm * 10) / effectiveSlr : 0;
+  const snowSweMm = normalizeZero(Number(rawSnowSweMm.toFixed(2)));
+  const liquidRainMm =
+    params.precipPhase === "snow" && airSnowCm > 0
+      ? 0
+      : normalizeZero(Number(Math.max(0, precipMm - rawSnowSweMm).toFixed(2)));
+
+  return {
+    isWetActive: true,
+    liquidRainMm,
+    snowSweMm,
+    airSnowCm,
+    groundSnowCm,
+    roadSnowCm,
+    effectiveSlr
+  };
+}
+
+/**
+ * Hava sekmesi kartları (`HeroSceneView`, `HourlyForecastStrip`, `TimeScrubber`) arasında
+ * tekil gökyüzü kodu ve durum metni üretir. Kuru saatlerde (`!isWet`, örn. `precipitation < 0.05`)
+ * yağış kodlarını ve kirli `"Hafif Yağmurlu"` / `"Kar Yağışlı"` metinlerini temizler.
+ */
+export function sanitizeDryWeatherSky(params: {
   isWet: boolean;
   rawCode: number;
   rawCondition: string;
   cloudCover: number;
   lightningProbPct: number;
   isThundersnow: boolean;
+  precipPhase?: PrecipPhase;
+  precipitationMm?: number;
 }): { weatherCode: number; condition: string } {
-  const { isWet, rawCode, rawCondition, cloudCover, lightningProbPct, isThundersnow } = params;
+  const {
+    isWet,
+    rawCode,
+    rawCondition,
+    cloudCover,
+    lightningProbPct,
+    isThundersnow,
+    precipPhase,
+    precipitationMm = 0
+  } = params;
+
   if (isWet) {
+    if (isThundersnow) {
+      return {
+        weatherCode: rawCode >= 95 ? rawCode : 95,
+        condition: "Gökgürültülü Kar (Thundersnow)"
+      };
+    }
+    if (rawCode >= 0 && rawCode <= 3) {
+      if (precipPhase === "snow") {
+        const heavy = precipitationMm >= 2.2;
+        return {
+          weatherCode: heavy ? 75 : 71,
+          condition: heavy ? "Yoğun Kar Yağışlı" : "Hafif Kar Yağışlı"
+        };
+      }
+      if (precipPhase === "sleet") {
+        return { weatherCode: 68, condition: "Karla Karışık Yağmur" };
+      }
+      if (precipPhase === "freezing_rain") {
+        return { weatherCode: 66, condition: "Donan Yağmur" };
+      }
+      if (precipPhase === "hail") {
+        return { weatherCode: 96, condition: "Dolu Yağışlı" };
+      }
+      const heavyRain = precipitationMm >= 3.5;
+      const drizzle = precipitationMm > 0 && precipitationMm < 0.45;
+      return {
+        weatherCode: heavyRain ? 65 : drizzle ? 51 : 61,
+        condition: heavyRain
+          ? "Kuvvetli Yağmurlu"
+          : drizzle
+            ? "Çiseleyen Yağmur"
+            : "Hafif Yağmurlu"
+      };
+    }
     return {
       weatherCode: rawCode,
-      condition: isThundersnow ? "Gökgürültülü Kar (Thundersnow)" : rawCondition
+      condition: rawCondition || "Yağışlı"
     };
   }
-  if (rawCode <= 3 || rawCode === 45 || rawCode === 48) {
-    return { weatherCode: rawCode, condition: rawCondition };
+
+  if (rawCode === 45 || rawCode === 48) {
+    const cleanFogCond =
+      rawCondition && !WET_CONDITION_HINT_RE.test(rawCondition)
+        ? rawCondition
+        : "Sisli";
+    return { weatherCode: rawCode, condition: cleanFogCond };
   }
+
   if (rawCode >= 95 && lightningProbPct >= 48) {
-    return { weatherCode: 95, condition: rawCondition || "Konvektif Kararsızlık" };
+    const cleanConvCond =
+      rawCondition && !WET_CONDITION_HINT_RE.test(rawCondition)
+        ? rawCondition
+        : "Konvektif Kararsızlık";
+    return { weatherCode: 95, condition: cleanConvCond };
   }
+
   const dryCode =
-    cloudCover >= 78 ? 3 : cloudCover >= 38 ? 2 : cloudCover >= 15 ? 1 : 0;
-  const dryCondition =
-    dryCode === 3
-      ? "Çok Bulutlu"
-      : dryCode === 2
-        ? "Parçalı Bulutlu"
-        : dryCode === 1
-          ? "Az Bulutlu"
-          : "Açık";
-  return { weatherCode: dryCode, condition: dryCondition };
+    rawCode >= 0 && rawCode <= 3
+      ? rawCode
+      : cloudCover >= 78
+        ? 3
+        : cloudCover >= 38
+          ? 2
+          : cloudCover >= 15
+            ? 1
+            : 0;
+
+  return {
+    weatherCode: dryCode,
+    condition: drySkyCodeToConditionTr(dryCode)
+  };
+}
+
+function reconcileTemporalThermalLevels(params: {
+  rawFreezingLevelM: number | null | undefined;
+  rawWetBulbZeroM: number | null | undefined;
+  soundingFreezingLevelM: number | null | undefined;
+  snowLineElevationM: number | null;
+  stationElevationM: number;
+  surfaceTempC: number;
+}): { freezingLevelM: number | null; wetBulbZeroM: number | null } {
+  const stationM = Math.round(Math.max(0, params.stationElevationM));
+  const hasSoundingFrz =
+    params.soundingFreezingLevelM !== null &&
+    params.soundingFreezingLevelM !== undefined &&
+    Number.isFinite(params.soundingFreezingLevelM);
+  const hasRawFrz =
+    params.rawFreezingLevelM !== null &&
+    params.rawFreezingLevelM !== undefined &&
+    Number.isFinite(params.rawFreezingLevelM);
+  const hasRawWb0 =
+    params.rawWetBulbZeroM !== null &&
+    params.rawWetBulbZeroM !== undefined &&
+    Number.isFinite(params.rawWetBulbZeroM);
+
+  let freezingLevelM: number | null;
+  if (params.surfaceTempC <= 0) {
+    freezingLevelM = hasSoundingFrz
+      ? Math.max(stationM, Math.round(params.soundingFreezingLevelM!))
+      : stationM;
+  } else if (hasRawFrz && params.rawFreezingLevelM! >= stationM) {
+    freezingLevelM = Math.round(params.rawFreezingLevelM!);
+  } else if (hasSoundingFrz) {
+    freezingLevelM = Math.max(stationM, Math.round(params.soundingFreezingLevelM!));
+  } else if (hasRawFrz) {
+    freezingLevelM = Math.max(
+      stationM,
+      Math.round(stationM + params.surfaceTempC / 0.0065)
+    );
+  } else {
+    freezingLevelM = null;
+  }
+
+  if (
+    params.surfaceTempC > 0 &&
+    freezingLevelM !== null &&
+    params.snowLineElevationM !== null &&
+    Number.isFinite(params.snowLineElevationM) &&
+    params.snowLineElevationM > freezingLevelM
+  ) {
+    freezingLevelM = Math.round(params.snowLineElevationM);
+  }
+
+  let wetBulbZeroM: number | null = hasRawWb0
+    ? Math.round(params.rawWetBulbZeroM!)
+    : freezingLevelM;
+  if (wetBulbZeroM !== null && freezingLevelM !== null && wetBulbZeroM > freezingLevelM) {
+    wetBulbZeroM = freezingLevelM;
+  }
+
+  return { freezingLevelM, wetBulbZeroM };
 }
 
 function estimateFallbackStormScore(params: {
@@ -862,9 +1119,10 @@ export function resolveTemporalLightningRadar(
   ) {
     safetyLevel = "caution_30_30";
     safetyTitleTr = "Yakın Çevrede Aktif Oraj (15–40 km)";
-    safetyDetailTr = approachingCell?.etaMinutes !== null && approachingCell?.etaMinutes !== undefined
-      ? `${approachingCell.compassTr} yönünden yaklaşan NWP konvektif hücresi (~${approachingCell.distanceKm} km, tahmini varış ~${approachingCell.etaMinutes} dk). Açık alan planlarını sığınak mesafesinde tutun.`
-      : `${nearest?.compassTr ?? "Çevre"} sektöründe ~${nearest?.distanceKm ?? 26} km mesafede konvektif hücre projeksiyonu mevcut; ani yıldırım sıçramasına karşı hazırlıklı olun.`;
+    safetyDetailTr =
+      approachingCell?.etaMinutes !== null && approachingCell?.etaMinutes !== undefined
+        ? `${approachingCell.compassTr} yönünden yaklaşan NWP konvektif hücresi (~${approachingCell.distanceKm} km, tahmini varış ~${approachingCell.etaMinutes} dk). Açık alan planlarını sığınak mesafesinde tutun.`
+        : `${nearest?.compassTr ?? "Çevre"} sektöründe ~${nearest?.distanceKm ?? 26} km mesafede konvektif hücre projeksiyonu mevcut; ani yıldırım sıçramasına karşı hazırlıklı olun.`;
   } else if (
     ring100.status !== "clear" ||
     ring15.probabilityPct >= 20 ||
@@ -908,7 +1166,7 @@ export function resolveTemporalLightningRadar(
 
 /**
  * Fiziksel 3D `StormScene` atmosfer girdisi üreticisi:
- * - `!isWetActiveSample(precipMm, airSnowCm)` ise `precipType = "none"`, `precipIntensity = 0` (KESİN KİLİT).
+ * - `!isWetActiveSample(precipMm, airSnowCm)` veya kuru kapı (`precipMm < 0.05 && pop < 15`) ise `precipType = "none"`, `precipIntensity = 0` (KESİN KİLİT).
  * - `isWet` ise sürekli karekök eğrisi: `clamp(0.10 + 0.90 * sqrt(max(precipMm, airSnowCm) / 8.0), 0.10, 1.0)`.
  * - `airQualityIndex = clampedIdx === 0 ? bundle.airQuality.categoryIndex : 1` (T+0 pus sızıntısı önlenir).
  */
@@ -945,17 +1203,32 @@ export function buildPhysicalSceneAtmosphere(
     subHourOffsetFrac: clampedIdx === 0 ? cur.subHourOffsetFrac : undefined
   });
 
-  const precipMm = hi ? hi.precipitation : cur.precipitation;
-  const airSnowCm = hi
-    ? (hi.airSnowCm ?? 0)
-    : (cur.airSnowCmHr ?? h0?.airSnowCm ?? 0);
-  const isWet = isWetActiveSample(precipMm, airSnowCm);
+  const precipMm = Math.max(0, hi ? hi.precipitation : cur.precipitation);
+  const precipProbPct = clamp(
+    Math.round(hi ? hi.precipProbability : cur.precipProbability),
+    0,
+    100
+  );
+  const effSlr = hi
+    ? (hi.snowSlr && hi.snowSlr > 0 ? hi.snowSlr : 10)
+    : (cur.snowSlr && cur.snowSlr > 0 ? cur.snowSlr : h0?.snowSlr && h0.snowSlr > 0 ? h0.snowSlr : 10);
+  const rawAirSnowCm = boundSubThresholdAirSnowCm(
+    precipMm,
+    Math.max(0, hi ? (hi.airSnowCm ?? 0) : (cur.airSnowCmHr ?? h0?.airSnowCm ?? 0)),
+    effSlr
+  );
+  const isBoneDry =
+    precipMm < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM && precipProbPct < 15;
+  const isWet = !isBoneDry && isWetActiveSample(precipMm, rawAirSnowCm);
+  const airSnowCm = isWet ? rawAirSnowCm : 0;
 
   const tempC = hi ? hi.temperature : cur.temperature;
   const rhPct = hi ? hi.humidity : cur.humidity;
   const wetBulbC = hi
-    ? (hi.wetBulbC ?? Number(wetBulbStullC(tempC, rhPct).toFixed(1)))
-    : (cur.wetBulbC ?? h0?.wetBulbC ?? Number(wetBulbStullC(tempC, rhPct).toFixed(1)));
+    ? Number((hi.wetBulbC ?? wetBulbStullC(tempC, rhPct)).toFixed(1))
+    : Number(
+        (cur.wetBulbC ?? h0?.wetBulbC ?? wetBulbStullC(tempC, rhPct)).toFixed(1)
+      );
 
   const rawType = hi ? hi.precipType : cur.precipType;
   const rawPhase = hi ? hi.precipPhase : (cur.precipPhase ?? h0?.precipPhase);
@@ -1055,20 +1328,63 @@ export function resolveActiveTemporalView(
   const h0 = bundle.hourly[0] ?? null;
   const hi = clampedIdx > 0 ? (bundle.hourly[clampedIdx] ?? null) : null;
 
+  const stationElevationM =
+    typeof bundle.location.elevation === "number" &&
+    Number.isFinite(bundle.location.elevation)
+      ? Math.max(0, bundle.location.elevation)
+      : 0;
+
+  const surfaceOpts: AnalyzeSoundingSurfaceOptions = {
+    surfaceTempC: hi ? hi.temperature : cur.temperature,
+    surfaceHumidity: hi ? hi.humidity : cur.humidity,
+    surfacePressureHpa: hi ? hi.pressure : cur.pressure,
+    elevationM: bundle.location.elevation ?? 0,
+    surfaceWindSpeedKmh: hi ? hi.windSpeed : cur.windSpeed,
+    surfaceWindDirection: hi ? hi.windDirection : cur.windDirection
+  };
+
+  const soundingSummary: CapeAnalysisResult | null =
+    clampedIdx < bundle.hourlySoundings.length &&
+    (bundle.hourlySoundings[clampedIdx]?.length ?? 0) >= 3
+      ? analyzeSounding(bundle.hourlySoundings[clampedIdx], surfaceOpts)
+      : clampedIdx === 0 && bundle.sounding.length >= 3
+        ? analyzeSounding(bundle.sounding, surfaceOpts)
+        : null;
+
   const pressureDelta3h = computeTemporalPressureDelta3h(bundle, clampedIdx);
 
   let telemetry: TemporalTelemetry;
   if (!hi) {
-    const wetBulbC =
-      cur.wetBulbC ??
-      h0?.wetBulbC ??
-      Number(wetBulbStullC(cur.temperature, cur.humidity).toFixed(1));
-    const rawAirSnow = cur.airSnowCmHr ?? h0?.airSnowCm ?? 0;
-    const isWetActive = isWetActiveSample(cur.precipitation, rawAirSnow);
+    const wetBulbC = normalizeZero(
+      Number(
+        (
+          cur.wetBulbC ??
+          h0?.wetBulbC ??
+          wetBulbStullC(cur.temperature, cur.humidity)
+        ).toFixed(1)
+      )
+    );
+    const precipitation = normalizeZero(Math.max(0, cur.precipitation ?? 0));
+    const precipProbability = clamp(Math.round(cur.precipProbability ?? 0), 0, 100);
+    const rawSlr = cur.snowSlr ?? h0?.snowSlr ?? 0;
+    const effSlr = rawSlr > 0 && Number.isFinite(rawSlr) ? rawSlr : 10;
+    const rawAirSnow = boundSubThresholdAirSnowCm(
+      precipitation,
+      Math.max(0, cur.airSnowCmHr ?? h0?.airSnowCm ?? 0),
+      effSlr
+    );
+    const rawGroundSnow = cur.groundSnowCmHr ?? h0?.groundSnowCm ?? 0;
+    const rawRoadSnow = cur.roadSnowCmHr ?? h0?.roadSnowCm ?? 0;
+
+    const isBoneDry =
+      precipitation < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM &&
+      precipProbability < 15;
+    const prelimIsWet = !isBoneDry && isWetActiveSample(precipitation, rawAirSnow);
+
     const potentialPrecipPhase =
       cur.potentialPrecipPhase ??
       inferPotentialPhase(wetBulbC, cur.precipType, cur.precipPhase ?? h0?.precipPhase);
-    const precipType: PrecipType = !isWetActive
+    const precipType: PrecipType = !prelimIsWet
       ? "none"
       : resolveWetPrecipType(
           cur.precipType,
@@ -1076,22 +1392,36 @@ export function resolveActiveTemporalView(
           rawAirSnow,
           wetBulbC
         );
-    const precipPhase: PrecipPhase = !isWetActive
+    const precipPhase: PrecipPhase = !prelimIsWet
       ? "none"
       : cur.precipPhase && cur.precipPhase !== "none"
         ? cur.precipPhase
         : precipType === "snow"
           ? "snow"
           : "rain";
-    const airSnowCm = !isWetActive ? 0 : rawAirSnow;
-    const groundSnowCm = !isWetActive
+
+    const precipSplit = computeCanonicalPrecipSplit({
+      precipitationMm: precipitation,
+      precipProbabilityPct: precipProbability,
+      airSnowCm: rawAirSnow,
+      groundSnowCm: rawGroundSnow,
+      roadSnowCm: rawRoadSnow,
+      snowSlr: rawSlr,
+      precipPhase
+    });
+
+    const isWetActive = precipSplit.isWetActive;
+    const airSnowCm = precipSplit.airSnowCm;
+    const groundSnowCm = precipSplit.groundSnowCm;
+    const roadSnowCm = precipSplit.roadSnowCm;
+    const snowpackDepthCm = Math.max(0, cur.snowpackDepthCm ?? h0?.snowpackDepthCm ?? 0);
+    const rawAirSnowProbPct = clamp(Math.round(h0?.airSnowProbPct ?? 0), 0, 100);
+    const airSnowProbPct = isBoneDry
       ? 0
-      : (cur.groundSnowCmHr ?? h0?.groundSnowCm ?? 0);
-    const roadSnowCm = !isWetActive
-      ? 0
-      : (cur.roadSnowCmHr ?? h0?.roadSnowCm ?? 0);
-    const snowpackDepthCm = cur.snowpackDepthCm ?? h0?.snowpackDepthCm ?? 0;
-    const airSnowProbPct = h0?.airSnowProbPct ?? 0;
+      : !isWetActive
+        ? Math.min(rawAirSnowProbPct, precipProbability)
+        : rawAirSnowProbPct;
+
     const lightningProbPct = clamp(
       Math.round(
         cur.lightningProbPct ??
@@ -1113,9 +1443,22 @@ export function resolveActiveTemporalView(
       rawCondition: cur.condition,
       cloudCover: cur.cloudCover,
       lightningProbPct,
-      isThundersnow
+      isThundersnow,
+      precipPhase,
+      precipitationMm: precipitation
     });
-    const capeVal = h0?.cape ?? bundle.nativeConvective.cape ?? null;
+
+    const rawCapeVal = h0?.cape ?? bundle.nativeConvective.cape ?? null;
+    const capeVal =
+      rawCapeVal === null
+        ? (soundingSummary?.cape ?? null)
+        : stationElevationM >= 1000 &&
+            soundingSummary !== null &&
+            lightningProbPct < 20 &&
+            !isThundersnow
+          ? Math.min(rawCapeVal, Math.max(soundingSummary.cape, soundingSummary.mucape))
+          : rawCapeVal;
+
     const explicitStormScore = cur.stormScore ?? h0?.stormScore;
     const stormScore =
       explicitStormScore !== undefined && Number.isFinite(explicitStormScore)
@@ -1124,14 +1467,36 @@ export function resolveActiveTemporalView(
             isStorm: cur.isStorm,
             windSpeed: cur.windSpeed,
             windGusts: cur.windGusts,
-            precipitation: cur.precipitation,
+            precipitation,
             lightningProbPct,
             cape: capeVal ?? 0,
             weatherCode: sky.weatherCode
           });
+
     const snowLineElevationM =
       cur.snowLineElevationM ?? h0?.snowLineElevationM ?? null;
     const temp850hPa = cur.temp850hPa ?? h0?.temp850hPa ?? null;
+    const showSnowLine = isBoneDry
+      ? false
+      : isSnowLinePhysicallyRelevant({
+          snowLineElevationM,
+          baseElevationM: bundle.location.elevation ?? 100,
+          temperatureC: cur.temperature,
+          temp850hPa,
+          precipMmHr: precipitation,
+          precipProbabilityPct: precipProbability,
+          airSnowProbPct,
+          snowpackDepthCm
+        });
+
+    const thermalLevels = reconcileTemporalThermalLevels({
+      rawFreezingLevelM: h0?.freezingLevelM ?? bundle.nativeConvective.freezingLevelM,
+      rawWetBulbZeroM: h0?.wetBulbZeroM,
+      soundingFreezingLevelM: soundingSummary?.freezingLevelM,
+      snowLineElevationM,
+      stationElevationM,
+      surfaceTempC: cur.temperature
+    });
 
     telemetry = {
       time: cur.time,
@@ -1160,8 +1525,10 @@ export function resolveActiveTemporalView(
       visibilityKm: cur.visibilityKm,
       uvIndex: cur.uvIndex,
       uvLabel: cur.uvLabel || classifyUvIndexLocal(cur.uvIndex),
-      precipitation: cur.precipitation,
-      precipProbability: cur.precipProbability,
+      precipitation,
+      liquidRainMm: precipSplit.liquidRainMm,
+      snowSweMm: precipSplit.snowSweMm,
+      precipProbability,
       precipConsensus: cur.precipConsensus,
       isWetActive,
       precipType,
@@ -1179,22 +1546,15 @@ export function resolveActiveTemporalView(
       snowpackDepthCm,
       roadSnowDepthCm: h0?.roadSnowDepthCm ?? 0,
       snowLineElevationM,
-      showSnowLine: isSnowLinePhysicallyRelevant({
-        snowLineElevationM,
-        baseElevationM: bundle.location.elevation ?? 100,
-        temperatureC: cur.temperature,
-        temp850hPa,
-        precipMmHr: cur.precipitation,
-        precipProbabilityPct: cur.precipProbability,
-        airSnowProbPct,
-        snowpackDepthCm
-      }),
-      wetBulbZeroM:
-        h0?.wetBulbZeroM ?? h0?.freezingLevelM ?? bundle.nativeConvective.freezingLevelM ?? null,
-      freezingLevelM:
-        h0?.freezingLevelM ?? bundle.nativeConvective.freezingLevelM ?? null,
-      snowSlr: cur.snowSlr ?? h0?.snowSlr ?? 0,
-      snowQualityTr: cur.snowQualityTr ?? h0?.snowQualityTr ?? "Yok",
+      snowLineM: snowLineElevationM,
+      showSnowLine,
+      wetBulbZeroM: thermalLevels.wetBulbZeroM,
+      freezingLevelM: thermalLevels.freezingLevelM,
+      snowSlr: rawSlr,
+      snowQualityTr:
+        !isWetActive || airSnowCm <= 0
+          ? "Yok"
+          : (cur.snowQualityTr ?? h0?.snowQualityTr ?? "Yok"),
       soilTempC: cur.soilTempC ?? h0?.soilTempC,
       roadTempC: cur.roadTempC ?? h0?.roadTempC,
       icingRisk: cur.icingRisk ?? h0?.icingRisk ?? "none",
@@ -1221,35 +1581,73 @@ export function resolveActiveTemporalView(
       solarElevationDeg: cur.solarElevationDeg,
       daylight: cur.daylight,
       cape: capeVal,
-      cin: h0?.cin ?? bundle.nativeConvective.cin ?? null,
-      liftedIndex: h0?.liftedIndex ?? bundle.nativeConvective.liftedIndex ?? null,
+      cin: h0?.cin ?? bundle.nativeConvective.cin ?? soundingSummary?.cin ?? null,
+      liftedIndex:
+        h0?.liftedIndex ??
+        bundle.nativeConvective.liftedIndex ??
+        soundingSummary?.liftedIndex ??
+        null,
       temp850hPa
     };
   } else {
-    const wetBulbC =
-      hi.wetBulbC ?? Number(wetBulbStullC(hi.temperature, hi.humidity).toFixed(1));
-    const rawAirSnow = hi.airSnowCm ?? 0;
-    const isWetActive = isWetActiveSample(hi.precipitation, rawAirSnow);
+    const wetBulbC = normalizeZero(
+      Number((hi.wetBulbC ?? wetBulbStullC(hi.temperature, hi.humidity)).toFixed(1))
+    );
+    const precipitation = normalizeZero(Math.max(0, hi.precipitation ?? 0));
+    const precipProbability = clamp(Math.round(hi.precipProbability ?? 0), 0, 100);
+    const rawSlr = hi.snowSlr ?? 0;
+    const effSlr = rawSlr > 0 && Number.isFinite(rawSlr) ? rawSlr : 10;
+    const rawAirSnow = boundSubThresholdAirSnowCm(
+      precipitation,
+      Math.max(0, hi.airSnowCm ?? 0),
+      effSlr
+    );
+    const rawGroundSnow = hi.groundSnowCm ?? 0;
+    const rawRoadSnow = hi.roadSnowCm ?? 0;
+
+    const isBoneDry =
+      precipitation < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM &&
+      precipProbability < 15;
+    const prelimIsWet = !isBoneDry && isWetActiveSample(precipitation, rawAirSnow);
+
     const potentialPrecipPhase = inferPotentialPhase(
       wetBulbC,
       hi.precipType,
       hi.precipPhase
     );
-    const precipType: PrecipType = !isWetActive
+    const precipType: PrecipType = !prelimIsWet
       ? "none"
       : resolveWetPrecipType(hi.precipType, hi.precipPhase, rawAirSnow, wetBulbC);
-    const precipPhase: PrecipPhase = !isWetActive
+    const precipPhase: PrecipPhase = !prelimIsWet
       ? "none"
       : hi.precipPhase && hi.precipPhase !== "none"
         ? hi.precipPhase
         : precipType === "snow"
           ? "snow"
           : "rain";
-    const airSnowCm = !isWetActive ? 0 : rawAirSnow;
-    const groundSnowCm = !isWetActive ? 0 : (hi.groundSnowCm ?? 0);
-    const roadSnowCm = !isWetActive ? 0 : (hi.roadSnowCm ?? 0);
-    const snowpackDepthCm = hi.snowpackDepthCm ?? 0;
-    const airSnowProbPct = hi.airSnowProbPct ?? 0;
+
+    const precipSplit = computeCanonicalPrecipSplit({
+      precipitationMm: precipitation,
+      precipProbabilityPct: precipProbability,
+      airSnowCm: rawAirSnow,
+      groundSnowCm: rawGroundSnow,
+      roadSnowCm: rawRoadSnow,
+      snowSlr: rawSlr,
+      precipPhase
+    });
+
+    const isWetActive = precipSplit.isWetActive;
+    const airSnowCm = precipSplit.airSnowCm;
+    const groundSnowCm = precipSplit.groundSnowCm;
+    const roadSnowCm = precipSplit.roadSnowCm;
+    const snowpackDepthCm = Math.max(0, hi.snowpackDepthCm ?? 0);
+    const rawAirSnowProbPct = clamp(Math.round(hi.airSnowProbPct ?? 0), 0, 100);
+    const airSnowProbPct = isBoneDry
+      ? 0
+      : !isWetActive
+        ? Math.min(rawAirSnowProbPct, precipProbability)
+        : rawAirSnowProbPct;
+
     const lightningProbPct = clamp(Math.round(hi.lightningProbPct ?? 0), 0, 99);
     const isThundersnow = Boolean(hi.isThundersnow);
     const sky = sanitizeDryWeatherSky({
@@ -1258,8 +1656,22 @@ export function resolveActiveTemporalView(
       rawCondition: hi.condition,
       cloudCover: hi.cloudCover,
       lightningProbPct,
-      isThundersnow
+      isThundersnow,
+      precipPhase,
+      precipitationMm: precipitation
     });
+
+    const rawCapeVal = hi.cape ?? null;
+    const capeVal =
+      rawCapeVal === null
+        ? (soundingSummary?.cape ?? null)
+        : stationElevationM >= 1000 &&
+            soundingSummary !== null &&
+            lightningProbPct < 20 &&
+            !isThundersnow
+          ? Math.min(rawCapeVal, Math.max(soundingSummary.cape, soundingSummary.mucape))
+          : rawCapeVal;
+
     const stormScore =
       hi.stormScore !== undefined && Number.isFinite(hi.stormScore)
         ? Math.round(clamp(hi.stormScore, 0, 100))
@@ -1267,12 +1679,34 @@ export function resolveActiveTemporalView(
             isStorm: hi.isStorm,
             windSpeed: hi.windSpeed,
             windGusts: hi.windGusts,
-            precipitation: hi.precipitation,
+            precipitation,
             lightningProbPct,
-            cape: hi.cape ?? 0,
+            cape: capeVal ?? 0,
             weatherCode: sky.weatherCode
           });
+
     const snowLineElevationM = hi.snowLineElevationM ?? null;
+    const showSnowLine = isBoneDry
+      ? false
+      : isSnowLinePhysicallyRelevant({
+          snowLineElevationM,
+          baseElevationM: bundle.location.elevation ?? 100,
+          temperatureC: hi.temperature,
+          temp850hPa: hi.temp850hPa,
+          precipMmHr: precipitation,
+          precipProbabilityPct: precipProbability,
+          airSnowProbPct,
+          snowpackDepthCm
+        });
+
+    const thermalLevels = reconcileTemporalThermalLevels({
+      rawFreezingLevelM: hi.freezingLevelM,
+      rawWetBulbZeroM: hi.wetBulbZeroM,
+      soundingFreezingLevelM: soundingSummary?.freezingLevelM,
+      snowLineElevationM,
+      stationElevationM,
+      surfaceTempC: hi.temperature
+    });
 
     telemetry = {
       time: hi.time,
@@ -1300,8 +1734,10 @@ export function resolveActiveTemporalView(
       visibilityKm: hi.visibilityKm,
       uvIndex: hi.uvIndex,
       uvLabel: classifyUvIndexLocal(hi.uvIndex),
-      precipitation: hi.precipitation,
-      precipProbability: hi.precipProbability,
+      precipitation,
+      liquidRainMm: precipSplit.liquidRainMm,
+      snowSweMm: precipSplit.snowSweMm,
+      precipProbability,
       precipConsensus: hi.precipConsensus,
       isWetActive,
       precipType,
@@ -1319,20 +1755,13 @@ export function resolveActiveTemporalView(
       snowpackDepthCm,
       roadSnowDepthCm: hi.roadSnowDepthCm ?? 0,
       snowLineElevationM,
-      showSnowLine: isSnowLinePhysicallyRelevant({
-        snowLineElevationM,
-        baseElevationM: bundle.location.elevation ?? 100,
-        temperatureC: hi.temperature,
-        temp850hPa: hi.temp850hPa,
-        precipMmHr: hi.precipitation,
-        precipProbabilityPct: hi.precipProbability,
-        airSnowProbPct,
-        snowpackDepthCm
-      }),
-      wetBulbZeroM: hi.wetBulbZeroM ?? hi.freezingLevelM ?? null,
-      freezingLevelM: hi.freezingLevelM ?? null,
-      snowSlr: hi.snowSlr ?? 0,
-      snowQualityTr: hi.snowQualityTr ?? "Yok",
+      snowLineM: snowLineElevationM,
+      showSnowLine,
+      wetBulbZeroM: thermalLevels.wetBulbZeroM,
+      freezingLevelM: thermalLevels.freezingLevelM,
+      snowSlr: rawSlr,
+      snowQualityTr:
+        !isWetActive || airSnowCm <= 0 ? "Yok" : (hi.snowQualityTr ?? "Yok"),
       soilTempC: hi.soilTempC,
       roadTempC: hi.roadTempC,
       icingRisk: hi.icingRisk ?? "none",
@@ -1350,9 +1779,9 @@ export function resolveActiveTemporalView(
       isThundersnow,
       solarElevationDeg: hi.solarElevationDeg,
       daylight: hi.daylight,
-      cape: hi.cape ?? null,
-      cin: hi.cin ?? null,
-      liftedIndex: hi.liftedIndex ?? null,
+      cape: capeVal,
+      cin: hi.cin ?? soundingSummary?.cin ?? null,
+      liftedIndex: hi.liftedIndex ?? soundingSummary?.liftedIndex ?? null,
       temp850hPa: hi.temp850hPa
     };
   }
@@ -1421,20 +1850,6 @@ export function resolveActiveTemporalView(
         : "T+0 Gözlem Referansı (Saatlik CAMS Yok)"
   };
 
-  const surfaceOpts = {
-    surfaceTempC: telemetry.temperature,
-    surfaceHumidity: telemetry.humidity,
-    surfacePressureHpa: telemetry.pressure
-  };
-
-  const soundingSummary: CapeAnalysisResult | null =
-    clampedIdx < bundle.hourlySoundings.length &&
-    (bundle.hourlySoundings[clampedIdx]?.length ?? 0) >= 3
-      ? analyzeSounding(bundle.hourlySoundings[clampedIdx], surfaceOpts)
-      : clampedIdx === 0 && bundle.sounding.length >= 3
-        ? analyzeSounding(bundle.sounding, surfaceOpts)
-        : null;
-
   const lightningRadar = resolveTemporalLightningRadar(bundle, clampedIdx);
   const atmosphere = buildPhysicalSceneAtmosphere(bundle, clampedIdx);
 
@@ -1490,7 +1905,7 @@ export function extractStormSceneDrive(
       ? clamp(0.12 + flashRate * 0.06, 0.14, 0.65)
       : 0.24;
 
-  const windDeg = (((atmosphere.windDirection % 360) + 360) % 360);
+  const windDeg = ((atmosphere.windDirection % 360) + 360) % 360;
   const windRad = (windDeg * Math.PI) / 180;
   const windFlowX = normalizeZero(-Math.sin(windRad));
   const windFlowY = normalizeZero(-Math.cos(windRad));

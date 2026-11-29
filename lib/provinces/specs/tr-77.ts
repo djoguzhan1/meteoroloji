@@ -18,7 +18,7 @@ export const TR_77_CALIBRATION_ANCHOR_META = Object.freeze({
   blockedNeighborIcaos: ["LTBR", "LTFJ", "LTBQ", "LTBA"] as const
 });
 
-export const PROVINCE_SPEC_TR_77: ProvinceSpec = Object.freeze<ProvinceSpec>({
+export const SPEC_TR_77: ProvinceSpec = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-77",
   plateCode: 77,
   slug: "yalova",
@@ -183,7 +183,8 @@ export const PROVINCE_SPEC_TR_77: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "armutlu_headland",
       urbanFraction: 0.26,
       coldPoolSusceptibility: 0.14,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "18424": {
       stationId: 18424,
@@ -205,7 +206,8 @@ export const PROVINCE_SPEC_TR_77: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "termal_samanli_bespinar_ridge",
       urbanFraction: 0.08,
       coldPoolSusceptibility: 0.24,
-      verticalStratumRole: "mid_slope"
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     },
     "18807": {
       stationId: 18807,
@@ -408,7 +410,13 @@ export const PROVINCE_SPEC_TR_77: ProvinceSpec = Object.freeze<ProvinceSpec>({
     minPlausibleMslpHpa: 974,
     maxPlausibleMslpHpa: 1050,
     kalmanTempBiasCapC: 4.2
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.1,
+    referenceUrbanFraction: 0.64,
+    coldBasinAirportIcaos: Object.freeze([] as const)
+  })
 });
 
+export const PROVINCE_SPEC_TR_77: ProvinceSpec = SPEC_TR_77;
 export default PROVINCE_SPEC_TR_77;

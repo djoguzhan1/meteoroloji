@@ -6,6 +6,9 @@ import { useWeatherData } from "@/context/WeatherContext";
 import type { GeoLocation } from "@/lib/weather-types";
 import { DEFAULT_LOCATION, formatElevation, GLOBE_CITIES } from "@/lib/weather-client";
 
+export const DEFAULT_CITY_SEARCH_PLACEHOLDER =
+  "81 il, 973 ilçe, plaka (38 Erciyes, 16 İnegöl) veya dünya şehri ara...";
+
 type CitySearchProps = {
   onSelect: (loc: GeoLocation) => void;
   onOpenChange?: (open: boolean) => void;
@@ -14,7 +17,7 @@ type CitySearchProps = {
 
 type SubLocationRole = "coast" | "plain" | "foothill" | "summit";
 
-type PlateQueryInfo = {
+export type PlateQueryInfo = {
   plateNumber: number;
   paddedPlate: string;
   provinceCode: string;
@@ -25,6 +28,8 @@ type TerrainBadgeMeta = {
   label: string;
 };
 
+export type TrCatalogKindBadge = "Zirve / Kayak" | "İl Merkezi" | "İlçe";
+
 type ShowcaseOptionMeta = {
   loc: GeoLocation;
   roleLabel?: string;
@@ -32,9 +37,9 @@ type ShowcaseOptionMeta = {
 
 const SUBLOCATION_ROLE_LABEL_TR: Record<SubLocationRole, string> = {
   coast: "Kıyı",
-  plain: "Ova",
+  plain: "Ova/Merkez",
   foothill: "Yamaç",
-  summit: "Zirve"
+  summit: "Zirve/Kayak"
 };
 
 /**
@@ -142,7 +147,7 @@ const GLOBAL_SHOWCASE_CITIES: readonly GeoLocation[] = GLOBE_CITIES.filter(
 const SKI_KEYWORD_RE = /\bkayak\b/iu;
 const SUMMIT_KEYWORD_RE = /\b(zirve|yayla|yaylası|yaylasi|oteller)\b|dağı|dagi/iu;
 
-function parseTrPlateQuery(raw: string): PlateQueryInfo | null {
+export function parseTrPlateQuery(raw: string): PlateQueryInfo | null {
   const trimmed = raw.trim();
   const directDigits = /^(\d{1,2})$/.exec(trimmed);
   const prefixedDigits = /^tr[-\s]?(\d{1,2})$/i.exec(trimmed);
@@ -160,7 +165,7 @@ function parseTrPlateQuery(raw: string): PlateQueryInfo | null {
   };
 }
 
-function resolveTrProvinceBadge(loc: GeoLocation): string | null {
+export function resolveTrProvinceBadge(loc: GeoLocation): string | null {
   if (loc.provinceCode && /^TR-\d{2}$/.test(loc.provinceCode)) {
     return loc.provinceCode;
   }
@@ -172,6 +177,43 @@ function resolveTrProvinceBadge(loc: GeoLocation): string | null {
     return `TR-${idMatch[1]}`;
   }
   return null;
+}
+
+/**
+ * 1.102 ulusal katalog (`tr-*` ve `bursa-*`) sonuç satırları için Türkçe konum sınıfı rozeti:
+ * - Zirve/Kayak (`admin1?.includes("Zirve")` veya `elevation >= 1650 && id.includes("kayak")` veya `-zirve`): `"Zirve / Kayak"`
+ * - İl Merkezi (`-merkez`, `bursa-tr` veya ilçe alanı boş merkez istasyonları): `"İl Merkezi"`
+ * - Diğer tüm küratörlü ulusal kayıtlar: `"İlçe"`
+ */
+export function resolveTrCatalogKindBadge(
+  loc: GeoLocation
+): TrCatalogKindBadge | null {
+  const id = loc.id ?? "";
+  const isCuratedTr =
+    id.startsWith("tr-") ||
+    id.startsWith("bursa-") ||
+    (Boolean(loc.provinceCode && /^TR-\d{2}$/.test(loc.provinceCode)) &&
+      id.endsWith("-tr"));
+  if (!isCuratedTr) return null;
+
+  if (
+    loc.admin1?.includes("Zirve") ||
+    ((loc.elevation ?? 0) >= 1650 && id.includes("kayak")) ||
+    id.endsWith("-zirve")
+  ) {
+    return "Zirve / Kayak";
+  }
+
+  if (
+    id === "bursa-tr" ||
+    id.endsWith("-merkez") ||
+    (!loc.district && Boolean(loc.admin1?.includes("Merkez"))) ||
+    (!loc.district && id.endsWith("-tr") && !id.startsWith("bursa-"))
+  ) {
+    return "İl Merkezi";
+  }
+
+  return "İlçe";
 }
 
 function resolveTerrainBadge(loc: GeoLocation): TerrainBadgeMeta | null {
@@ -192,14 +234,20 @@ function resolveTerrainBadge(loc: GeoLocation): TerrainBadgeMeta | null {
   return null;
 }
 
-function normalizeSelectedGeoLocation(loc: GeoLocation): GeoLocation {
+/**
+ * Seçilen konumun `id`, `name`, `admin1`, `district`, `provinceCode`, `country`,
+ * `countryCode`, `lat`, `lon`, `elevation`, `timezone` alanlarının HİÇBİRİNİ düşürmeden
+ * eksiksiz `GeoLocation` nesnesi olarak iletilmesini garanti eder.
+ */
+export function normalizeSelectedGeoLocation(loc: GeoLocation): GeoLocation {
   const trBadge = resolveTrProvinceBadge(loc);
   const isTr =
     Boolean(trBadge) || loc.countryCode === "TR" || loc.country === "Türkiye";
   const resolvedProvinceCode =
-    trBadge ?? loc.provinceCode ?? (isTr ? undefined : "GLOBAL");
+    loc.provinceCode ?? trBadge ?? (isTr ? undefined : "GLOBAL");
 
   return {
+    ...loc,
     id: loc.id,
     name: loc.name,
     ...(loc.admin1 !== undefined ? { admin1: loc.admin1 } : {}),
@@ -208,21 +256,25 @@ function normalizeSelectedGeoLocation(loc: GeoLocation): GeoLocation {
       ? { provinceCode: resolvedProvinceCode }
       : {}),
     country: loc.country || (isTr ? "Türkiye" : ""),
-    ...(loc.countryCode || isTr
-      ? { countryCode: loc.countryCode ?? "TR" }
-      : {}),
+    ...(loc.countryCode !== undefined
+      ? { countryCode: loc.countryCode }
+      : isTr
+        ? { countryCode: "TR" }
+        : {}),
     lat: loc.lat,
     lon: loc.lon,
     ...(typeof loc.elevation === "number" && Number.isFinite(loc.elevation)
       ? { elevation: loc.elevation }
       : {}),
-    ...(loc.timezone || isTr
-      ? { timezone: loc.timezone ?? "Europe/Istanbul" }
-      : {})
+    ...(loc.timezone !== undefined
+      ? { timezone: loc.timezone }
+      : isTr
+        ? { timezone: "Europe/Istanbul" }
+        : {})
   };
 }
 
-function prioritizePlateMatches(
+export function prioritizePlateMatches(
   list: GeoLocation[],
   plateInfo: PlateQueryInfo | null
 ): GeoLocation[] {
@@ -260,7 +312,7 @@ function prioritizePlateMatches(
 export default function CitySearch({
   onSelect,
   onOpenChange,
-  placeholder = "Plaka (01-81), şehir, ilçe veya zirve ara..."
+  placeholder = DEFAULT_CITY_SEARCH_PLACEHOLDER
 }: CitySearchProps) {
   const { bundle, unit, gpsLoading, gpsError, requestGpsLocation } = useWeatherData();
 
@@ -402,15 +454,16 @@ export default function CitySearch({
       });
 
       for (const sub of provinceSummary.curatedSubLocations) {
-        const roleLabel = SUBLOCATION_ROLE_LABEL_TR[sub.role] ?? "Alt Nokta";
+        const roleLabel = SUBLOCATION_ROLE_LABEL_TR[sub.role] ?? "Ova/Merkez";
         const isBursaRoot = sub.id === "bursa-tr";
+        const isProvinceCenter = isBursaRoot || sub.id.endsWith("-merkez");
         const subLoc: GeoLocation = {
           id: sub.id,
           name: sub.name,
           admin1: isBursaRoot
             ? DEFAULT_LOCATION.admin1
             : `${provinceSummary.provinceName} · ${roleLabel}`,
-          ...(isBursaRoot ? {} : { district: sub.name }),
+          ...(isProvinceCenter ? {} : { district: sub.name }),
           provinceCode: provinceSummary.provinceCode,
           country: "Türkiye",
           countryCode: "TR",
@@ -621,7 +674,7 @@ export default function CitySearch({
       </div>
 
       {open && (
-        <div className="absolute left-0 right-0 sm:left-auto sm:right-0 sm:w-[23rem] top-[calc(100%+6px)] z-[65] overflow-hidden rounded-xl border border-white/18 bg-[#070c18]/98 shadow-[0_24px_64px_rgba(0,0,0,0.78)] backdrop-blur-2xl">
+        <div className="absolute left-0 right-0 sm:left-auto sm:right-0 sm:w-[24rem] top-[calc(100%+6px)] z-[65] overflow-hidden rounded-xl border border-white/18 bg-[#070c18]/98 shadow-[0_24px_64px_rgba(0,0,0,0.78)] backdrop-blur-2xl">
           <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] px-3.5 py-2 text-xs text-ink-muted">
             <span className="flex items-center gap-1.5 truncate">
               {plateQuery ? (
@@ -632,9 +685,9 @@ export default function CitySearch({
                   </span>
                 </>
               ) : !isLiveSearch ? (
-                <span>Hızlı Seçim</span>
+                <span>Hızlı Seçim · 81 İl &amp; Küresel</span>
               ) : (
-                <span>Ulusal &amp; Küresel Konumlar</span>
+                <span>81 İl · 973 İlçe · 48 Zirve &amp; Küresel</span>
               )}
             </span>
             {loading && <span className="shrink-0 text-signal-sky">Aranıyor...</span>}
@@ -665,7 +718,8 @@ export default function CitySearch({
               {displayEntries.map(({ loc, roleLabel }, idx) => {
                 const isSelected = idx === activeIndex;
                 const trBadge = resolveTrProvinceBadge(loc);
-                const terrainBadge = resolveTerrainBadge(loc);
+                const catalogKindBadge = resolveTrCatalogKindBadge(loc);
+                const terrainBadge = catalogKindBadge ? null : resolveTerrainBadge(loc);
                 const isExactPlateHit =
                   Boolean(plateQuery) && trBadge === plateQuery?.provinceCode;
                 const sectionHeader = !isLiveSearch
@@ -680,7 +734,17 @@ export default function CitySearch({
                     ? `${loc.district} · ${loc.admin1}`
                     : loc.admin1 && loc.admin1 !== loc.name
                       ? loc.admin1
-                      : undefined;
+                      : loc.district && loc.district !== loc.name
+                        ? loc.district
+                        : undefined;
+
+                const hasValidElevation =
+                  loc.elevation !== undefined && Number.isFinite(loc.elevation);
+                const elevationBadgeText = hasValidElevation
+                  ? unit === "metric"
+                    ? `${Math.round(loc.elevation!)} m`
+                    : formatElevation(loc.elevation, unit)
+                  : null;
 
                 return (
                   <li key={`${isLiveSearch ? "q" : "s"}-${loc.id}-${idx}`} role="presentation">
@@ -721,7 +785,8 @@ export default function CitySearch({
                       }`}
                     >
                       <span className="flex min-w-0 items-center gap-2">
-                        {terrainBadge?.kind === "ski" ? (
+                        {catalogKindBadge === "Zirve / Kayak" ||
+                        terrainBadge?.kind === "ski" ? (
                           <Snowflake
                             className="h-3.5 w-3.5 shrink-0 text-cyan-300"
                             aria-hidden="true"
@@ -754,11 +819,28 @@ export default function CitySearch({
                             <span className="truncate font-medium text-ink-primary">
                               {loc.name}
                             </span>
-                            {roleLabel && (
-                              <span className="shrink-0 rounded border border-emerald-400/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[9px] font-medium uppercase leading-none text-emerald-300">
-                                {roleLabel}
+                            {catalogKindBadge && (
+                              <span
+                                className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold leading-none ${
+                                  catalogKindBadge === "Zirve / Kayak"
+                                    ? "border-cyan-400/35 bg-cyan-500/15 text-cyan-200"
+                                    : catalogKindBadge === "İl Merkezi"
+                                      ? "border-amber-400/30 bg-amber-500/12 text-amber-200"
+                                      : "border-emerald-400/25 bg-emerald-500/10 text-emerald-300"
+                                }`}
+                              >
+                                {catalogKindBadge}
                               </span>
                             )}
+                            {roleLabel &&
+                              !(
+                                catalogKindBadge === "Zirve / Kayak" &&
+                                roleLabel.includes("Zirve")
+                              ) && (
+                                <span className="shrink-0 rounded border border-white/12 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[9px] font-medium leading-none text-slate-300">
+                                  {roleLabel}
+                                </span>
+                              )}
                             {terrainBadge && (
                               <span
                                 className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase leading-none ${
@@ -780,11 +862,13 @@ export default function CitySearch({
                         </span>
                       </span>
 
-                      <span className="shrink-0 font-mono text-[11px] text-ink-muted tabular">
-                        {loc.elevation !== undefined && Number.isFinite(loc.elevation)
-                          ? `${formatElevation(loc.elevation, unit)} · `
-                          : ""}
-                        {trBadge ? "TR" : loc.country}
+                      <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] text-ink-muted tabular">
+                        {elevationBadgeText && (
+                          <span className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-ink-secondary">
+                            {elevationBadgeText}
+                          </span>
+                        )}
+                        <span>{trBadge ?? loc.country}</span>
                       </span>
                     </button>
                   </li>

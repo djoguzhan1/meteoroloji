@@ -12,7 +12,9 @@ import {
 } from "react";
 import { usePathname } from "next/navigation";
 import {
+  canonicalizeCuratedTrId,
   extractBundleProvinceCode,
+  extractLocationProvinceCode,
   isClientCacheLocationCompatible,
   MAX_ELEVATION_DELTA_CACHE_M,
   normalizeProvinceCodeToken,
@@ -33,11 +35,11 @@ import {
 } from "@/lib/location-url";
 import {
   ATMOS_STORAGE_KEYS,
+  buildModelsApiUrl,
   buildWeatherApiUrl,
   canonicalizeStationIdentity,
   DEFAULT_LOCATION,
   dispatchAtmosRefreshAll,
-  normalizeCanonicalBursaLocation,
   PRESET_CITIES,
   readMigratedStorageItem
 } from "@/lib/weather-client";
@@ -69,6 +71,119 @@ export interface EpochTicket {
   readonly modelsAbortController: AbortController;
 }
 
+function normalizeTrLookupToken(raw?: string | null): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return trimmed
+    .replace(/İ/g, "i")
+    .replace(/I/g, "ı")
+    .toLocaleLowerCase("tr-TR");
+}
+
+function canonicalizeLocationWithCuratedId(rawLoc: GeoLocation): GeoLocation {
+  const canon = canonicalizeStationIdentity(rawLoc);
+  const rawTrimmedId = typeof rawLoc.id === "string" ? rawLoc.id.trim() : "";
+  const curatedTrId = canonicalizeCuratedTrId(rawTrimmedId);
+
+  if (
+    curatedTrId &&
+    curatedTrId !== "bursa-tr" &&
+    !curatedTrId.startsWith("bursa-")
+  ) {
+    const derivedPc =
+      normalizeProvinceCodeToken(rawLoc.provinceCode) ??
+      extractLocationProvinceCode(rawLoc);
+    return {
+      ...canon,
+      id: rawTrimmedId,
+      ...(rawLoc.name?.trim() ? { name: rawLoc.name.trim() } : {}),
+      ...(rawLoc.district ? { district: rawLoc.district } : {}),
+      ...(derivedPc ? { provinceCode: derivedPc } : {}),
+      ...(typeof rawLoc.elevation === "number" && Number.isFinite(rawLoc.elevation)
+        ? { elevation: rawLoc.elevation }
+        : {})
+    };
+  }
+
+  if (
+    rawTrimmedId.startsWith("coord_") &&
+    canon.id !== "bursa-tr" &&
+    !canon.id.startsWith("bursa-")
+  ) {
+    const derivedPc =
+      normalizeProvinceCodeToken(rawLoc.provinceCode) ??
+      extractLocationProvinceCode(rawLoc);
+    return {
+      ...canon,
+      id: rawTrimmedId,
+      ...(rawLoc.name?.trim() ? { name: rawLoc.name.trim() } : {}),
+      ...(rawLoc.district ? { district: rawLoc.district } : {}),
+      ...(derivedPc ? { provinceCode: derivedPc } : {}),
+      ...(typeof rawLoc.elevation === "number" && Number.isFinite(rawLoc.elevation)
+        ? { elevation: rawLoc.elevation }
+        : {})
+    };
+  }
+
+  return canon;
+}
+
+const TR_PROVINCE_LABEL_BY_CODE: Readonly<Record<string, string>> = Object.freeze({
+  "TR-01": "Adana", "TR-02": "Adıyaman", "TR-03": "Afyonkarahisar", "TR-04": "Ağrı",
+  "TR-05": "Amasya", "TR-06": "Ankara", "TR-07": "Antalya", "TR-08": "Artvin",
+  "TR-09": "Aydın", "TR-10": "Balıkesir", "TR-11": "Bilecik", "TR-12": "Bingöl",
+  "TR-13": "Bitlis", "TR-14": "Bolu", "TR-15": "Burdur", "TR-16": "Bursa",
+  "TR-17": "Çanakkale", "TR-18": "Çankırı", "TR-19": "Çorum", "TR-20": "Denizli",
+  "TR-21": "Diyarbakır", "TR-22": "Edirne", "TR-23": "Elazığ", "TR-24": "Erzincan",
+  "TR-25": "Erzurum", "TR-26": "Eskişehir", "TR-27": "Gaziantep", "TR-28": "Giresun",
+  "TR-29": "Gümüşhane", "TR-30": "Hakkari", "TR-31": "Hatay", "TR-32": "Isparta",
+  "TR-33": "Mersin", "TR-34": "İstanbul", "TR-35": "İzmir", "TR-36": "Kars",
+  "TR-37": "Kastamonu", "TR-38": "Kayseri", "TR-39": "Kırklareli", "TR-40": "Kırşehir",
+  "TR-41": "Kocaeli", "TR-42": "Konya", "TR-43": "Kütahya", "TR-44": "Malatya",
+  "TR-45": "Manisa", "TR-46": "Kahramanmaraş", "TR-47": "Mardin", "TR-48": "Muğla",
+  "TR-49": "Muş", "TR-50": "Nevşehir", "TR-51": "Niğde", "TR-52": "Ordu",
+  "TR-53": "Rize", "TR-54": "Sakarya", "TR-55": "Samsun", "TR-56": "Siirt",
+  "TR-57": "Sinop", "TR-58": "Sivas", "TR-59": "Tekirdağ", "TR-60": "Tokat",
+  "TR-61": "Trabzon", "TR-62": "Tunceli", "TR-63": "Şanlıurfa", "TR-64": "Uşak",
+  "TR-65": "Van", "TR-66": "Yozgat", "TR-67": "Zonguldak", "TR-68": "Aksaray",
+  "TR-69": "Bayburt", "TR-70": "Karaman", "TR-71": "Kırıkkale", "TR-72": "Batman",
+  "TR-73": "Şırnak", "TR-74": "Bartın", "TR-75": "Ardahan", "TR-76": "Iğdır",
+  "TR-77": "Yalova", "TR-78": "Karabük", "TR-79": "Kilis", "TR-80": "Osmaniye",
+  "TR-81": "Düzce"
+});
+
+export function doesActiveLocationMatchCityOnlyQuery(
+  activeLoc: GeoLocation,
+  cityQuery: string
+): boolean {
+  const normCity = normalizeTrLookupToken(cityQuery);
+  if (!normCity) return false;
+
+  const normDistrict = normalizeTrLookupToken(activeLoc.district);
+  if (Boolean(activeLoc.district) && normDistrict) {
+    const provCode = extractLocationProvinceCode(activeLoc);
+    const provNameNorm = provCode
+      ? normalizeTrLookupToken(TR_PROVINCE_LABEL_BY_CODE[provCode])
+      : "";
+    const admin1HeadNorm = normalizeTrLookupToken(
+      (activeLoc.admin1 ?? "").split(/[·(,/]/)[0]
+    );
+    if (
+      (provNameNorm && normCity === provNameNorm) ||
+      (admin1HeadNorm && normCity === admin1HeadNorm && admin1HeadNorm !== normDistrict)
+    ) {
+      return false;
+    }
+    return (
+      normalizeTrLookupToken(activeLoc.name) === normCity &&
+      normDistrict === normCity
+    );
+  }
+
+  return normalizeTrLookupToken(activeLoc.name) === normCity;
+}
+
 export function resolveEffectiveFrameIndex(
   pathname: string | null | undefined,
   savedHomeFrameIndex: number
@@ -77,48 +192,47 @@ export function resolveEffectiveFrameIndex(
 }
 
 /**
- * Appends `&pc=<provinceCode>` to `/api/weather` requests when `loc.provinceCode` is present,
- * while keeping the browser address bar canonical URL (`lib/location-url.ts`) untouched.
+ * Appends `&pc=<provinceCode>` to `/api/weather` requests when `loc.provinceCode` (or curated TR id)
+ * is present and not already serialized, keeping browser address bar URLs (`lib/location-url.ts`) untouched.
  */
 export function buildWeatherApiUrlWithProvince(loc: GeoLocation): string {
-  const base = buildWeatherApiUrl(loc);
-  const pc = normalizeProvinceCodeToken(loc.provinceCode);
-  if (!pc) return base;
-  const sep = base.includes("?") ? "&" : "?";
+  const pc =
+    normalizeProvinceCodeToken(loc.provinceCode) ??
+    extractLocationProvinceCode(loc);
+  const enrichedLoc =
+    pc && !loc.provinceCode ? { ...loc, provinceCode: pc } : loc;
+  const base = buildWeatherApiUrl(enrichedLoc);
+  const qIdx = base.indexOf("?");
+  const hasPcParam =
+    qIdx >= 0 && new URLSearchParams(base.slice(qIdx + 1)).has("pc");
+  if (hasPcParam || !pc) return base;
+  const sep = qIdx >= 0 ? "&" : "?";
   return `${base}${sep}pc=${encodeURIComponent(pc)}`;
 }
 
 /**
- * Builds `/api/models` request URL with optional `&pc=<provinceCode>` firewall parameter.
+ * Builds `/api/models` request URL preserving `id`, `district`, `elevation`, and a single `&pc=<provinceCode>`
+ * firewall parameter while isolating all 80 non-Bursa provinces from Bursa plain snapping.
  */
 export function buildModelsApiUrlWithProvince(loc: GeoLocation): string {
-  const c = canonicalizeStationIdentity(normalizeCanonicalBursaLocation(loc));
-  const qs = new URLSearchParams({
-    lat: String(c.lat),
-    lon: String(c.lon),
-    name: c.name,
-    country: c.country ?? ""
-  });
-  if (c.admin1) {
-    qs.set("admin1", c.admin1);
-  }
-  if (typeof c.elevation === "number" && Number.isFinite(c.elevation)) {
-    qs.set("elevation", String(Math.round(c.elevation)));
-  }
-  if (c.timezone) {
-    qs.set("timezone", c.timezone);
-  }
-  const base = `/api/models?${qs.toString()}`;
   const pc =
-    normalizeProvinceCodeToken(c.provinceCode) ??
-    normalizeProvinceCodeToken(loc.provinceCode);
-  if (!pc) return base;
-  return `${base}&pc=${encodeURIComponent(pc)}`;
+    normalizeProvinceCodeToken(loc.provinceCode) ??
+    extractLocationProvinceCode(loc);
+  const enrichedLoc =
+    pc && !loc.provinceCode ? { ...loc, provinceCode: pc } : loc;
+  const base = buildModelsApiUrl(enrichedLoc);
+  const qIdx = base.indexOf("?");
+  const hasPcParam =
+    qIdx >= 0 && new URLSearchParams(base.slice(qIdx + 1)).has("pc");
+  if (hasPcParam || !pc) return base;
+  const sep = qIdx >= 0 ? "&" : "?";
+  return `${base}${sep}pc=${encodeURIComponent(pc)}`;
 }
 
 /**
  * Verifies that an asynchronous `/api/weather` or `/api/models` payload still belongs
- * to the active monotonic `epochId`, coordinates, `provinceCode`, and `|Δelev| <= 65 m` gate.
+ * to the active monotonic `epochId`, curated sub-location `id`, `district`, `provinceCode`,
+ * coordinates, and `|Δelev| <= 65 m` gate.
  */
 export function isEpochResponseValidForActiveLocation(params: {
   ticketEpochId: number;
@@ -127,7 +241,8 @@ export function isEpochResponseValidForActiveLocation(params: {
   activeLocation: GeoLocation;
   responseLocation?:
     | (Pick<GeoLocation, "lat" | "lon"> & {
-        id?: string;
+        id?: string | null;
+        district?: string | null;
         provinceCode?: string | null;
         elevation?: number | null;
       })
@@ -152,10 +267,39 @@ export function isEpochResponseValidForActiveLocation(params: {
   }
 
   if (responseLocation) {
-    const activePc = normalizeProvinceCodeToken(activeLocation.provinceCode);
+    const activeCanonId = canonicalizeCuratedTrId(activeLocation.id);
+    const respCanonId = canonicalizeCuratedTrId(
+      responseLocation.id ?? undefined
+    );
+    if (activeCanonId && respCanonId && activeCanonId !== respCanonId) {
+      return false;
+    }
+
+    if (
+      typeof activeLocation.district === "string" &&
+      typeof responseLocation.district === "string"
+    ) {
+      const activeDistrict = normalizeTrLookupToken(activeLocation.district);
+      const respDistrict = normalizeTrLookupToken(responseLocation.district);
+      if (
+        activeDistrict &&
+        respDistrict &&
+        activeDistrict !== respDistrict &&
+        !(activeCanonId === "bursa-tr" && respCanonId === "bursa-tr")
+      ) {
+        return false;
+      }
+    }
+
+    const activePc = extractLocationProvinceCode(activeLocation);
     const respPc =
       normalizeProvinceCodeToken(responseProvinceCode) ??
-      normalizeProvinceCodeToken(responseLocation.provinceCode);
+      extractLocationProvinceCode({
+        lat: responseLocation.lat,
+        lon: responseLocation.lon,
+        id: responseLocation.id ?? undefined,
+        provinceCode: responseLocation.provinceCode
+      });
     if (activePc && respPc && activePc !== respPc) {
       return false;
     }
@@ -319,6 +463,7 @@ function resolveTodayDateFromBundle(b: WeatherBundle | null): string | null {
 function mergeLocationIntoBundle(data: WeatherBundle, loc: GeoLocation): WeatherBundle {
   const resolvedProvinceCode =
     normalizeProvinceCodeToken(loc.provinceCode) ??
+    extractLocationProvinceCode(loc) ??
     extractBundleProvinceCode(data);
   return {
     ...data,
@@ -334,6 +479,31 @@ function mergeLocationIntoBundle(data: WeatherBundle, loc: GeoLocation): Weather
       elevation: loc.elevation ?? data.location.elevation,
       timezone: data.location.timezone ?? loc.timezone
     }
+  };
+}
+
+function mergeLocationIntoModelsBundle(
+  data: MultiModelBundle,
+  loc: GeoLocation
+): MultiModelBundle {
+  const meta = data as MultiModelBundle & {
+    id?: string;
+    district?: string;
+  };
+  const resolvedProvinceCode =
+    normalizeProvinceCodeToken(data.provinceCode) ??
+    normalizeProvinceCodeToken(loc.provinceCode) ??
+    extractLocationProvinceCode(loc);
+  return {
+    ...(loc.id && !meta.id ? { id: loc.id } : {}),
+    ...(loc.district && !meta.district ? { district: loc.district } : {}),
+    ...data,
+    ...(resolvedProvinceCode ? { provinceCode: resolvedProvinceCode } : {}),
+    ...(typeof data.elevation === "number" && Number.isFinite(data.elevation)
+      ? {}
+      : typeof loc.elevation === "number" && Number.isFinite(loc.elevation)
+        ? { elevation: loc.elevation }
+        : {})
   };
 }
 
@@ -369,6 +539,13 @@ export interface WeatherEpochTransitionSnapshot {
   loading: boolean;
 }
 
+export interface WeatherEpochTurnResult {
+  ticket: EpochTicket;
+  weatherPromise: Promise<WeatherBundle | null>;
+  modelsPromise: Promise<MultiModelBundle | null>;
+  geocodePromise?: Promise<GeoLocation | null>;
+}
+
 export function createWeatherEpochTransitionCoordinator(options?: {
   initialLocation?: GeoLocation;
   initialBundle?: WeatherBundle | null;
@@ -377,7 +554,8 @@ export function createWeatherEpochTransitionCoordinator(options?: {
 }) {
   const fetchFn = options?.fetchImpl ?? globalThis.fetch;
   let epochId = 0;
-  let activeLocation = canonicalizeStationIdentity(
+  let locationReqSeq = 0;
+  let activeLocation = canonicalizeLocationWithCuratedId(
     options?.initialBundle?.location ?? options?.initialLocation ?? DEFAULT_LOCATION
   );
   let bundle: WeatherBundle | null =
@@ -399,9 +577,10 @@ export function createWeatherEpochTransitionCoordinator(options?: {
 
   let weatherController: AbortController | null = null;
   let modelsController: AbortController | null = null;
+  let geocodeController: AbortController | null = null;
 
   const issueEpochTicket = (rawLoc: GeoLocation): EpochTicket => {
-    const loc = canonicalizeStationIdentity(rawLoc);
+    const loc = canonicalizeLocationWithCuratedId(rawLoc);
     epochId += 1;
     weatherController?.abort();
     modelsController?.abort();
@@ -410,7 +589,9 @@ export function createWeatherEpochTransitionCoordinator(options?: {
     return {
       epochId,
       location: loc,
-      provinceCode: normalizeProvinceCodeToken(loc.provinceCode),
+      provinceCode:
+        normalizeProvinceCodeToken(loc.provinceCode) ??
+        extractLocationProvinceCode(loc),
       weatherAbortController: weatherController,
       modelsAbortController: modelsController
     };
@@ -453,11 +634,7 @@ export function createWeatherEpochTransitionCoordinator(options?: {
     focusedDate = nextDate;
   };
 
-  const switchLocation = (rawLoc: GeoLocation): {
-    ticket: EpochTicket;
-    weatherPromise: Promise<WeatherBundle | null>;
-    modelsPromise: Promise<MultiModelBundle | null>;
-  } => {
+  const switchLocationInternal = (rawLoc: GeoLocation): WeatherEpochTurnResult => {
     const ticket = issueEpochTicket(rawLoc);
     const loc = ticket.location;
 
@@ -526,6 +703,10 @@ export function createWeatherEpochTransitionCoordinator(options?: {
         });
         if (!res.ok) return null;
         const data: MultiModelBundle = await res.json();
+        const meta = data as MultiModelBundle & {
+          id?: string | null;
+          district?: string | null;
+        };
         if (
           !isEpochResponseValidForActiveLocation({
             ticketEpochId: ticket.epochId,
@@ -535,6 +716,8 @@ export function createWeatherEpochTransitionCoordinator(options?: {
             responseLocation: {
               lat: data.lat,
               lon: data.lon,
+              id: meta.id,
+              district: meta.district,
               provinceCode: data.provinceCode,
               elevation: data.elevation
             },
@@ -543,11 +726,12 @@ export function createWeatherEpochTransitionCoordinator(options?: {
         ) {
           return null;
         }
-        models = data;
-        if ((data.freshness?.status ?? "live") === "live") {
-          writeCachedModelsBundle(data, Date.now(), options?.storage);
+        const mergedModels = mergeLocationIntoModelsBundle(data, loc);
+        models = mergedModels;
+        if ((mergedModels.freshness?.status ?? "live") === "live") {
+          writeCachedModelsBundle(mergedModels, Date.now(), options?.storage);
         }
-        return data;
+        return mergedModels;
       } catch {
         return null;
       }
@@ -556,11 +740,101 @@ export function createWeatherEpochTransitionCoordinator(options?: {
     return { ticket, weatherPromise, modelsPromise };
   };
 
-  const handlePopStateSearch = (searchStr: string) => {
+  const switchLocation = (rawLoc: GeoLocation): WeatherEpochTurnResult => {
+    locationReqSeq += 1;
+    geocodeController?.abort();
+    geocodeController = null;
+    return switchLocationInternal(rawLoc);
+  };
+
+  const handlePopStateSearch = (
+    searchStr: string
+  ): WeatherEpochTurnResult | null => {
     const parsed = parseLocationFromSearchParams(searchStr);
+
+    if (parsed.kind === "city-only") {
+      if (doesActiveLocationMatchCityOnlyQuery(activeLocation, parsed.cityQuery)) {
+        return null;
+      }
+
+      const seq = ++locationReqSeq;
+      geocodeController?.abort();
+      const localGeoController = new AbortController();
+      geocodeController = localGeoController;
+
+      epochId += 1;
+      weatherController?.abort();
+      modelsController?.abort();
+      weatherController = new AbortController();
+      modelsController = new AbortController();
+
+      if (bundle) {
+        lastAtmosphere = resolveActiveTemporalView(bundle, frameIndex).atmosphere;
+      }
+      bundle = null;
+      models = null;
+      frameIndex = 0;
+      focusedDate = null;
+      loading = true;
+
+      const interimTicket: EpochTicket = {
+        epochId,
+        location: activeLocation,
+        provinceCode: extractLocationProvinceCode(activeLocation),
+        weatherAbortController: weatherController,
+        modelsAbortController: modelsController
+      };
+
+      const resolutionPromise = (async (): Promise<WeatherEpochTurnResult | null> => {
+        try {
+          const geocodeQs = new URLSearchParams({ q: parsed.cityQuery });
+          if (parsed.countryHint) {
+            geocodeQs.set("cc", parsed.countryHint);
+          }
+          const res = await fetchFn(`/api/geocode?${geocodeQs.toString()}`, {
+            signal: localGeoController.signal,
+            cache: "no-store"
+          });
+          if (!res.ok || seq !== locationReqSeq) {
+            if (seq === locationReqSeq) loading = false;
+            return null;
+          }
+          const data = await res.json();
+          if (seq !== locationReqSeq) return null;
+          const first: GeoLocation | undefined = data?.results?.[0];
+          if (!first) {
+            loading = false;
+            return null;
+          }
+          const canonical = canonicalizeLocationWithCuratedId(first);
+          if (!isClientCacheLocationCompatible(activeLocation, canonical)) {
+            return switchLocationInternal(canonical);
+          }
+          loading = false;
+          return null;
+        } catch {
+          if (seq === locationReqSeq) {
+            loading = false;
+          }
+          return null;
+        }
+      })();
+
+      return {
+        ticket: interimTicket,
+        geocodePromise: resolutionPromise.then((t) => t?.ticket.location ?? null),
+        weatherPromise: resolutionPromise.then((t) =>
+          t ? t.weatherPromise : null
+        ),
+        modelsPromise: resolutionPromise.then((t) =>
+          t ? t.modelsPromise : null
+        )
+      };
+    }
+
     const nextLoc =
       parsed.kind === "coords"
-        ? parsed.location
+        ? canonicalizeLocationWithCuratedId(parsed.location)
         : parsed.kind === "none"
           ? DEFAULT_LOCATION
           : null;
@@ -582,7 +856,7 @@ export type WeatherProviderProps = {
   initialBundle: WeatherBundle | null;
   initialLocation?: GeoLocation;
   initialError?: string | null;
-  children: ReactNode;
+  children?: ReactNode;
 };
 
 export function WeatherProvider({
@@ -596,7 +870,7 @@ export function WeatherProvider({
 
   const resolvedInitialLocation = useMemo(
     () =>
-      canonicalizeStationIdentity(
+      canonicalizeLocationWithCuratedId(
         initialLocation ?? initialBundle?.location ?? DEFAULT_LOCATION
       ),
     [initialBundle, initialLocation]
@@ -646,6 +920,7 @@ export function WeatherProvider({
   const abortRef = useRef<AbortController | null>(null);
   const modelsAbortRef = useRef<AbortController | null>(null);
   const gpsAbortRef = useRef<AbortController | null>(null);
+  const geocodeAbortRef = useRef<AbortController | null>(null);
   const bundleRef = useRef<WeatherBundle | null>(sanitizedInitialBundle);
   const activeLocRef = useRef<GeoLocation>(resolvedInitialLocation);
   const [lastKnownAtmosphere, setLastKnownAtmosphere] = useState<SceneAtmosphereInput | null>(
@@ -928,7 +1203,7 @@ export function WeatherProvider({
 
   const fetchModelsForActiveEpoch = useCallback(
     async (overrideLoc?: GeoLocation): Promise<MultiModelBundle | null> => {
-      const targetLoc = canonicalizeStationIdentity(
+      const targetLoc = canonicalizeLocationWithCuratedId(
         overrideLoc ?? activeLocRef.current
       );
       const ticketEpochId = requestEpochRef.current;
@@ -943,6 +1218,10 @@ export function WeatherProvider({
         });
         if (!res.ok) return null;
         const data: MultiModelBundle = await res.json();
+        const meta = data as MultiModelBundle & {
+          id?: string | null;
+          district?: string | null;
+        };
         if (
           !isEpochResponseValidForActiveLocation({
             ticketEpochId,
@@ -952,6 +1231,8 @@ export function WeatherProvider({
             responseLocation: {
               lat: data.lat,
               lon: data.lon,
+              id: meta.id,
+              district: meta.district,
               provinceCode: data.provinceCode,
               elevation: data.elevation
             },
@@ -960,10 +1241,11 @@ export function WeatherProvider({
         ) {
           return null;
         }
-        if ((data.freshness?.status ?? "live") === "live") {
-          writeCachedModelsBundle(data);
+        const mergedModels = mergeLocationIntoModelsBundle(data, targetLoc);
+        if ((mergedModels.freshness?.status ?? "live") === "live") {
+          writeCachedModelsBundle(mergedModels);
         }
-        return data;
+        return mergedModels;
       } catch (e) {
         if (e instanceof Error && e.name === "AbortError") return null;
         if (ticketEpochId !== requestEpochRef.current) return null;
@@ -973,6 +1255,9 @@ export function WeatherProvider({
           Date.now(),
           {
             forceStale: true,
+            id: targetLoc.id,
+            district: targetLoc.district,
+            name: targetLoc.name,
             provinceCode: targetLoc.provinceCode,
             elevation: targetLoc.elevation
           }
@@ -984,7 +1269,7 @@ export function WeatherProvider({
 
   const switchAndHydrateLocation = useCallback(
     (rawLoc: GeoLocation, preloadedBundle?: WeatherBundle | null) => {
-      const loc = canonicalizeStationIdentity(rawLoc);
+      const loc = canonicalizeLocationWithCuratedId(rawLoc);
       const nextEpochId = ++requestEpochRef.current;
       setRequestEpochId(nextEpochId);
 
@@ -1127,7 +1412,9 @@ export function WeatherProvider({
           const parsed = JSON.parse(savedFavs);
           if (Array.isArray(parsed) && parsed.length > 0) {
             setFavorites(
-              parsed.map((item: GeoLocation) => canonicalizeStationIdentity(item))
+              parsed.map((item: GeoLocation) =>
+                canonicalizeLocationWithCuratedId(item)
+              )
             );
           }
         }
@@ -1149,44 +1436,53 @@ export function WeatherProvider({
         // 1. Öncelik: Paylaşılabilir URL query parametreleri (koordinatlı veya koordinatsız ?city=)
         const parsedUrl = parseLocationFromSearchParams(window.location.search);
         if (parsedUrl.kind === "coords") {
+          const urlLoc = canonicalizeLocationWithCuratedId(parsedUrl.location);
           if (parsedUrl.needsCanonicalRewrite) {
-            syncLocationToBrowserUrlAndCookie(parsedUrl.location);
+            syncLocationToBrowserUrlAndCookie(urlLoc);
           }
           const alreadyHydrated =
             bundleRef.current &&
             isClientCacheLocationCompatible(
-              parsedUrl.location,
+              urlLoc,
               bundleRef.current.location,
               extractBundleProvinceCode(bundleRef.current)
             );
           if (!alreadyHydrated) {
-            if (!isClientCacheLocationCompatible(resolvedInitialLocation, parsedUrl.location)) {
-              syncLocationToBrowserUrlAndCookie(parsedUrl.location);
-              switchAndHydrateLocation(parsedUrl.location);
+            if (!isClientCacheLocationCompatible(resolvedInitialLocation, urlLoc)) {
+              syncLocationToBrowserUrlAndCookie(urlLoc);
+              switchAndHydrateLocation(urlLoc);
               return;
             }
           } else {
-            syncLocationToBrowserUrlAndCookie(parsedUrl.location);
+            syncLocationToBrowserUrlAndCookie(urlLoc);
             return;
           }
         } else if (parsedUrl.kind === "city-only") {
-          const normCity = parsedUrl.cityQuery.trim().toLowerCase();
-          const initMatchesCity =
-            resolvedInitialLocation.name.toLowerCase().includes(normCity) ||
-            (resolvedInitialLocation.admin1 ?? "").toLowerCase().includes(normCity);
+          const rawCityParam = parsedUrl.cityQuery;
+          const initMatchesCity = doesActiveLocationMatchCityOnlyQuery(
+            resolvedInitialLocation,
+            rawCityParam
+          );
           if (initMatchesCity) {
             syncLocationToBrowserUrlAndCookie(resolvedInitialLocation);
           } else {
             const seq = ++locationReqSeqRef.current;
-            void fetch(
-              `/api/geocode?q=${encodeURIComponent(parsedUrl.cityQuery)}`
-            )
+            geocodeAbortRef.current?.abort();
+            const geoController = new AbortController();
+            geocodeAbortRef.current = geoController;
+            const geocodeQs = new URLSearchParams({ q: parsedUrl.cityQuery });
+            if (parsedUrl.countryHint) {
+              geocodeQs.set("cc", parsedUrl.countryHint);
+            }
+            void fetch(`/api/geocode?${geocodeQs.toString()}`, {
+              signal: geoController.signal
+            })
               .then((r) => (r.ok ? r.json() : null))
               .then((data) => {
                 if (!active || seq !== locationReqSeqRef.current) return;
                 const first: GeoLocation | undefined = data?.results?.[0];
                 if (first) {
-                  const canonical = canonicalizeStationIdentity(first);
+                  const canonical = canonicalizeLocationWithCuratedId(first);
                   syncLocationToBrowserUrlAndCookie(canonical);
                   switchAndHydrateLocation(canonical);
                 }
@@ -1204,7 +1500,7 @@ export function WeatherProvider({
               typeof parsedLoc.lat === "number" &&
               typeof parsedLoc.lon === "number"
             ) {
-              const loc = canonicalizeStationIdentity(parsedLoc);
+              const loc = canonicalizeLocationWithCuratedId(parsedLoc);
               if (!isClientCacheLocationCompatible(loc, resolvedInitialLocation)) {
                 syncLocationToBrowserUrlAndCookie(loc);
                 switchAndHydrateLocation(loc);
@@ -1242,9 +1538,55 @@ export function WeatherProvider({
 
     const handlePopState = () => {
       const parsed = parseLocationFromSearchParams(window.location.search);
+      if (parsed.kind === "city-only") {
+        if (doesActiveLocationMatchCityOnlyQuery(activeLocRef.current, parsed.cityQuery)) {
+          return;
+        }
+        const seq = ++locationReqSeqRef.current;
+        const interimEpochId = ++requestEpochRef.current;
+        setRequestEpochId(interimEpochId);
+        abortAllInFlightEpochRequests();
+        gpsAbortRef.current?.abort();
+        geocodeAbortRef.current?.abort();
+        const geoController = new AbortController();
+        geocodeAbortRef.current = geoController;
+        setGpsLoading(false);
+        setLoading(true);
+        setError(null);
+
+        const geocodeQs = new URLSearchParams({ q: parsed.cityQuery });
+        if (parsed.countryHint) {
+          geocodeQs.set("cc", parsed.countryHint);
+        }
+        void fetch(`/api/geocode?${geocodeQs.toString()}`, {
+          signal: geoController.signal
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!active || seq !== locationReqSeqRef.current) return;
+            const first: GeoLocation | undefined = data?.results?.[0];
+            if (first) {
+              const canonical = canonicalizeLocationWithCuratedId(first);
+              if (!isClientCacheLocationCompatible(activeLocRef.current, canonical)) {
+                switchAndHydrateLocation(canonical);
+              } else {
+                setLoading(false);
+              }
+            } else {
+              setLoading(false);
+            }
+          })
+          .catch(() => {
+            if (active && seq === locationReqSeqRef.current) {
+              setLoading(false);
+            }
+          });
+        return;
+      }
+
       const targetLoc =
         parsed.kind === "coords"
-          ? parsed.location
+          ? canonicalizeLocationWithCuratedId(parsed.location)
           : parsed.kind === "none"
             ? DEFAULT_LOCATION
             : null;
@@ -1252,6 +1594,7 @@ export function WeatherProvider({
         locationReqSeqRef.current += 1;
         abortAllInFlightEpochRequests();
         gpsAbortRef.current?.abort();
+        geocodeAbortRef.current?.abort();
         setGpsLoading(false);
         switchAndHydrateLocation(targetLoc);
       }
@@ -1263,6 +1606,7 @@ export function WeatherProvider({
       window.removeEventListener("popstate", handlePopState);
       abortAllInFlightEpochRequests();
       gpsAbortRef.current?.abort();
+      geocodeAbortRef.current?.abort();
       if (recoveryBadgeTimerRef.current !== null) {
         window.clearTimeout(recoveryBadgeTimerRef.current);
       }
@@ -1419,10 +1763,11 @@ export function WeatherProvider({
       locationReqSeqRef.current += 1;
       abortAllInFlightEpochRequests();
       gpsAbortRef.current?.abort();
+      geocodeAbortRef.current?.abort();
       setGpsLoading(false);
       setGpsError(null);
 
-      const loc = canonicalizeStationIdentity(rawLoc);
+      const loc = canonicalizeLocationWithCuratedId(rawLoc);
       syncLocationToBrowserUrlAndCookie(loc);
       switchAndHydrateLocation(loc, preloadedBundle);
     },
@@ -1444,6 +1789,7 @@ export function WeatherProvider({
 
     const seq = ++locationReqSeqRef.current;
     gpsAbortRef.current?.abort();
+    geocodeAbortRef.current?.abort();
     const gpsController = new AbortController();
     gpsAbortRef.current = gpsController;
 
@@ -1466,7 +1812,7 @@ export function WeatherProvider({
       const lat = Number(pos.coords.latitude.toFixed(4));
       const lon = Number(pos.coords.longitude.toFixed(4));
 
-      let resolvedLoc: GeoLocation = canonicalizeStationIdentity({
+      let resolvedLoc: GeoLocation = canonicalizeLocationWithCuratedId({
         id: `gps_${lat.toFixed(3)}_${lon.toFixed(3)}`,
         name: "Mevcut Konum",
         country: "",
@@ -1484,8 +1830,12 @@ export function WeatherProvider({
         }
         if (res.ok) {
           const geo = await res.json();
-          resolvedLoc = canonicalizeStationIdentity({
-            id: `gps_${lat.toFixed(3)}_${lon.toFixed(3)}`,
+          const hasGeoId =
+            typeof geo?.id === "string" && geo.id.trim().length > 0;
+          resolvedLoc = canonicalizeLocationWithCuratedId({
+            id: hasGeoId
+              ? String(geo.id)
+              : `gps_${lat.toFixed(3)}_${lon.toFixed(3)}`,
             name: String(geo?.name || "Mevcut Konum"),
             admin1: geo?.admin1 ? String(geo.admin1) : undefined,
             district: geo?.district ? String(geo.district) : undefined,
@@ -1565,7 +1915,7 @@ export function WeatherProvider({
   }, []);
 
   const addFavorite = useCallback((rawLoc: GeoLocation) => {
-    const loc = canonicalizeStationIdentity(rawLoc);
+    const loc = canonicalizeLocationWithCuratedId(rawLoc);
     setFavorites((prev) => {
       if (
         prev.some(
@@ -1598,7 +1948,7 @@ export function WeatherProvider({
 
   const isFavorite = useCallback(
     (rawLoc: GeoLocation) => {
-      const loc = canonicalizeStationIdentity(rawLoc);
+      const loc = canonicalizeLocationWithCuratedId(rawLoc);
       return favorites.some(
         (f) => f.id === loc.id || areLocationsEquivalent(f, loc)
       );

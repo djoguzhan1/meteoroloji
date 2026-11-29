@@ -1,25 +1,44 @@
 import { describe, expect, it } from "vitest";
 import { isIcaoAllowedForProvince } from "../../lib/metar-verify";
-import { getTrCatalogByProvince } from "../../lib/provinces/catalog-1102";
+import {
+  getTrCatalogByProvince,
+  searchTrNationalCatalog
+} from "../../lib/provinces/catalog-1102";
 import { computeTrDailyClimatologyNormal } from "../../lib/provinces/climatology-1991-2020";
 import { loadProvinceCalibrationBundle } from "../../lib/provinces/emos-weights/index";
+import {
+  computeProvinceMicroclimateOffsetC,
+  computeProvinceSeaMaritimityIndex,
+  computeSubBasinEdgeDistanceKm,
+  resolveProvinceTargetMetadata,
+  solveProvinceTopographicSurface
+} from "../../lib/provinces/engine/province-cressman";
+import {
+  computeProvinceLiveVerticalProfile,
+  type ProvinceEngineSpec
+} from "../../lib/provinces/engine/province-vertical-profile";
 import { resolveProvinceCode } from "../../lib/provinces/geo-adm1-resolver";
 import { resolveProvinceElevationBandSpecs } from "../../lib/provinces/hypsometric-bands-tr81";
 import {
+  MGM_CENTER_DEM_BY_MERKEZ_ID,
   MGM_DEM_ELEVATION_REPAIR_BY_ISTNO,
   MGM_DEM_ELEVATION_REPAIR_BY_MERKEZ_ID,
+  MGM_STATION_DEM_BY_ISTNO,
   STATIC_MGM_ISTNO_OWNER_PROVINCE
 } from "../../lib/provinces/mgm-dem-repair";
 import PROVINCE_SPEC_TR_30, {
   PROVINCE_SPEC_TR_30 as NAMED_TR_30,
+  SPEC_TR_30,
   TR_30_ZAP_CILO_ALPINE_CONTRACT
 } from "../../lib/provinces/specs/tr-30";
 import PROVINCE_SPEC_TR_56, {
   PROVINCE_SPEC_TR_56 as NAMED_TR_56,
+  SPEC_TR_56,
   TR_56_BOTAN_TIGRIS_THRESHOLD_CONTRACT
 } from "../../lib/provinces/specs/tr-56";
 import PROVINCE_SPEC_TR_73, {
   PROVINCE_SPEC_TR_73 as NAMED_TR_73,
+  SPEC_TR_73,
   TR_73_VERTICAL_ESCARPMENT_CONTRACT
 } from "../../lib/provinces/specs/tr-73";
 import type {
@@ -27,6 +46,7 @@ import type {
   ProvinceSpec,
   VenturiCorridorRule
 } from "../../lib/provinces/types";
+import { evaluateSeaEffectSnow } from "../../lib/snow-and-lightning-engine";
 
 function isAngleInSector(
   deg: number,
@@ -154,7 +174,7 @@ function evaluateBarrierRegimeForSubBasin(
   return { foehnWarmingC, precipMultiplier };
 }
 
-describe("Wave 3C — REG-20 (Zap/Cilo Alpin Duvarı & Botan-Dicle Eşiği: TR-30 Hakkari, TR-56 Siirt, TR-73 Şırnak)", () => {
+describe("Wave 3C/3D — REG-20 (Zap/Cilo Alpin Duvarı & Botan-Dicle Eşiği: TR-30 Hakkari, TR-56 Siirt, TR-73 Şırnak)", () => {
   const ALL_SPECS: readonly ProvinceSpec[] = [
     PROVINCE_SPEC_TR_30,
     PROVINCE_SPEC_TR_56,
@@ -165,6 +185,9 @@ describe("Wave 3C — REG-20 (Zap/Cilo Alpin Duvarı & Botan-Dicle Eşiği: TR-3
     expect(PROVINCE_SPEC_TR_30).toBe(NAMED_TR_30);
     expect(PROVINCE_SPEC_TR_56).toBe(NAMED_TR_56);
     expect(PROVINCE_SPEC_TR_73).toBe(NAMED_TR_73);
+    expect(SPEC_TR_30).toBe(PROVINCE_SPEC_TR_30);
+    expect(SPEC_TR_56).toBe(PROVINCE_SPEC_TR_56);
+    expect(SPEC_TR_73).toBe(PROVINCE_SPEC_TR_73);
 
     for (const spec of ALL_SPECS) {
       expect(Object.isFrozen(spec)).toBe(true);
@@ -548,5 +571,608 @@ describe("Wave 3C — REG-20 (Zap/Cilo Alpin Duvarı & Botan-Dicle Eşiği: TR-3
     );
     expect(kasrikJet.active).toBe(true);
     expect(kasrikJet.speedMultiplier).toBeCloseTo(1.36, 2);
+  });
+
+  it("5. [Dalga 3D AUD-02 (a)] 3 ilde doğrudan donmuş SPEC_TR_XX.urbanHeatIsland (LTCW, LTCL, LTCV), QC/MSLP sınırları, role='plain' temizliği ve canlı Cressman merkez manşeti yalıtımı", () => {
+    // 1) Doğrudan SPEC_TR_XX.urbanHeatIsland kontratları ve donmuşluk kilitleri
+    expect(SPEC_TR_30.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 1.8,
+      referenceUrbanFraction: 0.56,
+      coldBasinAirportIcaos: ["LTCW"]
+    });
+    expect(SPEC_TR_56.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 2.1,
+      referenceUrbanFraction: 0.65,
+      coldBasinAirportIcaos: ["LTCL"]
+    });
+    expect(SPEC_TR_73.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 2.0,
+      referenceUrbanFraction: 0.62,
+      coldBasinAirportIcaos: ["LTCV"]
+    });
+
+    for (const spec of ALL_SPECS) {
+      expect(spec.urbanHeatIsland).toBeDefined();
+      expect(Object.isFrozen(spec.urbanHeatIsland)).toBe(true);
+      expect(
+        Object.isFrozen(spec.urbanHeatIsland?.coldBasinAirportIcaos)
+      ).toBe(true);
+
+      // AUD02-DEF-08: Kara içi illerde curatedSubLocations içinde role='coast' ve stencil9Points içinde role='marine_upwind' kesinlikle yasak!
+      for (const sub of spec.curatedSubLocations) {
+        expect(sub.role).not.toBe("coast");
+      }
+      for (const pt of spec.stencil9Points) {
+        expect(pt.role).not.toBe("marine_upwind");
+      }
+      expect(
+        computeProvinceSeaMaritimityIndex(spec as ProvinceEngineSpec, {
+          lat: spec.primaryCenter.lat,
+          lon: spec.primaryCenter.lon,
+          elevationM: spec.primaryCenter.demVerifiedElevationM,
+          subBasinId: spec.primaryCenter.subBasinId
+        })
+      ).toBe(0);
+    }
+
+    // 2) AUD-02 Spotlight, QC Sıcaklık ve Sibirya YB İndirgenmiş MSLP Kilitleri (AUD02-DEF-05, DEF-07, DEF-08)
+    expect(SPEC_TR_30.inversionAndWedgeSpec.deltaPressureTopHpa).toBe(700);
+    for (const b of SPEC_TR_30.directionalBarriers) {
+      expect(b.crestPressureHpa).toBeLessThanOrEqual(750);
+    }
+    expect(SPEC_TR_30.qcAndMosBounds.minPlausibleTempC).toBeLessThanOrEqual(-38);
+    expect(SPEC_TR_30.qcAndMosBounds.maxPlausibleMslpHpa).toBe(1058);
+    expect(SPEC_TR_30.stationOverrides.LTCW.subBasinId).not.toBe(
+      SPEC_TR_30.primaryCenter.subBasinId
+    );
+    expect(SPEC_TR_30.stationOverrides["18771"].subBasinId).toBe(
+      "yuksekova_gever_frost_basin"
+    );
+    expect(SPEC_TR_30.stationOverrides.LTCW.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_30.stationOverrides["18771"].excludeFromCenterHeadline).toBe(
+      true
+    );
+    expect(SPEC_TR_30.stationOverrides["17285"].excludeFromCenterHeadline).toBe(
+      false
+    );
+    expect(
+      SPEC_TR_30.barrierCouplingMatrix[SPEC_TR_30.primaryCenter.subBasinId]
+        .yuksekova_gever_frost_basin
+    ).toBeLessThanOrEqual(0.58);
+
+    expect(SPEC_TR_56.qcAndMosBounds.maxPlausibleTempC).toBeGreaterThanOrEqual(47);
+    expect(SPEC_TR_56.qcAndMosBounds.maxPlausibleMslpHpa).toBe(1056);
+    expect(SPEC_TR_56.stationOverrides.LTCL.subBasinId).not.toBe(
+      SPEC_TR_56.primaryCenter.subBasinId
+    );
+    expect(SPEC_TR_56.stationOverrides["17209"].subBasinId).toBe(
+      "kurtalan_baykan_low_corridor"
+    );
+    expect(SPEC_TR_56.stationOverrides.LTCL.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_56.stationOverrides["17209"].excludeFromCenterHeadline).toBe(
+      true
+    );
+    expect(
+      SPEC_TR_56.stationOverrides["17210"].excludeFromCenterHeadline
+    ).toBeUndefined();
+    expect(
+      SPEC_TR_56.barrierCouplingMatrix[SPEC_TR_56.primaryCenter.subBasinId]
+        .kurtalan_baykan_low_corridor
+    ).toBeLessThanOrEqual(0.58);
+
+    expect(SPEC_TR_73.qcAndMosBounds.maxPlausibleTempC).toBe(51);
+    expect(SPEC_TR_73.qcAndMosBounds.minPlausibleTempC).toBe(-36);
+    expect(SPEC_TR_73.qcAndMosBounds.maxPlausibleMslpHpa).toBe(1056.5);
+    expect(SPEC_TR_73.inversionAndWedgeSpec.basinFloorElevationM).toBe(380);
+    expect(
+      SPEC_TR_73.inversionAndWedgeSpec.basinFloorElevationM
+    ).toBeLessThanOrEqual(400);
+    expect(SPEC_TR_73.stationOverrides.LTCV.subBasinId).not.toBe(
+      SPEC_TR_73.primaryCenter.subBasinId
+    );
+    expect(SPEC_TR_73.stationOverrides["17949"].subBasinId).toBe(
+      "cizre_silopi_tigris_plain"
+    );
+    expect(SPEC_TR_73.stationOverrides.LTCV.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_73.stationOverrides["17949"].excludeFromCenterHeadline).toBe(
+      true
+    );
+    expect(
+      SPEC_TR_73.stationOverrides["17287"].excludeFromCenterHeadline
+    ).toBeUndefined();
+    expect(
+      SPEC_TR_73.barrierCouplingMatrix[SPEC_TR_73.primaryCenter.subBasinId]
+        .cizre_silopi_tigris_plain
+    ).toBeLessThanOrEqual(0.58);
+
+    // 3) Canlı Cressman Yalıtımı — TR-30 Hakkari Merkez (1727m, -4.5°C) vs Yüksekova LTCW (1950m, -29.8°C)
+    const hakkariCenterSolved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_30 as ProvinceEngineSpec,
+      target: {
+        lat: SPEC_TR_30.primaryCenter.lat,
+        lon: SPEC_TR_30.primaryCenter.lon,
+        elevationM: SPEC_TR_30.primaryCenter.demVerifiedElevationM,
+        subBasinId: SPEC_TR_30.primaryCenter.subBasinId,
+        urbanFraction: SPEC_TR_30.primaryCenter.urbanFraction
+      },
+      drivers: {
+        localHour: 4,
+        month: 1,
+        isNight: true,
+        cloudCoverPct: 5,
+        wind10mSpeedKmh: 3,
+        wind10mDirDeg: 45,
+        hasSnowpack: true
+      },
+      stations: [
+        {
+          stationId: 17285,
+          provinceCode: "TR-30",
+          lat: 37.5744,
+          lon: 43.7388,
+          elevationM: 1727,
+          tempC: -4.5,
+          snowDepthCm: 48
+        },
+        {
+          stationId: 18771,
+          provinceCode: "TR-30",
+          icaoId: "LTCW",
+          lat: 37.5503,
+          lon: 44.2381,
+          elevationM: 1950,
+          tempC: -29.8,
+          snowDepthCm: 85
+        }
+      ]
+    });
+    expect(hakkariCenterSolved).not.toBeNull();
+    expect(hakkariCenterSolved!.tempC).toBeGreaterThan(-5.5);
+
+    // LTCW soğuk havza unbias doğrulaması: referenceStationIcao='LTCW' + urbanHeatIsland > +1.4°C pozitif UHI kaçışı üretir
+    const resolvedHakkariTarget = resolveProvinceTargetMetadata(
+      SPEC_TR_30 as ProvinceEngineSpec,
+      {
+        lat: SPEC_TR_30.primaryCenter.lat,
+        lon: SPEC_TR_30.primaryCenter.lon,
+        elevationM: SPEC_TR_30.primaryCenter.demVerifiedElevationM,
+        subBasinId: SPEC_TR_30.primaryCenter.subBasinId,
+        urbanFraction: SPEC_TR_30.primaryCenter.urbanFraction
+      }
+    );
+    const ltcwToCenterUhi = computeProvinceMicroclimateOffsetC({
+      spec: SPEC_TR_30 as ProvinceEngineSpec,
+      target: resolvedHakkariTarget,
+      drivers: {
+        localHour: 4,
+        month: 1,
+        isNight: true,
+        cloudCoverPct: 5,
+        wind10mSpeedKmh: 3
+      },
+      referenceUrbanFraction: 0.18,
+      referenceStationColdPool: 0.94,
+      referenceStationIcao: "LTCW"
+    });
+    expect(ltcwToCenterUhi.uhiNocturnalOffsetC).toBeGreaterThanOrEqual(1.4);
+
+    // 4) Canlı Cressman Yalıtımı — TR-56 Siirt Merkez (895m, +6.2°C) vs LTCL/17209 (634m, -2.1°C)
+    const siirtCenterSolved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_56 as ProvinceEngineSpec,
+      target: {
+        lat: SPEC_TR_56.primaryCenter.lat,
+        lon: SPEC_TR_56.primaryCenter.lon,
+        elevationM: SPEC_TR_56.primaryCenter.demVerifiedElevationM,
+        subBasinId: SPEC_TR_56.primaryCenter.subBasinId,
+        urbanFraction: SPEC_TR_56.primaryCenter.urbanFraction
+      },
+      drivers: {
+        localHour: 5,
+        month: 1,
+        isNight: true,
+        cloudCoverPct: 8,
+        wind10mSpeedKmh: 4,
+        wind10mDirDeg: 80
+      },
+      stations: [
+        {
+          stationId: 17210,
+          provinceCode: "TR-56",
+          lat: 37.9319,
+          lon: 41.9354,
+          elevationM: 895,
+          tempC: 6.2
+        },
+        {
+          stationId: 17209,
+          provinceCode: "TR-56",
+          icaoId: "LTCL",
+          lat: 37.9789,
+          lon: 41.8404,
+          elevationM: 634,
+          tempC: -2.1
+        },
+        {
+          stationId: 17284,
+          provinceCode: "TR-72",
+          icaoId: "LTCJ",
+          lat: 37.929,
+          lon: 41.1166,
+          elevationM: 555,
+          tempC: -4.8
+        }
+      ]
+    });
+    expect(siirtCenterSolved).not.toBeNull();
+    expect(siirtCenterSolved!.rejectedCrossBorderCount).toBe(1);
+    expect(siirtCenterSolved!.tempC).toBeGreaterThan(5.6);
+
+    // 5) Canlı Cressman Yalıtımı & Ekstrem QC Kabulü — TR-73 Şırnak Merkez (1350m, -2.4°C) vs LTCV (+9.2°C),
+    //    Cizre (+49.1°C rekor kabulü) ve Beytüşşebap/Kato (-34.2°C alpin kış kabulü)
+    const sirnakWinterCenter = solveProvinceTopographicSurface({
+      spec: SPEC_TR_73 as ProvinceEngineSpec,
+      target: {
+        lat: SPEC_TR_73.primaryCenter.lat,
+        lon: SPEC_TR_73.primaryCenter.lon,
+        elevationM: SPEC_TR_73.primaryCenter.demVerifiedElevationM,
+        subBasinId: SPEC_TR_73.primaryCenter.subBasinId,
+        urbanFraction: SPEC_TR_73.primaryCenter.urbanFraction
+      },
+      drivers: {
+        localHour: 3,
+        month: 1,
+        isNight: true,
+        cloudCoverPct: 15,
+        wind10mSpeedKmh: 6,
+        wind10mDirDeg: 70,
+        hasSnowpack: true
+      },
+      stations: [
+        {
+          stationId: 17287,
+          provinceCode: "TR-73",
+          lat: 37.5209,
+          lon: 42.4523,
+          elevationM: 1350,
+          tempC: -2.4,
+          snowDepthCm: 28
+        },
+        {
+          stationId: 17949,
+          provinceCode: "TR-73",
+          icaoId: "LTCV",
+          lat: 37.3639,
+          lon: 42.0597,
+          elevationM: 621,
+          tempC: 9.2
+        },
+        {
+          stationId: 18342,
+          provinceCode: "TR-73",
+          lat: 37.5756,
+          lon: 43.1608,
+          elevationM: 1450,
+          tempC: -34.2,
+          snowDepthCm: 110
+        }
+      ]
+    });
+    expect(sirnakWinterCenter).not.toBeNull();
+    expect(sirnakWinterCenter!.acceptedStationCount).toBe(3); // -34.2°C elenmez!
+    expect(sirnakWinterCenter!.tempC).toBeLessThan(-1.5);
+    expect(sirnakWinterCenter!.tempC).toBeGreaterThan(-4.0);
+
+    const cizreRecordHeatSolved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_73 as ProvinceEngineSpec,
+      target: {
+        lat: 37.3326,
+        lon: 42.2027,
+        elevationM: 377
+      },
+      drivers: {
+        localHour: 15,
+        month: 7,
+        isNight: false,
+        cloudCoverPct: 0,
+        wind10mSpeedKmh: 12,
+        wind10mDirDeg: 190
+      },
+      stations: [
+        {
+          stationId: 17950,
+          provinceCode: "TR-73",
+          lat: 37.3326,
+          lon: 42.2027,
+          elevationM: 400,
+          tempC: 49.1
+        },
+        {
+          stationId: 17287,
+          provinceCode: "TR-73",
+          lat: 37.5209,
+          lon: 42.4523,
+          elevationM: 1350,
+          tempC: 37.2
+        }
+      ]
+    });
+    expect(cizreRecordHeatSolved).not.toBeNull();
+    expect(cizreRecordHeatSolved!.acceptedStationCount).toBe(2);
+    expect(cizreRecordHeatSolved!.tempC).toBeGreaterThan(48.5);
+  });
+
+  it("6. [Dalga 3D (b)] TR_NATIONAL_CATALOG alt-havza çözümlemesi: Hakkari üçlüsü (Çukurca 18234 / Şemdinli 17815 / Derecik 761–820m / Yüksekova / Mergabütan), Siirt (Kurtalan vs Pervari/Tillo) ve Şırnak (Cizre 377–400m vs Beytüşşebap/Uludere)", () => {
+    const EXPECTED_CATALOG_SUBBASINS: Record<string, Record<string, string>> = {
+      "TR-30": {
+        Hakkari: "hakkari_zap_steep_slope",
+        "Hakkari Merkez": "hakkari_zap_steep_slope",
+        Yüksekova: "yuksekova_gever_frost_basin",
+        Çukurca: "cukurca_derecik_semdinli_troughs",
+        Şemdinli: "cukurca_derecik_semdinli_troughs",
+        Derecik: "cukurca_derecik_semdinli_troughs",
+        "Mergabütan Kayak Merkezi": "cilo_sat_mergabutan_glacial_wall"
+      },
+      "TR-56": {
+        Siirt: "siirt_botan_threshold_terrace",
+        "Siirt Merkez": "siirt_botan_threshold_terrace",
+        Kurtalan: "kurtalan_baykan_low_corridor",
+        Baykan: "kurtalan_baykan_low_corridor",
+        Tillo: "sirvan_tillo_eruh_mid_escarpment",
+        Şirvan: "sirvan_tillo_eruh_mid_escarpment",
+        Eruh: "sirvan_tillo_eruh_mid_escarpment",
+        Pervari: "pervari_herekol_alpine_wall"
+      },
+      "TR-73": {
+        Şırnak: "sirnak_cudi_namaz_ridge",
+        "Şırnak Merkez": "sirnak_cudi_namaz_ridge",
+        Cizre: "cizre_silopi_tigris_plain",
+        Silopi: "cizre_silopi_tigris_plain",
+        İdil: "idil_guclukonak_basalt_step",
+        Güçlükonak: "idil_guclukonak_basalt_step",
+        Uludere: "uludere_beytussebap_alpine_snow",
+        Beytüşşebap: "uludere_beytussebap_alpine_snow"
+      }
+    };
+
+    const SPEC_MAP: Record<string, ProvinceSpec> = {
+      "TR-30": SPEC_TR_30,
+      "TR-56": SPEC_TR_56,
+      "TR-73": SPEC_TR_73
+    };
+
+    for (const code of ["TR-30", "TR-56", "TR-73"] as const) {
+      const spec = SPEC_MAP[code];
+      const entries = getTrCatalogByProvince(code);
+      expect(entries.length).toBe(
+        Object.keys(EXPECTED_CATALOG_SUBBASINS[code]).length
+      );
+
+      for (const entry of entries) {
+        const expectedSb = EXPECTED_CATALOG_SUBBASINS[code][entry.name];
+        expect(
+          expectedSb,
+          `Missing expected sub-basin mapping for ${code} / ${entry.name}`
+        ).toBeDefined();
+
+        const resolved = resolveProvinceTargetMetadata(
+          spec as ProvinceEngineSpec,
+          {
+            lat: entry.lat,
+            lon: entry.lon,
+            elevationM: entry.elevationM
+          }
+        );
+        expect(
+          resolved.subBasinId,
+          `${code} ${entry.name} (${entry.elevationM}m) resolved to ${resolved.subBasinId}`
+        ).toBe(expectedSb);
+
+        const matchedDef = spec.subBasins.find((sb) => sb.id === expectedSb)!;
+        expect(
+          computeSubBasinEdgeDistanceKm(
+            entry.lat,
+            entry.lon,
+            matchedDef.polygonOrBbox
+          )
+        ).toBe(0);
+      }
+    }
+
+    // Hakkari Üçlüsü & Arama Doğrulaması (provinceHint ile onarılmış istasyon ayrımı!)
+    const cukurcaHit = searchTrNationalCatalog("Çukurca", {
+      provinceHint: "TR-30",
+      limit: 3
+    })[0];
+    const semdinliHit = searchTrNationalCatalog("Şemdinli", {
+      provinceHint: "TR-30",
+      limit: 3
+    })[0];
+    const derecikHit = searchTrNationalCatalog("Derecik", {
+      provinceHint: "TR-30",
+      limit: 3
+    })[0];
+    const yuksekovaHit = searchTrNationalCatalog("Yüksekova", {
+      provinceHint: "TR-30",
+      limit: 3
+    })[0];
+    const mergabutanHit = searchTrNationalCatalog("Mergabütan Kayak Merkezi", {
+      provinceHint: "TR-30",
+      limit: 3
+    })[0];
+
+    expect(cukurcaHit?.mgmSondurumIstNo).toBe(18234);
+    expect(cukurcaHit?.elevationM).toBe(1310);
+    expect(semdinliHit?.mgmSondurumIstNo).toBe(17815);
+    expect(semdinliHit?.elevationM).toBe(1316);
+    expect(derecikHit?.mgmSondurumIstNo).toBeUndefined(); // 18234 klon hatasından tamamen arındırıldı!
+    expect(derecikHit?.mgmGunlukIstNo).toBe(93005);
+    expect(MGM_CENTER_DEM_BY_MERKEZ_ID[93005]).toBe(761);
+    expect(yuksekovaHit?.mgmSondurumIstNo).toBe(17920);
+    expect(mergabutanHit?.mgmSondurumIstNo).toBe(19909);
+
+    // Derecik 820m ve Cizre 377m açık hedef problarının alt-havza çözümlemesi
+    const derecik820Meta = resolveProvinceTargetMetadata(
+      SPEC_TR_30 as ProvinceEngineSpec,
+      { lat: 37.0686, lon: 44.3164, elevationM: 820 }
+    );
+    expect(derecik820Meta.subBasinId).toBe("cukurca_derecik_semdinli_troughs");
+
+    const cizre377Meta = resolveProvinceTargetMetadata(
+      SPEC_TR_73 as ProvinceEngineSpec,
+      { lat: 37.3326, lon: 42.2027, elevationM: 377 }
+    );
+    const beytussebapMeta = resolveProvinceTargetMetadata(
+      SPEC_TR_73 as ProvinceEngineSpec,
+      { lat: 37.5756, lon: 43.1608, elevationM: 1450 }
+    );
+    expect(cizre377Meta.subBasinId).toBe("cizre_silopi_tigris_plain");
+    expect(beytussebapMeta.subBasinId).toBe("uludere_beytussebap_alpine_snow");
+    expect(
+      SPEC_TR_73.barrierCouplingMatrix[cizre377Meta.subBasinId][
+        beytussebapMeta.subBasinId
+      ]
+    ).toBe(0.04);
+
+    // Siirt Kurtalan (730m alt ova) vs Pervari (1440m Doğu Toros alpin yamaç) kuplaj ayrımı
+    const kurtalanHit = searchTrNationalCatalog("Kurtalan", {
+      provinceHint: "TR-56",
+      limit: 3
+    })[0];
+    const pervariHit = searchTrNationalCatalog("Pervari", {
+      provinceHint: "TR-56",
+      limit: 3
+    })[0];
+    expect(kurtalanHit?.mgmSondurumIstNo).toBe(18338);
+    expect(pervariHit?.mgmSondurumIstNo).toBe(18339);
+    expect(
+      SPEC_TR_56.barrierCouplingMatrix.kurtalan_baykan_low_corridor
+        .pervari_herekol_alpine_wall
+    ).toBe(0.12);
+  });
+
+  it("7. [Dalga 3D (c)] MGM_STATION_DEM_BY_ISTNO %100 birebir DEM paritesi ve 360° tam rüzgar gülünde sıfır sahte DEK kanıtı", () => {
+    const SPEC_BY_CODE: Record<string, ProvinceSpec> = {
+      "TR-30": SPEC_TR_30,
+      "TR-56": SPEC_TR_56,
+      "TR-73": SPEC_TR_73
+    };
+
+    // 1) stationOverrides içindeki tüm sayısal istasyonlar MGM_STATION_DEM_BY_ISTNO ile birebir aynı DEM'e sahiptir
+    for (const spec of ALL_SPECS) {
+      for (const [key, ov] of Object.entries(spec.stationOverrides)) {
+        const numericId = Number(ov.stationId);
+        if (Number.isFinite(numericId)) {
+          expect(
+            MGM_STATION_DEM_BY_ISTNO[numericId],
+            `${spec.provinceCode} station ${key} (${numericId}) missing in MGM_STATION_DEM_BY_ISTNO`
+          ).toBeDefined();
+          expect(
+            ov.demElevationM,
+            `${spec.provinceCode} station ${key} DEM mismatch`
+          ).toBe(MGM_STATION_DEM_BY_ISTNO[numericId]);
+        }
+      }
+    }
+
+    // Havalimanı ICAO kayıtları sayısal MGM ikizlerinin DEM değerleriyle birebir eşleşir
+    expect(SPEC_TR_30.stationOverrides.LTCW.demElevationM).toBe(
+      MGM_STATION_DEM_BY_ISTNO[18771]
+    );
+    expect(SPEC_TR_56.stationOverrides.LTCL.demElevationM).toBe(
+      MGM_STATION_DEM_BY_ISTNO[17209]
+    );
+    expect(SPEC_TR_73.stationOverrides.LTCV.demElevationM).toBe(
+      MGM_STATION_DEM_BY_ISTNO[17949]
+    );
+
+    // MGM_STATION_DEM_BY_ISTNO + STATIC_MGM_ISTNO_OWNER_PROVINCE içindeki tüm TR-30 / TR-56 / TR-73 istasyonları kapsanır
+    for (const [istStr, ownerCode] of Object.entries(
+      STATIC_MGM_ISTNO_OWNER_PROVINCE
+    )) {
+      if (ownerCode !== "TR-30" && ownerCode !== "TR-56" && ownerCode !== "TR-73") {
+        continue;
+      }
+      const istNo = Number(istStr);
+      const demM = MGM_STATION_DEM_BY_ISTNO[istNo];
+      if (demM !== undefined && demM > 0) {
+        const spec = SPEC_BY_CODE[ownerCode];
+        expect(
+          spec.stationOverrides[istStr],
+          `${ownerCode} missing stationOverride for DEM-verified istNo ${istStr} (${demM}m)`
+        ).toBeDefined();
+        expect(spec.stationOverrides[istStr].demElevationM).toBe(demM);
+      }
+    }
+
+    // 2) 360° tam rüzgar gülünde (her 5°'de bir) kış kutup atağı altında sıfır sahte DEK / su hortumu!
+    for (const spec of ALL_SPECS) {
+      expect(spec.aridAndSevereDrivers.coastalWaterspoutSusceptibility).toBe(0);
+
+      for (const wb of spec.waterBodies) {
+        expect(wb.kind).toBe("fresh_lake");
+        expect(wb.useOpenMeteoMarineApi).toBe(false);
+        expect(wb.convectiveInstabilityUpperHpa).toBe(850);
+        expect(wb.effectiveFetchKm).toBeLessThanOrEqual(22);
+      }
+
+      const probeTargets = [
+        {
+          lat: spec.primaryCenter.lat,
+          lon: spec.primaryCenter.lon
+        },
+        {
+          lat: spec.curatedSubLocations[0].lat,
+          lon: spec.curatedSubLocations[0].lon
+        }
+      ];
+
+      for (const pt of probeTargets) {
+        for (let dir = 0; dir < 360; dir += 5) {
+          const dek = evaluateSeaEffectSnow({
+            lat: pt.lat,
+            lon: pt.lon,
+            provinceCode: spec.provinceCode,
+            waterBodies: spec.waterBodies,
+            temp850hPa: -14,
+            temp700hPa: -22,
+            surfaceTempC: -2,
+            windSpeedKmh: 32,
+            windDirDeg: dir,
+            precipMmHr: 1.5,
+            month: 1
+          });
+          expect(
+            dek.status,
+            `False DEK at ${spec.provinceCode} dir=${dir}°`
+          ).toBe("none");
+        }
+      }
+
+      const liveProf = computeProvinceLiveVerticalProfile({
+        spec: spec as ProvinceEngineSpec,
+        isNight: true,
+        cloudCoverPct: 80,
+        wind10mSpeedKmh: 28,
+        wind10mDirDeg: 330,
+        wind850SpeedKmh: 40,
+        wind850DirDeg: 330,
+        temp850C: -14,
+        temp700C: -22,
+        surfaceTempC: -2,
+        precipMmHr: 1.5,
+        month: 1,
+        stations: [
+          {
+            stationId: spec.primaryCenter.mgmIstNo,
+            provinceCode: spec.provinceCode,
+            lat: spec.primaryCenter.lat,
+            lon: spec.primaryCenter.lon,
+            elevationM: spec.primaryCenter.demVerifiedElevationM,
+            tempC: -2
+          }
+        ]
+      });
+      expect(liveProf.waterBodyRegime.dekStatus).toBe("none");
+    }
   });
 });

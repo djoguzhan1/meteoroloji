@@ -1,12 +1,30 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
-import type { ProvinceSpec } from "../types";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
+import type {
+  ProvinceCustomColumnPhysicsAdjustment,
+  ProvinceCustomColumnPhysicsContext,
+  ProvinceSpec
+} from "../types";
 
 const CLIM_TR_29 = TR81_CLIMATOLOGY_1991_2020["TR-29"];
 const HYPSO_TR_29 = TR81_HYPSOMETRIC_PROFILES["TR-29"];
 
+function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function isSectorMatch(deg: number, sector: { fromDeg: number; toDeg: number }): boolean {
+  const d = ((deg % 360) + 360) % 360;
+  if (sector.fromDeg <= sector.toDeg) {
+    return d >= sector.fromDeg && d <= sector.toDeg;
+  }
+  return d >= sector.fromDeg || d <= sector.toDeg;
+}
+
 /**
- * ATMOS v5.0 — Wave 3B (REG-12) Bespoke Microclimate Spec: TR-29 Gümüşhane
+ * ATMOS v5.0 — Wave 3B/3C (REG-12) Bespoke Microclimate Spec: TR-29 Gümüşhane
  *
  * Fiziksel ve Sinoptik Kilitler:
  *  1. Zigana (2.032 m geçit / 2.550 m sırt) & Soğanlı Dağları Güney Yağış Gölgesi:
@@ -28,6 +46,176 @@ export const TR_29_BESPOKE_META = Object.freeze({
   allowedMetarIcaos: Object.freeze([] as const),
   forbiddenCoastalAndNeighborIcaos: Object.freeze(["LTCG", "LTCD", "LTCE", "LTCB"] as const)
 });
+
+/**
+ * Canlı kolon fiziği kancası (`SPEC_TR_29.customColumnPhysicsHook`):
+ *  - Zigana / Kalkanlı duvarı arkasındaki Harşit vadisinde (`Torul, Gümüşhane 1000–1250 m`, `Kürtün 739 m`)
+ *    kuzeyli (`310°–45°`) Karadeniz cephelerinde belirgin yağış gölgesi (`precipMultiplier < 0.72`, `0.42..0.68`)
+ *    ve güneyli (`155°–235°`) akışta geçit-vadi kanalize rüzgâr ivmesi
+ *  - `Zigana Geçidi / Kayak 2050m` ve `Süleymaniye / Abdal Musa` sırtında yoğun tipi ve kar sınırı düşüşü
+ *    (`precipMultiplier: 1.22..1.56`, `snowLineDeltaM: -160..-320 m`)
+ *  - `Kelkit / Şiran / Köse` (`1450–1720 m`) yüksek kuru iç karasal don platosunda çift kademeli yağış gölgesi
+ *    ve ayaz çökmesi (`GUMUSHANE_KELKIT_KOSE_FROST_PLATEAU`)
+ */
+export function evaluateGumushaneCustomColumnPhysics(
+  ctx: ProvinceCustomColumnPhysicsContext
+): ProvinceCustomColumnPhysicsAdjustment | null {
+  const w850Safe = Number.isFinite(ctx.wind850SpeedKmh) ? ctx.wind850SpeedKmh : 0;
+  const w10Safe = Number.isFinite(ctx.wind10mSpeedKmh) ? ctx.wind10mSpeedKmh : 0;
+  const synopticDirDeg = w850Safe >= 8 ? ctx.wind850DirDeg : ctx.wind10mDirDeg;
+  const effWindKmh = Math.max(w850Safe, w10Safe * 1.35);
+
+  const isZiganaAlpine =
+    ctx.subBasinId === "zigana_soganli_abdalmusa_alpine" ||
+    (!ctx.subBasinId && ctx.targetElevationM >= 1800);
+
+  const isKelkitDryPlateau =
+    ctx.subBasinId === "kelkit_siran_kose_dry_plateau" ||
+    (!ctx.subBasinId &&
+      !isZiganaAlpine &&
+      (ctx.targetLat <= 40.34 || ctx.targetElevationM >= 1430));
+
+  const isHarsitValley =
+    ctx.subBasinId === "gumushane_harsit_orchard_valley" ||
+    ctx.subBasinId === "kurtun_torul_lower_harsit" ||
+    (!isZiganaAlpine && !isKelkitDryPlateau);
+
+  // 1) Kuzeyli (`310°–45°`) Karadeniz Cephe Girişi: Zigana Sırt Tipisi vs Harşit & Kelkit Gölgesi
+  const isNortherlyBlackSea =
+    isSectorMatch(synopticDirDeg, { fromDeg: 310, toDeg: 45 }) ||
+    isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 315, toDeg: 40 });
+
+  if (isNortherlyBlackSea && effWindKmh >= 14) {
+    const windRamp = clamp((effWindKmh - 14) / 40, 0.15, 1.0);
+
+    if (isZiganaAlpine) {
+      const precipMultiplier = clamp(1.22 + 0.34 * windRamp, 1.22, 1.56);
+      const crestCoolC = -clamp(0.8 + 1.4 * windRamp, 0.8, 2.2);
+      const snowLineDeltaM = -Math.round(clamp(160 + 160 * windRamp, 160, 320));
+
+      return {
+        tempDeltaC: Number(crestCoolC.toFixed(3)),
+        rhDeltaPct: Number(clamp(5 + 9 * windRamp, 5, 14).toFixed(2)),
+        precipMultiplier: Number(precipMultiplier.toFixed(3)),
+        windSpeedMultiplier: Number(clamp(1.16 + 0.22 * windRamp, 1.16, 1.38).toFixed(3)),
+        windGustMultiplier: Number(clamp(1.24 + 0.28 * windRamp, 1.24, 1.52).toFixed(3)),
+        snowLineDeltaM,
+        regimeTag: "GUMUSHANE_ZIGANA_CREST_BLIZZARD"
+      };
+    }
+
+    if (isHarsitValley) {
+      const isInnerHarsit =
+        ctx.subBasinId === "gumushane_harsit_orchard_valley" ||
+        ctx.targetElevationM >= 980;
+      const baseShadow = isInnerHarsit ? 0.62 : 0.68;
+      const precipMultiplier = clamp(baseShadow - 0.18 * windRamp, 0.42, 0.68);
+      const downslopeWarmC = clamp(0.7 + 1.6 * windRamp, 0.7, 2.3);
+      const rhDropPct = -clamp(8 + 14 * windRamp, 8, 22);
+      const dewDropC = -clamp(0.8 + 1.6 * windRamp, 0.8, 2.4);
+
+      return {
+        tempDeltaC: Number(downslopeWarmC.toFixed(3)),
+        dewPointDeltaC: Number(dewDropC.toFixed(3)),
+        rhDeltaPct: Number(rhDropPct.toFixed(2)),
+        precipMultiplier: Number(precipMultiplier.toFixed(3)),
+        snowLineDeltaM: 140,
+        regimeTag: "GUMUSHANE_HARSIT_ZIGANA_RAIN_SHADOW"
+      };
+    }
+
+    // Kelkit / Şiran / Köse kuru iç plato: çift kademeli yağış gölgesi + karasal soğuk hava
+    const isColdSeasonOrAir =
+      ctx.month <= 4 ||
+      ctx.month >= 11 ||
+      (ctx.temp850C !== null && ctx.temp850C <= 2.0) ||
+      ctx.temp2mC <= 3.5;
+    const kelkitTempDeltaC = isColdSeasonOrAir
+      ? -clamp(0.6 + 1.1 * windRamp + (ctx.hasSnowpack ? 0.7 : 0), 0.6, 2.4)
+      : 0.3;
+
+    return {
+      tempDeltaC: Number(kelkitTempDeltaC.toFixed(3)),
+      rhDeltaPct: Number((-clamp(6 + 10 * windRamp, 6, 16)).toFixed(2)),
+      precipMultiplier: Number(clamp(0.56 - 0.18 * windRamp, 0.38, 0.58).toFixed(3)),
+      ...(isColdSeasonOrAir ? { snowLineDeltaM: -180 } : {}),
+      regimeTag: "GUMUSHANE_KELKIT_CONTINENTAL_SHADOW"
+    };
+  }
+
+  // 2) Güneyli (`155°–235°`) Harşit Vadisi & Zigana Geçidi Kanalize Rüzgâr Akışı
+  const isSoutherlyPassFlow =
+    isSectorMatch(synopticDirDeg, { fromDeg: 155, toDeg: 235 }) ||
+    isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 155, toDeg: 235 });
+
+  if (isSoutherlyPassFlow && effWindKmh >= 16) {
+    const windRamp = clamp((effWindKmh - 16) / 38, 0.2, 1.0);
+
+    if (isZiganaAlpine) {
+      return {
+        precipMultiplier: Number(clamp(1.06 + 0.16 * windRamp, 1.06, 1.22).toFixed(3)),
+        windSpeedMultiplier: Number(clamp(1.2 + 0.22 * windRamp, 1.2, 1.42).toFixed(3)),
+        windGustMultiplier: Number(clamp(1.3 + 0.28 * windRamp, 1.3, 1.58).toFixed(3)),
+        regimeTag: "GUMUSHANE_ZIGANA_PASS_SOUTH_JET"
+      };
+    }
+
+    if (isHarsitValley) {
+      return {
+        tempDeltaC: Number(clamp(0.6 + 1.4 * windRamp, 0.6, 2.0).toFixed(3)),
+        rhDeltaPct: Number((-clamp(5 + 10 * windRamp, 5, 15)).toFixed(2)),
+        windSpeedMultiplier: Number(clamp(1.16 + 0.2 * windRamp, 1.16, 1.36).toFixed(3)),
+        windGustMultiplier: Number(clamp(1.24 + 0.26 * windRamp, 1.24, 1.5).toFixed(3)),
+        regimeTag: "GUMUSHANE_HARSIT_ZIGANA_CHANNELED_SOUTH"
+      };
+    }
+  }
+
+  // 3) Kelkit / Şiran / Köse İç Karasal Don Platosu vs Korunaklı Harşit Gece Enversiyonu
+  if (
+    ctx.isNight &&
+    ctx.cloudCoverPct <= 50 &&
+    ctx.wind10mSpeedKmh <= 15 &&
+    ctx.precipMmHr < 0.08
+  ) {
+    if (isKelkitDryPlateau) {
+      const clearFactor = clamp(1 - ctx.cloudCoverPct / 60, 0.35, 1.0);
+      const calmFactor = clamp(1 - ctx.wind10mSpeedKmh / 18, 0.25, 1.0);
+      const snowAlbedoC = ctx.hasSnowpack ? 2.1 : 0;
+      const frostDropC = -clamp(
+        1.8 + 2.4 * clearFactor * calmFactor + snowAlbedoC,
+        1.8,
+        5.8
+      );
+
+      return {
+        tempDeltaC: Number(frostDropC.toFixed(3)),
+        rhDeltaPct: Number(clamp(6 + Math.abs(frostDropC) * 2.4, 6, 18).toFixed(2)),
+        windSpeedMultiplier: 0.78,
+        snowLineDeltaM: -220,
+        regimeTag: "GUMUSHANE_KELKIT_KOSE_FROST_PLATEAU"
+      };
+    }
+
+    if (isHarsitValley && ctx.cloudCoverPct <= 40 && ctx.wind10mSpeedKmh <= 12) {
+      const clearFactor = clamp(1 - ctx.cloudCoverPct / 50, 0.3, 1.0);
+      const valleyCoolC = -clamp(
+        1.0 + 1.1 * clearFactor + (ctx.hasSnowpack ? 0.9 : 0),
+        1.0,
+        2.9
+      );
+
+      return {
+        tempDeltaC: Number(valleyCoolC.toFixed(3)),
+        rhDeltaPct: Number(clamp(5 + Math.abs(valleyCoolC) * 2.2, 5, 13).toFixed(2)),
+        windSpeedMultiplier: 0.85,
+        regimeTag: "GUMUSHANE_HARSIT_VALLEY_INVERSION"
+      };
+    }
+  }
+
+  return null;
+}
 
 const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
   provinceCode: "TR-29",
@@ -137,7 +325,7 @@ const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
     {
       id: "zigana_soganli_abdalmusa_alpine",
       labelTr: "Zigana Geçidi/Kayak (2.032–2.050m) – Soğanlı – Abdal Musa (3.331m) Alpin Kar Sırtı",
-      polygonOrBbox: { minLat: 40.38, maxLat: 40.8372, minLon: 38.95, maxLon: 40.10 },
+      polygonOrBbox: { minLat: 40.38, maxLat: 40.8372, minLon: 38.95, maxLon: 40.1 },
       elevationRangeM: [1800, 3331],
       defaultZone: "alpine_summit",
       defaultUrbanFraction: 0.02
@@ -154,7 +342,7 @@ const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
       kurtun_torul_lower_harsit: 0.72,
       gumushane_harsit_orchard_valley: 1.0,
       kelkit_siran_kose_dry_plateau: 0.38,
-      zigana_soganli_abdalmusa_alpine: 0.40
+      zigana_soganli_abdalmusa_alpine: 0.4
     },
     kelkit_siran_kose_dry_plateau: {
       kurtun_torul_lower_harsit: 0.24,
@@ -164,7 +352,7 @@ const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
     },
     zigana_soganli_abdalmusa_alpine: {
       kurtun_torul_lower_harsit: 0.42,
-      gumushane_harsit_orchard_valley: 0.40,
+      gumushane_harsit_orchard_valley: 0.4,
       kelkit_siran_kose_dry_plateau: 0.32,
       zigana_soganli_abdalmusa_alpine: 1.0
     }
@@ -175,7 +363,7 @@ const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
       nameTr: "Gümüşhane Merkez WMO (Harşit Vadisi 1.216m)",
       lat: 40.4598,
       lon: 39.4653,
-      demElevationM: 1216,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17088],
       subBasinId: "gumushane_harsit_orchard_valley",
       urbanFraction: 0.42,
       coldPoolSusceptibility: 0.58,
@@ -186,7 +374,7 @@ const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
       nameTr: "Kürtün Alt Harşit",
       lat: 40.6825,
       lon: 39.1456,
-      demElevationM: 739,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18226],
       subBasinId: "kurtun_torul_lower_harsit",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.44,
@@ -198,10 +386,10 @@ const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
       nameTr: "Torul",
       lat: 40.5686,
       lon: 39.2989,
-      demElevationM: 1009,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18227],
       subBasinId: "kurtun_torul_lower_harsit",
       urbanFraction: 0.28,
-      coldPoolSusceptibility: 0.50,
+      coldPoolSusceptibility: 0.5,
       verticalStratumRole: "basin_floor",
       excludeFromCenterHeadline: true
     },
@@ -210,7 +398,7 @@ const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
       nameTr: "Kelkit Kuru Yüksek Ova",
       lat: 40.1506,
       lon: 39.4361,
-      demElevationM: 1474,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18228],
       subBasinId: "kelkit_siran_kose_dry_plateau",
       urbanFraction: 0.34,
       coldPoolSusceptibility: 0.84,
@@ -222,9 +410,9 @@ const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
       nameTr: "Köse Yüksek Çanak",
       lat: 40.2217,
       lon: 39.6578,
-      demElevationM: 1635,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18564],
       subBasinId: "kelkit_siran_kose_dry_plateau",
-      urbanFraction: 0.20,
+      urbanFraction: 0.2,
       coldPoolSusceptibility: 0.88,
       verticalStratumRole: "mid_slope",
       excludeFromCenterHeadline: true
@@ -234,7 +422,7 @@ const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
       nameTr: "Şiran",
       lat: 40.1856,
       lon: 39.1289,
-      demElevationM: 1464,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18565],
       subBasinId: "kelkit_siran_kose_dry_plateau",
       urbanFraction: 0.26,
       coldPoolSusceptibility: 0.78,
@@ -246,7 +434,7 @@ const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
       nameTr: "Zigana Kayak Merkezi (2.044–2.050m)",
       lat: 40.6413,
       lon: 39.4037,
-      demElevationM: 2044,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17696],
       subBasinId: "zigana_soganli_abdalmusa_alpine",
       urbanFraction: 0.01,
       coldPoolSusceptibility: 0.16,
@@ -258,7 +446,7 @@ const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
       nameTr: "Süleymaniye Kayak Merkezi (2.227m)",
       lat: 40.4273,
       lon: 39.4406,
-      demElevationM: 2227,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18920],
       subBasinId: "zigana_soganli_abdalmusa_alpine",
       urbanFraction: 0.01,
       coldPoolSusceptibility: 0.18,
@@ -333,7 +521,7 @@ const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
         windFromSectorDeg: { fromDeg: 315, toDeg: 40 },
         minOnshoreOrUpslopeSpeedMs: 5.5,
         coastalFrictionalConvergenceBoost: 0.12,
-        maxPrecipMultiplierCap: 1.50
+        maxPrecipMultiplierCap: 1.5
       }
     }
   ],
@@ -374,7 +562,7 @@ const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
     },
     persistentStratusLock: {
       enabled: true,
-      daytimeSolarDampingFactor: 0.30
+      daytimeSolarDampingFactor: 0.3
     }
   },
   aridAndSevereDrivers: {
@@ -462,10 +650,17 @@ const RAW_PROVINCE_SPEC_TR_29: ProvinceSpec = {
     minPlausibleMslpHpa: 982,
     maxPlausibleMslpHpa: 1048,
     kalmanTempBiasCapC: 7.5
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 1.8,
+    referenceUrbanFraction: 0.42,
+    coldBasinAirportIcaos: TR_29_BESPOKE_META.allowedMetarIcaos
+  }),
+  customColumnPhysicsHook: evaluateGumushaneCustomColumnPhysics
 };
 
-export const PROVINCE_SPEC_TR_29: ProvinceSpec = Object.freeze(RAW_PROVINCE_SPEC_TR_29);
+export const SPEC_TR_29: ProvinceSpec = Object.freeze<ProvinceSpec>(RAW_PROVINCE_SPEC_TR_29);
+export const PROVINCE_SPEC_TR_29: ProvinceSpec = SPEC_TR_29;
 
 /**
  * Kuzeyli Karadeniz sisteminde (`345°`) Zigana Kayak Merkezi (`2.050m`) yoğun kar alırken,

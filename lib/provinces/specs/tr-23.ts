@@ -11,20 +11,25 @@ export const TR_23_CALIBRATION_ANCHOR_META = Object.freeze({
   wmoStationId: "17202",
   mgmRegionalCenterIstNo: 17201,
   allowedMetarIcaos: Object.freeze(["LTCA"] as const),
+  coldBasinAirportIcaos: Object.freeze(["LTCA"] as const),
   freshwaterBodiesOnly: true,
   openSeaDekAllowed: false
 });
 
 /**
  * Wave 3C (REG-16) — `TR-23` Elazığ Bespoke Physical & Microclimatic Specification:
- *  - Uluova / Elazığ Tectonic Depression Plain (`~881–1,067 m`, WMO `17202` / `LTCA` & MGM `17201`):
- *    Ringed by Harput plateau (`1,450 m`) to the north and Hazarbaba/Güneydoğu Toroslar (`2,347 m`) to the south,
- *    forming strong winter nocturnal radiation inversions and valley fog.
- *  - Keban Dam Reservoir (`845 m`, `fresh_lake`, `effectiveFetchKm: 20 < 25`) & Lake Hazar (`1,248 m`, `fresh_lake`,
- *    `effectiveFetchKm: 18 < 25`): Provide real winter thermal moderation (+1.4..+2.2°C frost buffering) and
- *    reservoir steam-fog around Keban, Ağın, Uluova, and Sivrice while STRICTLY NEVER triggering open-sea DEK!
- *  - Hazarbaba Ski Center (`2,347 m`, `18589`) & Maden–Ergani Southeastern Moisture Corridor (`17846` Maden):
- *    Channels warm, moist Mesopotamian/Tigris inflow (`135°–205°`) into intense upslope rain/snow on Hazarbaba.
+ *  - Harput Foothill Urban Center (`989–1,020 m`, MGM `17201` & catalog center) vs. Uluova Tectonic
+ *    Depression Floor (`882–892 m`, WMO `17202` / `LTCA`): Ringed by Harput plateau (`1,450 m`) to the
+ *    north and Hazarbaba/Güneydoğu Toroslar (`2,347 m`) to the south, forming strong winter nocturnal
+ *    radiation inversions and valley fog on the Uluova floor (`coldBasinAirportIcaos: ["LTCA"]`,
+ *    `excludeFromCenterHeadline: true`).
+ *  - Keban Dam Reservoir (`845 m`, `fresh_lake`, `convectiveInstabilityUpperHpa: 850`, `effectiveFetchKm: 20 <= 22`)
+ *    & Lake Hazar (`1,248 m`, `fresh_lake`, `convectiveInstabilityUpperHpa: 850`, `effectiveFetchKm: 18 <= 22`):
+ *    Provide real winter thermal moderation and shallow reservoir steam-fog (`fog_stratus`) around Keban,
+ *    Ağın, Uluova, and Sivrice while STRICTLY NEVER triggering open-sea or lake-effect DEK!
+ *  - Hazarbaba Ski Center (`2,347 m`, `18589` at `2,075 m`) & Maden–Ergani Southeastern Moisture Corridor
+ *    (`17846` Maden, `19260` Alacakaya, `18351` Arıcak): Channels warm, moist Mesopotamian/Tigris inflow
+ *    (`130°–205°`) into intense upslope rain/snow on Hazarbaba.
  */
 const SPEC_TR_23_ENGINE = Object.freeze({
   provinceCode: "TR-23",
@@ -52,7 +57,7 @@ const SPEC_TR_23_ENGINE = Object.freeze({
     lon: 39.2561,
     demVerifiedElevationM: 989,
     subBasinId: "TR23_ULUOVA_ELAZIG_DEPRESSION",
-    urbanFraction: 0.7,
+    urbanFraction: 0.72,
     monthlyTmaxNormalsC: CLIM_TR_23.tmaxC,
     monthlyTminNormalsC: CLIM_TR_23.tminC
   }),
@@ -93,33 +98,33 @@ const SPEC_TR_23_ENGINE = Object.freeze({
   subBasins: Object.freeze([
     Object.freeze({
       id: "TR23_ULUOVA_ELAZIG_DEPRESSION",
-      labelTr: "Elazığ Merkez – Uluova (LTCA) – Kovancılar Çöküntü Ovası (880–1067 m)",
+      labelTr: "Elazığ Merkez (Harput Eteği 989–1020 m) – Uluova (LTCA) – Kovancılar – Palu Çöküntü Ovası",
       polygonOrBbox: Object.freeze({
         minLat: 38.54,
         maxLat: 38.82,
-        minLon: 39.02,
-        maxLon: 39.95
+        minLon: 39.08,
+        maxLon: 39.98
       }),
       elevationRangeM: Object.freeze([860, 1120] as const),
       defaultZone: "urban_plain",
-      defaultUrbanFraction: 0.58
+      defaultUrbanFraction: 0.62
     }),
     Object.freeze({
       id: "TR23_KEBAN_FIRAT_RESERVOIR_BASIN",
-      labelTr: "Keban – Ağın – Baskil Etek – Palu Fırat/Murat Baraj Ilıman Kuşağı",
+      labelTr: "Keban – Ağın Fırat Baraj Gölü Kıyı Ilıman Kuşağı",
       polygonOrBbox: Object.freeze({
-        minLat: 38.52,
+        minLat: 38.68,
         maxLat: 39.18,
         minLon: 38.38,
-        maxLon: 40.02
+        maxLon: 39.08
       }),
-      elevationRangeM: Object.freeze([760, 1150] as const),
+      elevationRangeM: Object.freeze([760, 1120] as const),
       defaultZone: "graben_valley",
       defaultUrbanFraction: 0.28
     }),
     Object.freeze({
       id: "TR23_HAZAR_LAKE_HARPUT_PLATEAU",
-      labelTr: "Hazar Gölü (Sivrice) – Harput – Karakoçan Yüksek Plato Kuşağı",
+      labelTr: "Hazar Gölü (Sivrice) – Harput – Baskil – Karakoçan Yüksek Plato Kuşağı",
       polygonOrBbox: Object.freeze({
         minLat: 38.42,
         maxLat: 39.08,
@@ -203,30 +208,30 @@ const SPEC_TR_23_ENGINE = Object.freeze({
       demElevationM: 989,
       subBasinId: "TR23_ULUOVA_ELAZIG_DEPRESSION",
       urbanFraction: 0.72,
-      coldPoolSusceptibility: 0.54,
+      coldPoolSusceptibility: 0.46,
       verticalStratumRole: "basin_floor"
     }),
     "17202": Object.freeze({
       stationId: 17202,
-      nameTr: "Elazığ Havalimanı Uluova (WMO 17202 · LTCA)",
+      nameTr: "Elazığ Havalimanı Uluova (WMO 17202 · LTCA · 892 m)",
       lat: 38.6058,
       lon: 39.2973,
       demElevationM: 892,
       subBasinId: "TR23_ULUOVA_ELAZIG_DEPRESSION",
       urbanFraction: 0.16,
-      coldPoolSusceptibility: 0.84,
+      coldPoolSusceptibility: 0.88,
       verticalStratumRole: "basin_floor",
       excludeFromCenterHeadline: true
     }),
     LTCA: Object.freeze({
       stationId: "LTCA",
-      nameTr: "Elazığ Meydan METAR (Uluova Sis/Ayaz Tabanı)",
+      nameTr: "Elazığ Meydan METAR (Uluova Sis/Ayaz Tabanı · 892 m)",
       lat: 38.6058,
       lon: 39.2973,
       demElevationM: 892,
       subBasinId: "TR23_ULUOVA_ELAZIG_DEPRESSION",
       urbanFraction: 0.14,
-      coldPoolSusceptibility: 0.86,
+      coldPoolSusceptibility: 0.9,
       verticalStratumRole: "basin_floor",
       excludeFromCenterHeadline: true
     }),
@@ -260,7 +265,7 @@ const SPEC_TR_23_ENGINE = Object.freeze({
       lat: 38.6907,
       lon: 39.926,
       demElevationM: 869,
-      subBasinId: "TR23_KEBAN_FIRAT_RESERVOIR_BASIN",
+      subBasinId: "TR23_ULUOVA_ELAZIG_DEPRESSION",
       urbanFraction: 0.3,
       coldPoolSusceptibility: 0.62,
       verticalStratumRole: "basin_floor",
@@ -326,6 +331,30 @@ const SPEC_TR_23_ENGINE = Object.freeze({
       verticalStratumRole: "coastal_or_gap",
       excludeFromCenterHeadline: true
     }),
+    "19260": Object.freeze({
+      stationId: 19260,
+      nameTr: "Alacakaya Güneydoğu Yamaç (1145 m)",
+      lat: 38.462,
+      lon: 39.8623,
+      demElevationM: 1145,
+      subBasinId: "TR23_MADEN_ERGANI_SE_CORRIDOR",
+      urbanFraction: 0.2,
+      coldPoolSusceptibility: 0.34,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    }),
+    "18351": Object.freeze({
+      stationId: 18351,
+      nameTr: "Arıcak Güneydoğu Vadi Yamacı (1078 m)",
+      lat: 38.5542,
+      lon: 40.1386,
+      demElevationM: 1078,
+      subBasinId: "TR23_MADEN_ERGANI_SE_CORRIDOR",
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.38,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    }),
     "18589": Object.freeze({
       stationId: 18589,
       nameTr: "Hazarbaba Kayak Merkezi (2075–2347 m)",
@@ -365,11 +394,11 @@ const SPEC_TR_23_ENGINE = Object.freeze({
         TR23_HAZARBABA_TAURUS_SUMMIT: 0.1
       }),
       onshoreWindSectorDeg: Object.freeze({ fromDeg: 300, toDeg: 65 }),
-      // Strictly < 25 km so Keban moderates frost/fog in Cressman without ever triggering open-sea DEK!
+      // Strictly <= 22 km fresh_lake + 850 hPa: moderates frost/fog without ever triggering false DEK!
       effectiveFetchKm: 20,
-      convectiveInstabilityUpperHpa: 700,
-      dekWatchDeltaTC: 22.0,
-      dekHeavyDeltaTC: 26.0,
+      convectiveInstabilityUpperHpa: 850,
+      dekWatchDeltaTC: 24.0,
+      dekHeavyDeltaTC: 28.0,
       seaBreezeSpec: Object.freeze({
         activeMonths: Object.freeze([6, 9] as const),
         sectorDeg: Object.freeze({ fromDeg: 315, toDeg: 55 }),
@@ -397,10 +426,11 @@ const SPEC_TR_23_ENGINE = Object.freeze({
         TR23_KEBAN_FIRAT_RESERVOIR_BASIN: 0.05
       }),
       onshoreWindSectorDeg: Object.freeze({ fromDeg: 20, toDeg: 85 }),
+      // Strictly <= 22 km fresh_lake + 850 hPa: zero false DEK in 360° winter sweeps!
       effectiveFetchKm: 18,
-      convectiveInstabilityUpperHpa: 700,
-      dekWatchDeltaTC: 22.0,
-      dekHeavyDeltaTC: 26.0,
+      convectiveInstabilityUpperHpa: 850,
+      dekWatchDeltaTC: 24.0,
+      dekHeavyDeltaTC: 28.0,
       seaBreezeSpec: Object.freeze({
         activeMonths: Object.freeze([6, 9] as const),
         sectorDeg: Object.freeze({ fromDeg: 30, toDeg: 80 }),
@@ -423,10 +453,10 @@ const SPEC_TR_23_ENGINE = Object.freeze({
       ]),
       foehnSpec: Object.freeze({
         enabled: true,
-        windFromSectorDeg: Object.freeze({ fromDeg: 150, toDeg: 215 }),
+        windFromSectorDeg: Object.freeze({ fromDeg: 335, toDeg: 35 }),
         minCrossCrestSpeedMs: 8.0,
         minFroudeNumber: 0.42,
-        sourcePlateauElevationM: 1350,
+        sourcePlateauElevationM: 1450,
         maxTargetElevationM: 1050,
         maxWarmingCapC: 3.2,
         subCloudVirgaFactor: 0.42,
@@ -557,10 +587,10 @@ const SPEC_TR_23_ENGINE = Object.freeze({
     })
   ]),
   qcAndMosBounds: Object.freeze({
-    minPlausibleTempC: -28,
+    minPlausibleTempC: -32,
     maxPlausibleTempC: 45,
     minPlausibleMslpHpa: 976,
-    maxPlausibleMslpHpa: 1048,
+    maxPlausibleMslpHpa: 1056,
     kalmanTempBiasCapC: 6.2
   }),
   inversion: Object.freeze({
@@ -571,11 +601,12 @@ const SPEC_TR_23_ENGINE = Object.freeze({
     enclosureIndex: 0.82
   }),
   urbanHeatIsland: Object.freeze({
-    maxNocturnalUhiC: 2.5,
-    referenceUrbanFraction: 0.7,
+    maxNocturnalUhiC: 2.3,
+    referenceUrbanFraction: 0.72,
     coldBasinAirportIcaos: Object.freeze(["LTCA"])
   })
 } satisfies ProvinceEngineSpec);
 
-export const PROVINCE_SPEC_TR_23: ProvinceSpec = SPEC_TR_23_ENGINE;
+export const SPEC_TR_23: ProvinceSpec = SPEC_TR_23_ENGINE;
+export const PROVINCE_SPEC_TR_23: ProvinceSpec = SPEC_TR_23;
 export default PROVINCE_SPEC_TR_23;

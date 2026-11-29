@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   CapeAnalysisResult,
+  ComputedLevelMetrics,
   EnvProfilePoint,
   ParcelMode,
   ParcelPoint,
@@ -32,6 +33,20 @@ export interface SkewTMarkerInput {
 
 export interface ResolvedSkewTMarker extends SkewTMarkerInput {
   labelY: number;
+}
+
+export interface SkewTSurfaceClippingResult {
+  sfcP: number;
+  stationElevationM: number;
+  pMax: number;
+  visibleIsobars: number[];
+  filteredSubterraneanIsobars: number[];
+  activeParcel: ParcelTrajectory;
+  clippedParcelProfile: ParcelPoint[];
+  clippedEnvProfile: EnvProfilePoint[];
+  clippedLevels: ComputedLevelMetrics[];
+  groundAxisLabel: string;
+  groundBannerLabel: string;
 }
 
 /**
@@ -76,6 +91,190 @@ export interface SkewTCanvasProps {
   analysis: CapeAnalysisResult;
   parcelMode?: ParcelMode;
   unit?: UnitSystem;
+}
+
+function interpolateSlicePoint(a: ParcelPoint, b: ParcelPoint, frac: number): ParcelPoint {
+  const f = Math.max(0, Math.min(1, frac));
+  const p = Math.exp(Math.log(a.pressure) + (Math.log(b.pressure) - Math.log(a.pressure)) * f);
+  const envTempC = a.envTempC + (b.envTempC - a.envTempC) * f;
+  const envDewPointC = a.envDewPointC + (b.envDewPointC - a.envDewPointC) * f;
+  const parcelTempC = a.parcelTempC + (b.parcelTempC - a.parcelTempC) * f;
+  const envTvK = a.envTvK + (b.envTvK - a.envTvK) * f;
+  const parcelTvK = a.parcelTvK + (b.parcelTvK - a.parcelTvK) * f;
+  const envTvC = (a.envTvC ?? a.envTempC) + ((b.envTvC ?? b.envTempC) - (a.envTvC ?? a.envTempC)) * f;
+  const parcelTvC =
+    (a.parcelTvC ?? a.parcelTempC) +
+    ((b.parcelTvC ?? b.parcelTempC) - (a.parcelTvC ?? a.parcelTempC)) * f;
+  return {
+    pressure: p,
+    envTempC,
+    envDewPointC,
+    parcelTempC,
+    envTvK,
+    parcelTvK,
+    envTvC,
+    parcelTvC
+  };
+}
+
+function interpolateEnvPoint(
+  a: EnvProfilePoint,
+  b: EnvProfilePoint,
+  targetP: number
+): EnvProfilePoint {
+  const lnDenom = Math.log(a.pressure) - Math.log(b.pressure);
+  const f =
+    Math.abs(lnDenom) > 1e-6
+      ? Math.max(0, Math.min(1, (Math.log(a.pressure) - Math.log(targetP)) / lnDenom))
+      : 0;
+  return {
+    pressure: targetP,
+    altitudeM: Math.round(a.altitudeM + (b.altitudeM - a.altitudeM) * f),
+    envTempC: a.envTempC + (b.envTempC - a.envTempC) * f,
+    envDewPointC: a.envDewPointC + (b.envDewPointC - a.envDewPointC) * f,
+    envTvC: a.envTvC + (b.envTvC - a.envTvC) * f
+  };
+}
+
+/**
+ * Yüksek rakımlı konumlarda (`surfaceP < 860 hPa`: Erzurum `1890 m`, Uludağ `1850 m`, Erciyes `2215 m`, Ovit `2640 m`)
+ * yeraltında kalan izobarların (`1000, 950, 925, 850 hPa`) ve herhangi bir yeraltı parsel/çevre noktasının
+ * Skew-T tuvaline sızmasını kesin olarak engelleyen saf zemin-kesim çözücüsü.
+ */
+export function resolveSkewTSurfaceClipping(
+  analysis: CapeAnalysisResult,
+  parcelMode: ParcelMode = "mu",
+  unit: UnitSystem = "metric"
+): SkewTSurfaceClippingResult {
+  const sfcP = Math.max(520, Math.min(1055, analysis.surfacePressureHpa ?? 1013.25));
+  const stationElevationM = Math.max(0, Math.round(analysis.stationElevationM ?? 0));
+  const pMax = Math.max(540, Math.min(P_MAX, Math.ceil((sfcP + 4) / 10) * 10));
+
+  const candidateParcel = analysis.parcels?.[parcelMode];
+  const rawActiveParcel: ParcelTrajectory = candidateParcel ?? {
+    mode: "sb",
+    labelTr: "Yüzey Tabanlı (SB)",
+    startPressureHpa: sfcP,
+    startTempC: analysis.parcelProfile[0]?.parcelTempC ?? 15,
+    startDewPointC: analysis.surfaceDewPointC,
+    cape: analysis.cape,
+    cin: analysis.cin,
+    lclHeightM: analysis.lclHeightM,
+    lclPressureHpa: analysis.lclPressureHpa,
+    lfcPressureHpa: analysis.lfcPressureHpa,
+    elPressureHpa: analysis.elPressureHpa,
+    parcelProfile: analysis.parcelProfile
+  };
+
+  // Standart izobarlar: sfcP altındaki (p > sfcP) 1000/950/925/850 hPa yeraltı seviyeleri kesinlikle elenir
+  const isobarPool =
+    sfcP < 860
+      ? [1000, 950, 925, 850, 800, 700, 600, 500, 400, 300]
+      : [1000, 925, 850, 700, 500, 400, 300];
+  const visibleIsobars = isobarPool.filter((p) => p <= sfcP - 0.5 && p >= P_MIN);
+  const filteredSubterraneanIsobars = [1000, 950, 925, 850, 800].filter(
+    (p) => p > sfcP + 0.5
+  );
+
+  // Parsel eğrisi zemin kesimi: hiçbir parsel noktası sfcP (veya parsel kalkış basıncı) altına inemez
+  const parcelCeilingP = Math.min(sfcP, Math.max(P_MIN, rawActiveParcel.startPressureHpa));
+  const rawParcelPts = rawActiveParcel.parcelProfile ?? [];
+  const clippedParcelProfile: ParcelPoint[] = [];
+
+  for (let i = 0; i < rawParcelPts.length; i++) {
+    const cur = rawParcelPts[i];
+    if (cur.pressure <= parcelCeilingP + 0.05 && cur.pressure >= P_MIN - 0.05) {
+      if (
+        clippedParcelProfile.length === 0 &&
+        i > 0 &&
+        rawParcelPts[i - 1].pressure > parcelCeilingP + 0.05
+      ) {
+        const prev = rawParcelPts[i - 1];
+        const lnSpan = Math.log(prev.pressure) - Math.log(cur.pressure);
+        const frac =
+          Math.abs(lnSpan) > 1e-6
+            ? (Math.log(prev.pressure) - Math.log(parcelCeilingP)) / lnSpan
+            : 1;
+        clippedParcelProfile.push(interpolateSlicePoint(prev, cur, frac));
+      }
+      clippedParcelProfile.push(
+        cur.pressure > sfcP ? { ...cur, pressure: sfcP } : cur
+      );
+    }
+  }
+
+  // Çevre (T / Td) eğrisi zemin kesimi: sfcP üzerinde (yeraltında) hiçbir çevre segmenti çizilmez
+  const rawEnvCurve: EnvProfilePoint[] =
+    analysis.envProfile && analysis.envProfile.length >= 2
+      ? analysis.envProfile
+      : clippedParcelProfile.map((pt) => ({
+          pressure: pt.pressure,
+          altitudeM: stationElevationM,
+          envTempC: pt.envTempC,
+          envDewPointC: pt.envDewPointC,
+          envTvC: pt.envTvC ?? pt.envTempC
+        }));
+
+  const clippedEnvProfile: EnvProfilePoint[] = [];
+  for (let i = 0; i < rawEnvCurve.length; i++) {
+    const pt = rawEnvCurve[i];
+    if (pt.pressure <= sfcP + 0.05 && pt.pressure >= P_MIN - 0.05) {
+      if (
+        clippedEnvProfile.length === 0 &&
+        i > 0 &&
+        rawEnvCurve[i - 1].pressure > sfcP + 0.05
+      ) {
+        clippedEnvProfile.push(interpolateEnvPoint(rawEnvCurve[i - 1], pt, sfcP));
+      }
+      clippedEnvProfile.push(
+        pt.pressure > sfcP ? { ...pt, pressure: sfcP } : pt
+      );
+    }
+  }
+
+  const clippedLevels = (analysis.levels ?? []).filter(
+    (lvl) => lvl.pressure <= sfcP + 0.5 && lvl.pressure >= P_MIN - 0.5
+  );
+
+  const activeParcel: ParcelTrajectory = {
+    ...rawActiveParcel,
+    startPressureHpa: Math.min(sfcP, rawActiveParcel.startPressureHpa),
+    lclPressureHpa: Math.min(sfcP, rawActiveParcel.lclPressureHpa),
+    lfcPressureHpa:
+      rawActiveParcel.lfcPressureHpa !== null &&
+      rawActiveParcel.lfcPressureHpa <= sfcP + 0.5
+        ? rawActiveParcel.lfcPressureHpa
+        : null,
+    elPressureHpa:
+      rawActiveParcel.elPressureHpa !== null &&
+      rawActiveParcel.elPressureHpa <= sfcP + 0.5
+        ? rawActiveParcel.elPressureHpa
+        : null,
+    parcelProfile: clippedParcelProfile
+  };
+
+  const groundAxisLabel =
+    unit === "imperial"
+      ? (sfcP * 0.029529983).toFixed(1)
+      : String(Math.round(sfcP));
+  const groundBannerLabel =
+    stationElevationM > 0
+      ? `Zemin ${formatPressure(sfcP, unit)} (${formatElevation(stationElevationM, unit)})`
+      : `Zemin ${formatPressure(sfcP, unit)}`;
+
+  return {
+    sfcP,
+    stationElevationM,
+    pMax,
+    visibleIsobars,
+    filteredSubterraneanIsobars,
+    activeParcel,
+    clippedParcelProfile,
+    clippedEnvProfile,
+    clippedLevels,
+    groundAxisLabel,
+    groundBannerLabel
+  };
 }
 
 /**
@@ -180,30 +379,6 @@ function drawWmoWindBarb(
   ctx.restore();
 }
 
-function interpolateSlicePoint(a: ParcelPoint, b: ParcelPoint, frac: number): ParcelPoint {
-  const f = Math.max(0, Math.min(1, frac));
-  const p = Math.exp(Math.log(a.pressure) + (Math.log(b.pressure) - Math.log(a.pressure)) * f);
-  const envTempC = a.envTempC + (b.envTempC - a.envTempC) * f;
-  const envDewPointC = a.envDewPointC + (b.envDewPointC - a.envDewPointC) * f;
-  const parcelTempC = a.parcelTempC + (b.parcelTempC - a.parcelTempC) * f;
-  const envTvK = a.envTvK + (b.envTvK - a.envTvK) * f;
-  const parcelTvK = a.parcelTvK + (b.parcelTvK - a.parcelTvK) * f;
-  const envTvC = (a.envTvC ?? a.envTempC) + ((b.envTvC ?? b.envTempC) - (a.envTvC ?? a.envTempC)) * f;
-  const parcelTvC =
-    (a.parcelTvC ?? a.parcelTempC) +
-    ((b.parcelTvC ?? b.parcelTempC) - (a.parcelTvC ?? a.parcelTempC)) * f;
-  return {
-    pressure: p,
-    envTempC,
-    envDewPointC,
-    parcelTempC,
-    envTvK,
-    parcelTvK,
-    envTvC,
-    parcelTvC
-  };
-}
-
 export default function SkewTCanvas({
   analysis,
   parcelMode = "mu",
@@ -237,35 +412,23 @@ export default function SkewTCanvas({
     return () => ro.disconnect();
   }, []);
 
-  const activeParcel: ParcelTrajectory = useMemo(() => {
-    const candidate = analysis.parcels?.[parcelMode];
-    if (candidate) return candidate;
-    return {
-      mode: "sb",
-      labelTr: "Yüzey Tabanlı (SB)",
-      startPressureHpa: analysis.surfacePressureHpa ?? 1000,
-      startTempC: analysis.parcelProfile[0]?.parcelTempC ?? 15,
-      startDewPointC: analysis.surfaceDewPointC,
-      cape: analysis.cape,
-      cin: analysis.cin,
-      lclHeightM: analysis.lclHeightM,
-      lclPressureHpa: analysis.lclPressureHpa,
-      lfcPressureHpa: analysis.lfcPressureHpa,
-      elPressureHpa: analysis.elPressureHpa,
-      parcelProfile: analysis.parcelProfile
-    };
-  }, [analysis, parcelMode]);
-
-  const sfcP = useMemo(
-    () => Math.max(520, Math.min(1055, analysis.surfacePressureHpa ?? 1013.25)),
-    [analysis.surfacePressureHpa]
+  const surfaceClip = useMemo(
+    () => resolveSkewTSurfaceClipping(analysis, parcelMode, unit),
+    [analysis, parcelMode, unit]
   );
 
-  // Yeraltı izobarları gizleyen dinamik alt basınç sınırı
-  const pMax = useMemo(
-    () => Math.max(540, Math.min(P_MAX, Math.ceil((sfcP + 4) / 10) * 10)),
-    [sfcP]
-  );
+  const {
+    sfcP,
+    stationElevationM,
+    pMax,
+    visibleIsobars,
+    activeParcel,
+    clippedParcelProfile,
+    clippedEnvProfile,
+    clippedLevels,
+    groundAxisLabel,
+    groundBannerLabel
+  } = surfaceClip;
 
   const layout = useMemo(() => {
     const compact = cssWidth < 420;
@@ -311,20 +474,21 @@ export default function SkewTCanvas({
     };
   }, [cssWidth, pMax]);
 
-  // Gerçek yüzey -> 300 hPa lazer tarayıcı için en yakın gerçek basınç seviyesi
+  // Gerçek yüzey -> 300 hPa lazer tarayıcı için en yakın yerüstü basınç seviyesi
   const hoveredLevel = useMemo(() => {
-    if (hoverPressure === null || analysis.levels.length === 0) return null;
-    let closest = analysis.levels[0];
+    if (hoverPressure === null || clippedLevels.length === 0) return null;
+    const clampedHoverP = Math.min(sfcP, Math.max(P_MIN, hoverPressure));
+    let closest = clippedLevels[0];
     let bestDiff = Infinity;
-    for (const lvl of analysis.levels) {
-      const diff = Math.abs(lvl.pressure - hoverPressure);
+    for (const lvl of clippedLevels) {
+      const diff = Math.abs(lvl.pressure - clampedHoverP);
       if (diff < bestDiff) {
         bestDiff = diff;
         closest = lvl;
       }
     }
     return closest;
-  }, [analysis.levels, hoverPressure]);
+  }, [clippedLevels, hoverPressure, sfcP]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -368,20 +532,16 @@ export default function SkewTCanvas({
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
 
-    // Yeraltı izobarları süzülmüş standart izobarlar
-    const visibleIsobars = [1000, 925, 850, 700, 500, 400, 300].filter(
-      (p) => p <= sfcP + 1 && p >= P_MIN
-    );
-
     ctx.save();
     ctx.beginPath();
     ctx.rect(padLeft, padTop, plotW, plotH);
     ctx.clip();
 
-    // Eğik izotermler (10°C aralık; 0°C / 32°F donma izotermi vurgulu)
+    // Eğik izotermler (10°C aralık; 0°C / 32°F donma izotermi vurgulu — sadece zemin üstü!)
+    const ySfc = pToY(sfcP);
     for (let t = -80; t <= 45; t += 10) {
       ctx.beginPath();
-      ctx.moveTo(tpToX(t, pMax), pToY(pMax));
+      ctx.moveTo(tpToX(t, sfcP), ySfc);
       ctx.lineTo(tpToX(t, P_MIN), pToY(P_MIN));
       ctx.strokeStyle =
         t === 0 ? "rgba(56, 189, 248, 0.52)" : "rgba(148, 163, 184, 0.13)";
@@ -389,7 +549,7 @@ export default function SkewTCanvas({
       ctx.stroke();
     }
 
-    // İzobarlar
+    // Yeraltı seviyeleri süzülmüş standart izobarlar
     for (const p of visibleIsobars) {
       const y = pToY(p);
       ctx.beginPath();
@@ -401,26 +561,36 @@ export default function SkewTCanvas({
     }
 
     // İstasyon zemin çizgisi (gerçek P_sfc altı zemin taraması)
-    const ySfc = pToY(sfcP);
     if (ySfc < padTop + plotH - 0.5) {
-      ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+      ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
       ctx.fillRect(padLeft, ySfc, plotW, padTop + plotH - ySfc);
     }
     ctx.beginPath();
     ctx.moveTo(padLeft, ySfc);
     ctx.lineTo(padLeft + plotW, ySfc);
-    ctx.strokeStyle = "rgba(16, 185, 129, 0.55)";
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = "rgba(16, 185, 129, 0.62)";
+    ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // Sanal Sıcaklık (Tv) tabanlı CAPE ve CIN alan boyaması
-    const parcelProf = activeParcel.parcelProfile ?? [];
+    // Zemin üstü istasyon irtifa etiketi (yüksek rakım uyumlu)
+    if (stationElevationM > 0 && ySfc - padTop >= 28) {
+      ctx.save();
+      ctx.font = `600 ${compact ? 9.5 : 10}px monospace`;
+      ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(52, 211, 153, 0.88)";
+      ctx.fillText(groundBannerLabel, padLeft + 6, ySfc - 5);
+      ctx.restore();
+    }
+
+    // Sanal Sıcaklık (Tv) tabanlı CAPE ve CIN alan boyaması (kesinlikle sfcP üstüyle sınırlı)
+    const parcelProf = clippedParcelProfile;
     const lfcP = activeParcel.lfcPressureHpa;
     const elP = activeParcel.elPressureHpa;
-    const startP = activeParcel.startPressureHpa;
+    const startP = Math.min(sfcP, activeParcel.startPressureHpa);
     const hasValidConvection = lfcP !== null && activeParcel.cape >= 1;
 
     const shadeSubSlice = (s1: ParcelPoint, s2: ParcelPoint) => {
+      if (s1.pressure > sfcP + 0.2 || s2.pressure > sfcP + 0.2) return;
       const envTv1 = s1.envTvC ?? s1.envTempC;
       const envTv2 = s2.envTvC ?? s2.envTempC;
       const parTv1 = s1.parcelTvC ?? s1.parcelTempC;
@@ -476,51 +646,44 @@ export default function SkewTCanvas({
       }
     }
 
-    // Kesintisiz P_sfc -> 300 hPa Çevre Eğrisi (analysis.envProfile)
-    const envCurve: EnvProfilePoint[] =
-      analysis.envProfile && analysis.envProfile.length >= 2
-        ? analysis.envProfile
-        : parcelProf.map((pt) => ({
-            pressure: pt.pressure,
-            altitudeM: 0,
-            envTempC: pt.envTempC,
-            envDewPointC: pt.envDewPointC,
-            envTvC: pt.envTvC ?? pt.envTempC
-          }));
+    // Kesintisiz P_sfc -> 300 hPa Çevre Eğrisi (yeraltı kırpılmış)
+    const envCurve = clippedEnvProfile;
 
     // Çiy noktası profili (Td) — parlak zümrüt hat
-    ctx.save();
-    ctx.shadowColor = "rgba(16, 185, 129, 0.45)";
-    ctx.shadowBlur = 7;
-    ctx.beginPath();
-    envCurve.forEach((pt, idx) => {
-      const x = tpToX(pt.envDewPointC, pt.pressure);
-      const y = pToY(pt.pressure);
-      if (idx === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.strokeStyle = "#10b981";
-    ctx.lineWidth = 2.1;
-    ctx.stroke();
-    ctx.restore();
+    if (envCurve.length >= 2) {
+      ctx.save();
+      ctx.shadowColor = "rgba(16, 185, 129, 0.45)";
+      ctx.shadowBlur = 7;
+      ctx.beginPath();
+      envCurve.forEach((pt, idx) => {
+        const x = tpToX(pt.envDewPointC, pt.pressure);
+        const y = pToY(pt.pressure);
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = "#10b981";
+      ctx.lineWidth = 2.1;
+      ctx.stroke();
+      ctx.restore();
 
-    // Çevre sıcaklığı profili (T) — parlak cyan hat
-    ctx.save();
-    ctx.shadowColor = "rgba(56, 189, 248, 0.52)";
-    ctx.shadowBlur = 8;
-    ctx.beginPath();
-    envCurve.forEach((pt, idx) => {
-      const x = tpToX(pt.envTempC, pt.pressure);
-      const y = pToY(pt.pressure);
-      if (idx === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.strokeStyle = "#38bdf8";
-    ctx.lineWidth = 2.4;
-    ctx.stroke();
-    ctx.restore();
+      // Çevre sıcaklığı profili (T) — parlak cyan hat
+      ctx.save();
+      ctx.shadowColor = "rgba(56, 189, 248, 0.52)";
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      envCurve.forEach((pt, idx) => {
+        const x = tpToX(pt.envTempC, pt.pressure);
+        const y = pToY(pt.pressure);
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+    }
 
-    // Seçili parsel (MU | SB | ML) yükseliş eğrisi (parcelTvC üzerinden kesikli hat + başlangıç düğümü)
+    // Seçili parsel (MU | SB | ML) yükseliş eğrisi (yalnızca P <= sfcP aralığında çizilir)
     if (parcelProf.length >= 2) {
       ctx.beginPath();
       ctx.setLineDash([5, 4]);
@@ -588,18 +751,22 @@ export default function SkewTCanvas({
     ctx.lineWidth = 1;
     ctx.strokeRect(padLeft, padTop, plotW, plotH);
 
-    // Sol eksen başlığı + Basınç etiketleri (unit uyumlu: hPa / inHg)
+    // Sol eksen başlığı + Basınç etiketleri (unit uyumlu: hPa / inHg; zemin basıncı öncelikli)
     const labelFontPx = compact ? 10.5 : 11;
     ctx.font = `600 ${labelFontPx}px monospace`;
     ctx.textAlign = "right";
     ctx.fillStyle = "rgba(148, 163, 184, 0.72)";
     ctx.fillText(unit === "imperial" ? "inHg" : "hPa", padLeft - 6, padTop - 7);
 
+    // Önce gerçek istasyon zemin basıncı sol eksende çizilir
+    ctx.font = `600 ${labelFontPx}px monospace`;
+    ctx.fillStyle = "#10b981";
+    ctx.fillText(groundAxisLabel, padLeft - 6, ySfc + 3.5);
+
     ctx.font = `${labelFontPx}px monospace`;
-    let lastLeftLabelY = -Infinity;
     for (const p of visibleIsobars) {
       const y = pToY(p);
-      lastLeftLabelY = y;
+      if (Math.abs(y - ySfc) < 13) continue;
       const isFocus = hoveredLevel?.pressure === p;
       ctx.fillStyle = isFocus ? "#38bdf8" : "rgba(167, 180, 200, 0.84)";
       const labelStr =
@@ -607,16 +774,6 @@ export default function SkewTCanvas({
           ? (p * 0.029529983).toFixed(1)
           : String(Math.round(p));
       ctx.fillText(labelStr, padLeft - 6, y + 3.5);
-    }
-
-    // İstasyon gerçek yüzey basıncı sol eksen işareti (çakışma yoksa)
-    if (Math.abs(ySfc - lastLeftLabelY) >= 13) {
-      ctx.fillStyle = "#10b981";
-      const sfcLabel =
-        unit === "imperial"
-          ? (sfcP * 0.029529983).toFixed(1)
-          : String(Math.round(sfcP));
-      ctx.fillText(sfcLabel, padLeft - 6, ySfc + 3.5);
     }
 
     // Alt eksen: Sıcaklık (°C veya °F)
@@ -656,12 +813,12 @@ export default function SkewTCanvas({
       }
     }
 
-    // Sağ eksen 1: LCL, LFC, EL ve 0°C/32°F Donma Sınırı (Çakışma çözücülü lider çizgili yerleşim)
+    // Sağ eksen 1: LCL, LFC, EL ve 0°C/32°F Donma Sınırı (yalnızca sfcP üstü & çakışma çözücülü)
     const rawMarkers: SkewTMarkerInput[] = [];
     if (
       activeParcel.lclPressureHpa !== null &&
       activeParcel.lclPressureHpa >= P_MIN &&
-      activeParcel.lclPressureHpa <= pMax
+      activeParcel.lclPressureHpa <= sfcP + 0.5
     ) {
       rawMarkers.push({
         label: "LCL",
@@ -672,7 +829,7 @@ export default function SkewTCanvas({
     if (
       activeParcel.lfcPressureHpa !== null &&
       activeParcel.lfcPressureHpa >= P_MIN &&
-      activeParcel.lfcPressureHpa <= pMax
+      activeParcel.lfcPressureHpa <= sfcP + 0.5
     ) {
       rawMarkers.push({
         label: "LFC",
@@ -683,7 +840,7 @@ export default function SkewTCanvas({
     if (
       activeParcel.elPressureHpa !== null &&
       activeParcel.elPressureHpa >= P_MIN &&
-      activeParcel.elPressureHpa <= pMax
+      activeParcel.elPressureHpa <= sfcP + 0.5
     ) {
       rawMarkers.push({
         label: "EL",
@@ -695,7 +852,7 @@ export default function SkewTCanvas({
       analysis.freezingPressureHpa !== null &&
       analysis.freezingPressureHpa !== undefined &&
       analysis.freezingPressureHpa >= P_MIN &&
-      analysis.freezingPressureHpa <= pMax
+      analysis.freezingPressureHpa <= sfcP + 0.5
     ) {
       rawMarkers.push({
         label: unit === "imperial" ? "32°F" : "0°C",
@@ -708,7 +865,7 @@ export default function SkewTCanvas({
       rawMarkers,
       13,
       padTop + 6,
-      padTop + plotH - 4
+      Math.min(padTop + plotH - 4, ySfc + 2)
     );
     for (const mk of resolvedMarkers) {
       ctx.strokeStyle = mk.color;
@@ -733,22 +890,22 @@ export default function SkewTCanvas({
       ctx.fillText(mk.label, padLeft + plotW + 7, mk.labelY + 3.5);
     }
 
-    // Sağ eksen 2: Dikey WMO Rüzgar Profili Ekseni ve Rüzgar Barbları
+    // Sağ eksen 2: Dikey WMO Rüzgar Profili Ekseni ve Rüzgar Barbları (yalnızca sfcP -> 300 hPa)
     ctx.font = `600 ${compact ? 9.5 : 10}px monospace`;
     ctx.textAlign = "center";
     ctx.fillStyle = "rgba(148, 163, 184, 0.72)";
     ctx.fillText("Rüzgar", windShaftX, padTop - 7);
 
     ctx.beginPath();
-    ctx.moveTo(windShaftX, pToY(sfcP));
+    ctx.moveTo(windShaftX, ySfc);
     ctx.lineTo(windShaftX, pToY(P_MIN));
     ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
     ctx.lineWidth = 1;
     ctx.stroke();
 
     let lastBarbY = Infinity;
-    for (const lvl of analysis.levels) {
-      if (lvl.pressure > pMax || lvl.pressure < P_MIN) continue;
+    for (const lvl of clippedLevels) {
+      if (lvl.pressure > sfcP + 0.5 || lvl.pressure < P_MIN) continue;
       const by = pToY(lvl.pressure);
       if (Math.abs(lastBarbY - by) < 16) continue;
       lastBarbY = by;
@@ -768,17 +925,33 @@ export default function SkewTCanvas({
         barbColor
       );
     }
-  }, [analysis, activeParcel, hoveredLevel, layout, pMax, sfcP, unit]);
+  }, [
+    analysis.freezingPressureHpa,
+    activeParcel,
+    clippedEnvProfile,
+    clippedLevels,
+    clippedParcelProfile,
+    groundAxisLabel,
+    groundBannerLabel,
+    hoveredLevel,
+    layout,
+    pMax,
+    sfcP,
+    stationElevationM,
+    unit,
+    visibleIsobars
+  ]);
 
   const handlePointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.height <= 0) return;
     const yCanvas = ((e.clientY - rect.top) / rect.height) * layout.H;
-    if (yCanvas < layout.padTop || yCanvas > layout.padTop + layout.plotH) {
+    const yGround = layout.pToY(sfcP);
+    if (yCanvas < layout.padTop || yCanvas > yGround + 4) {
       setHoverPressure(null);
       return;
     }
-    setHoverPressure(layout.yToP(yCanvas));
+    setHoverPressure(Math.min(sfcP, layout.yToP(yCanvas)));
   };
 
   const formatHoveredWind = (speedKt: number, dirDeg: number) => {
@@ -838,7 +1011,7 @@ export default function SkewTCanvas({
           </div>
         ) : (
           <p className="mt-2 text-center font-mono text-[10.5px] text-ink-muted">
-            {formatPressure(sfcP, unit)} → {formatPressure(P_MIN, unit)} dikey irtifa ve WMO rüzgar profilini taramak için diyagram üzerinde gezin
+            {groundBannerLabel} → {formatPressure(P_MIN, unit)} dikey irtifa ve WMO rüzgar profilini taramak için diyagram üzerinde gezin
           </p>
         )}
       </div>

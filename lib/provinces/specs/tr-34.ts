@@ -16,7 +16,7 @@ export const TR_34_UHI_CANOPY_SPEC = Object.freeze({
   ruralReferenceSubBasinIds: ["catalca_silivri_rural", "black_sea_north_belt"] as const
 });
 
-export const PROVINCE_SPEC_TR_34: ProvinceSpec = Object.freeze<ProvinceSpec>({
+export const SPEC_TR_34: ProvinceSpec = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-34",
   plateCode: 34,
   slug: "istanbul",
@@ -142,7 +142,7 @@ export const PROVINCE_SPEC_TR_34: ProvinceSpec = Object.freeze<ProvinceSpec>({
         minLon: 27.98,
         maxLon: 28.56
       },
-      elevationRangeM: [20, 410],
+      elevationRangeM: [0, 410],
       defaultZone: "high_plateau",
       defaultUrbanFraction: 0.14
     }
@@ -196,6 +196,17 @@ export const PROVINCE_SPEC_TR_34: ProvinceSpec = Object.freeze<ProvinceSpec>({
       coldPoolSusceptibility: 0.14,
       verticalStratumRole: "coastal_or_gap"
     },
+    LTBA: {
+      stationId: "LTBA",
+      nameTr: "Atatürk Havalimanı (LTBA / WMO 17060 Marmara Merkez)",
+      lat: 40.9669,
+      lon: 28.8156,
+      demElevationM: 33,
+      subBasinId: "marmara_urban_core",
+      urbanFraction: 0.94,
+      coldPoolSusceptibility: 0.14,
+      verticalStratumRole: "coastal_or_gap"
+    },
     "17058": {
       stationId: 17058,
       nameTr: "İstanbul Havalimanı (LTFM Kuzey Kuşak)",
@@ -203,9 +214,22 @@ export const PROVINCE_SPEC_TR_34: ProvinceSpec = Object.freeze<ProvinceSpec>({
       lon: 28.7288,
       demElevationM: 99,
       subBasinId: "black_sea_north_belt",
-      urbanFraction: 0.28,
-      coldPoolSusceptibility: 0.22,
-      verticalStratumRole: "coastal_or_gap"
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.58,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    LTFM: {
+      stationId: "LTFM",
+      nameTr: "İstanbul Havalimanı (LTFM / Arnavutköy Kuzey Karadeniz Sırtı)",
+      lat: 41.2647,
+      lon: 28.7288,
+      demElevationM: 99,
+      subBasinId: "black_sea_north_belt",
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.58,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17063": {
       stationId: 17063,
@@ -214,9 +238,22 @@ export const PROVINCE_SPEC_TR_34: ProvinceSpec = Object.freeze<ProvinceSpec>({
       lon: 29.2972,
       demElevationM: 99,
       subBasinId: "marmara_urban_core",
-      urbanFraction: 0.72,
-      coldPoolSusceptibility: 0.25,
-      verticalStratumRole: "basin_floor"
+      urbanFraction: 0.54,
+      coldPoolSusceptibility: 0.42,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    LTFJ: {
+      stationId: "LTFJ",
+      nameTr: "Sabiha Gökçen Havalimanı (LTFJ / Pendik–Kurtköy Platosu)",
+      lat: 40.8928,
+      lon: 29.2972,
+      demElevationM: 99,
+      subBasinId: "marmara_urban_core",
+      urbanFraction: 0.54,
+      coldPoolSusceptibility: 0.42,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "18401": {
       stationId: 18401,
@@ -249,7 +286,8 @@ export const PROVINCE_SPEC_TR_34: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "black_sea_north_belt",
       urbanFraction: 0.16,
       coldPoolSusceptibility: 0.12,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17610": {
       stationId: 17610,
@@ -260,7 +298,8 @@ export const PROVINCE_SPEC_TR_34: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "black_sea_north_belt",
       urbanFraction: 0.22,
       coldPoolSusceptibility: 0.18,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "18403": {
       stationId: 18403,
@@ -282,7 +321,8 @@ export const PROVINCE_SPEC_TR_34: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "aydos_camlica_highlands",
       urbanFraction: 0.45,
       coldPoolSusceptibility: 0.26,
-      verticalStratumRole: "mid_slope"
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     },
     "19112": {
       stationId: 19112,
@@ -554,7 +594,13 @@ export const PROVINCE_SPEC_TR_34: ProvinceSpec = Object.freeze<ProvinceSpec>({
     minPlausibleMslpHpa: 972,
     maxPlausibleMslpHpa: 1052,
     kalmanTempBiasCapC: 4.5
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 3.4,
+    referenceUrbanFraction: 0.92,
+    coldBasinAirportIcaos: Object.freeze(["LTFM"] as const)
+  })
 });
 
+export const PROVINCE_SPEC_TR_34: ProvinceSpec = SPEC_TR_34;
 export default PROVINCE_SPEC_TR_34;

@@ -14,8 +14,13 @@ import {
   ShieldCheck
 } from "lucide-react";
 import { useWeatherData, useWeatherStatus } from "@/context/WeatherContext";
+import {
+  extractLocationProvinceCode,
+  isClientCacheLocationCompatible
+} from "@/lib/client-forecast-cache";
 import { areLocationsEquivalent } from "@/lib/forecast-resilience";
 import type { CalibrationTier } from "@/lib/provinces/types";
+import { resolveActiveTemporalView } from "@/lib/temporal-view";
 import {
   analyzeConvectiveProfile,
   classifyCapeRisk,
@@ -24,6 +29,7 @@ import {
 import {
   formatElevation,
   formatLapseRate,
+  formatPrecip,
   formatPressure,
   formatTempDelta,
   formatTemperature,
@@ -79,6 +85,15 @@ const PARCEL_MODES: ReadonlyArray<{
 ];
 
 const VALID_PROVINCE_CODE_RE = /^(?:TR-(?:0[1-9]|[1-7][0-9]|8[01])|GLOBAL)$/i;
+const MARMARA_COAST_PROVINCES = new Set([
+  "TR-10",
+  "TR-16",
+  "TR-17",
+  "TR-34",
+  "TR-41",
+  "TR-59",
+  "TR-77"
+]);
 
 function normalizeProvinceCode(raw?: string | null): string | undefined {
   if (!raw || typeof raw !== "string") return undefined;
@@ -155,45 +170,79 @@ function resolveLabTierBadge(params: {
 }
 
 export default function CapeLabView() {
-  const { bundle: rawBundle, activeLocation, unit } = useWeatherData();
-  const { error, isStale, isOffline, loading, refreshWeather } = useWeatherStatus();
+  const { bundle: rawBundle, activeLocation, requestEpochId, unit } =
+    useWeatherData();
+  const { error, isStale, isOffline, loading, refreshWeather } =
+    useWeatherStatus();
 
-  // Katı şehir ve il kodu kalkanı: eski şehrin radyosonda paketi asla yeni şehir başlığı altında gösterilmez
+  const activeLocProvinceCode = useMemo(
+    () =>
+      normalizeProvinceCode(
+        activeLocation.provinceCode ??
+          extractLocationProvinceCode(activeLocation)
+      ),
+    [activeLocation]
+  );
+
+  // Katı şehir, ilçe ve il kodu kalkanı: eski şehrin/ilçenin radyosonda paketi asla yeni konum başlığı altında gösterilmez
   const bundle = useMemo(() => {
     if (!rawBundle) return null;
     const bundlePc =
       rawBundle.location.provinceCode ??
       rawBundle.provinceSummary?.provinceCode ??
-      rawBundle.hybrid?.engineMeta?.provinceCode;
-    if (hasProvinceConflict(bundlePc, activeLocation.provinceCode)) {
+      rawBundle.hybrid?.engineMeta?.provinceCode ??
+      extractLocationProvinceCode(rawBundle.location);
+    if (hasProvinceConflict(bundlePc, activeLocProvinceCode)) {
+      return null;
+    }
+    if (
+      !isClientCacheLocationCompatible(
+        activeLocation,
+        rawBundle.location,
+        bundlePc
+      )
+    ) {
       return null;
     }
     if (!areLocationsEquivalent(rawBundle.location, activeLocation)) {
       return null;
     }
     return rawBundle;
-  }, [rawBundle, activeLocation]);
+  }, [rawBundle, activeLocation, activeLocProvinceCode]);
 
   const resolvedProvinceCode = useMemo(
     () =>
       normalizeProvinceCode(
-        activeLocation.provinceCode ??
+        activeLocProvinceCode ??
           bundle?.location.provinceCode ??
           bundle?.provinceSummary?.provinceCode ??
           bundle?.hybrid?.engineMeta?.provinceCode
       ),
     [
-      activeLocation.provinceCode,
+      activeLocProvinceCode,
       bundle?.location.provinceCode,
       bundle?.provinceSummary?.provinceCode,
       bundle?.hybrid?.engineMeta?.provinceCode
     ]
   );
 
-  const resolvedProvinceName =
-    bundle?.provinceSummary?.provinceName ??
-    bundle?.hybrid?.engineMeta?.provinceName ??
-    undefined;
+  const resolvedProvinceName = useMemo(() => {
+    const sumPc = bundle?.provinceSummary?.provinceCode;
+    if (
+      bundle?.provinceSummary?.provinceName &&
+      !hasProvinceConflict(sumPc, resolvedProvinceCode)
+    ) {
+      return bundle.provinceSummary.provinceName;
+    }
+    const engPc = bundle?.hybrid?.engineMeta?.provinceCode;
+    if (
+      bundle?.hybrid?.engineMeta?.provinceName &&
+      !hasProvinceConflict(engPc, resolvedProvinceCode)
+    ) {
+      return bundle.hybrid.engineMeta.provinceName;
+    }
+    return undefined;
+  }, [bundle, resolvedProvinceCode]);
 
   const targetElevationM =
     bundle?.location.elevation ??
@@ -211,7 +260,7 @@ export default function CapeLabView() {
     [activeLocation, resolvedProvinceCode, targetElevationM]
   );
 
-  const locIsolationKey = `${activeLocation.id}::${resolvedProvinceCode ?? ""}`;
+  const locIsolationKey = `${activeLocation.id}::${activeLocation.district ?? ""}::${resolvedProvinceCode ?? ""}`;
 
   const [labTimeState, setLabTimeState] = useState<{
     locKey: string;
@@ -298,8 +347,38 @@ export default function CapeLabView() {
     return safeIdx === 0 ? bundle.sounding : [];
   }, [bundle, availableSoundingHours, safeIdx]);
 
+  // Hava sekmesi (`resolveActiveTemporalView`) ile birebir saatlik yüzey, donma sınırı ve yağış/CAPE tutarlılığı
+  const temporalHourView = useMemo(() => {
+    if (!bundle) return null;
+    const effectiveElevM =
+      bundle.location.elevation ??
+      activeLocation.elevation ??
+      bundle.provinceSummary?.canonicalCenter.elevationM ??
+      0;
+    const normalizedBundle =
+      bundle.location.elevation === effectiveElevM
+        ? bundle
+        : {
+            ...bundle,
+            location: {
+              ...bundle.location,
+              elevation: effectiveElevM
+            }
+          };
+    return resolveActiveTemporalView(normalizedBundle, safeIdx);
+  }, [bundle, activeLocation.elevation, safeIdx]);
+
   const surfaceConditions = useMemo(() => {
     if (!bundle) return null;
+    if (temporalHourView) {
+      return {
+        tempC: temporalHourView.telemetry.temperature,
+        humidity: temporalHourView.telemetry.humidity,
+        pressureHpa: temporalHourView.telemetry.pressure,
+        windSpeedKmh: temporalHourView.telemetry.windSpeed,
+        windDirection: temporalHourView.telemetry.windDirection
+      };
+    }
     const isNow = safeIdx === 0;
     return {
       tempC: isNow
@@ -318,20 +397,35 @@ export default function CapeLabView() {
         ? bundle.current.windDirection
         : (activeHour?.windDirection ?? bundle.current.windDirection)
     };
-  }, [bundle, safeIdx, activeHour]);
+  }, [bundle, temporalHourView, safeIdx, activeHour]);
 
   const analysis = useMemo(() => {
     if (!bundle || !surfaceConditions || selectedLevels.length < 2) return null;
+    const resolvedElevationM =
+      bundle.location.elevation ??
+      activeLocation.elevation ??
+      bundle.provinceSummary?.canonicalCenter.elevationM ??
+      0;
     return analyzeConvectiveProfile({
       surfaceTempC: surfaceConditions.tempC,
       surfaceHumidity: surfaceConditions.humidity,
       surfacePressureHpa: surfaceConditions.pressureHpa,
-      elevationM: targetElevationM,
+      elevationM: resolvedElevationM,
       surfaceWindSpeedKmh: surfaceConditions.windSpeedKmh,
       surfaceWindDirection: surfaceConditions.windDirection,
       levels: selectedLevels
     });
-  }, [bundle, targetElevationM, surfaceConditions, selectedLevels]);
+  }, [bundle, activeLocation.elevation, surfaceConditions, selectedLevels]);
+
+  // Hava sekmesi ile mutlak donma sınırı tutarlılığı
+  const reconciledFreezingLevelM = useMemo(() => {
+    if (!analysis) return null;
+    const temporalFrz = temporalHourView?.telemetry.freezingLevelM;
+    if (temporalFrz !== null && temporalFrz !== undefined && Number.isFinite(temporalFrz)) {
+      return Math.max(analysis.stationElevationM, temporalFrz);
+    }
+    return analysis.freezingLevelM;
+  }, [analysis, temporalHourView]);
 
   const quickJumps = useMemo(() => {
     const base = [0, 6, 12, 24, 48, 72, 120, 167].filter(
@@ -361,6 +455,9 @@ export default function CapeLabView() {
       : `${Math.round(analysis.bulkShear06Kt * 1.852)} km/s (${analysis.bulkShear06Kt} kt)`
     : "—";
 
+  const shearTopPressureHpa = analysis?.shearTopPressureHpa ?? 500;
+  const isHighAltModified = Boolean(analysis?.isHighAltitudeModifiedIndex);
+
   const showOfflinePartialSoundingBadge =
     availableSoundingHours > 0 && availableSoundingHours < 72;
 
@@ -378,28 +475,44 @@ export default function CapeLabView() {
     ]
   );
 
-  const activeMicroclimateTags = useMemo(
-    () => bundle?.hybrid?.engineMeta?.activeMicroclimateTags ?? [],
-    [bundle?.hybrid?.engineMeta?.activeMicroclimateTags]
-  );
+  const activeMicroclimateTags = useMemo(() => {
+    const engPc = bundle?.hybrid?.engineMeta?.provinceCode;
+    if (hasProvinceConflict(engPc, resolvedProvinceCode)) return [];
+    return bundle?.hybrid?.engineMeta?.activeMicroclimateTags ?? [];
+  }, [bundle?.hybrid?.engineMeta, resolvedProvinceCode]);
 
   const waterTelemetry = useMemo(() => {
     const eng = bundle?.hybrid?.engineMeta;
+    const engMatches = !hasProvinceConflict(eng?.provinceCode, resolvedProvinceCode);
     if (
+      engMatches &&
       eng?.waterBodyLabelTr &&
       eng.seaOrLakeTempC !== null &&
       eng.seaOrLakeTempC !== undefined &&
       Number.isFinite(eng.seaOrLakeTempC)
     ) {
-      return {
-        label: eng.waterBodyLabelTr,
-        tempC: eng.seaOrLakeTempC
-      };
+      if (
+        !eng.waterBodyLabelTr.includes("Marmara") ||
+        (resolvedProvinceCode && MARMARA_COAST_PROVINCES.has(resolvedProvinceCode))
+      ) {
+        return {
+          label: eng.waterBodyLabelTr,
+          tempC: eng.seaOrLakeTempC
+        };
+      }
     }
     const wb = bundle?.provinceSummary?.activeWaterBodies?.find(
-      (item) => item.liveTempC !== null && item.liveTempC !== undefined && Number.isFinite(item.liveTempC)
+      (item) =>
+        item.liveTempC !== null &&
+        item.liveTempC !== undefined &&
+        Number.isFinite(item.liveTempC)
     );
-    if (wb && wb.liveTempC !== null && wb.liveTempC !== undefined) {
+    if (
+      wb &&
+      wb.liveTempC !== null &&
+      wb.liveTempC !== undefined &&
+      !hasProvinceConflict(bundle?.provinceSummary?.provinceCode, resolvedProvinceCode)
+    ) {
       return {
         label: wb.labelTr,
         tempC: wb.liveTempC
@@ -407,6 +520,7 @@ export default function CapeLabView() {
     }
     if (
       resolvedProvinceCode === "TR-16" &&
+      engMatches &&
       eng?.marmaraSstC !== null &&
       eng?.marmaraSstC !== undefined &&
       Number.isFinite(eng.marmaraSstC)
@@ -417,12 +531,24 @@ export default function CapeLabView() {
       };
     }
     return null;
-  }, [bundle?.hybrid?.engineMeta, bundle?.provinceSummary?.activeWaterBodies, resolvedProvinceCode]);
+  }, [
+    bundle?.hybrid?.engineMeta,
+    bundle?.provinceSummary,
+    resolvedProvinceCode
+  ]);
 
   const filteredSubterraneanIsobars = useMemo(() => {
     if (!analysis) return [];
-    return [1000, 925, 850].filter((p) => p >= analysis.surfacePressureHpa);
-  }, [analysis]);
+    const candidateIsobars = new Set<number>([1000, 925, 850]);
+    for (const lvl of selectedLevels) {
+      if (Number.isFinite(lvl.pressure)) {
+        candidateIsobars.add(Math.round(lvl.pressure));
+      }
+    }
+    return Array.from(candidateIsobars)
+      .filter((p) => p >= analysis.surfacePressureHpa - 1)
+      .sort((a, b) => b - a);
+  }, [analysis, selectedLevels]);
 
   return (
     <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-6">
@@ -477,15 +603,23 @@ export default function CapeLabView() {
           {availableSoundingHours > 0 ? availableSoundingHours : 168} saatlik gerçek basınçlı Skew-T radyosonda
         </p>
 
-        {(bundle?.hybrid?.engineMeta?.activeRegimeLabel ||
+        {((bundle?.hybrid?.engineMeta?.activeRegimeLabel &&
+          !hasProvinceConflict(
+            bundle.hybrid.engineMeta.provinceCode,
+            resolvedProvinceCode
+          )) ||
           activeMicroclimateTags.length > 0) && (
           <div className="flex flex-wrap items-center gap-1.5">
-            {bundle?.hybrid?.engineMeta?.activeRegimeLabel && (
-              <span className="inline-flex items-center gap-1 rounded-md border border-signal-sky/30 bg-signal-sky/10 px-2 py-0.5 font-mono text-[11px] text-sky-200">
-                <Compass className="h-3 w-3 text-signal-sky" />
-                <span>Rejim: {bundle.hybrid.engineMeta.activeRegimeLabel}</span>
-              </span>
-            )}
+            {bundle?.hybrid?.engineMeta?.activeRegimeLabel &&
+              !hasProvinceConflict(
+                bundle.hybrid.engineMeta.provinceCode,
+                resolvedProvinceCode
+              ) && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-signal-sky/30 bg-signal-sky/10 px-2 py-0.5 font-mono text-[11px] text-sky-200">
+                  <Compass className="h-3 w-3 text-signal-sky" />
+                  <span>Rejim: {bundle.hybrid.engineMeta.activeRegimeLabel}</span>
+                </span>
+              )}
             {activeMicroclimateTags.map((tag) => (
               <span
                 key={tag}
@@ -498,7 +632,7 @@ export default function CapeLabView() {
         )}
       </div>
 
-      {/* 1. Bölüm: Gerçek 8-Model Çoklu Ufuk Karşılaştırması (Çift Yönlü Zaman Senkronlu & İl Kilitli) */}
+      {/* 1. Bölüm: Gerçek 8-Model Çoklu Ufuk Karşılaştırması (Çift Yönlü Zaman Senkronlu, İl/İlçe & Epoch Kilitli) */}
       <ModelComparisonChart
         location={enrichedLocation}
         unit={unit}
@@ -506,6 +640,7 @@ export default function CapeLabView() {
         onInspectTimeChange={handleChartTimeSync}
         provinceSummary={bundle?.provinceSummary ?? null}
         engineMeta={bundle?.hybrid?.engineMeta ?? null}
+        requestEpochId={requestEpochId}
       />
 
       {/* 2. Bölüm: Gerçek Basınçlı Radyosonda (Psfc → 300 hPa) */}
@@ -558,7 +693,11 @@ export default function CapeLabView() {
                   decimals: 1,
                   showUnit: true
                 })}{" "}
-                · %{Math.round(surfaceConditions.humidity)} · İstasyon{" "}
+                · %{Math.round(surfaceConditions.humidity)}
+                {temporalHourView?.telemetry.isWetActive
+                  ? ` · Yağış ${formatPrecip(temporalHourView.telemetry.precipitation, unit)}`
+                  : ""}
+                {" · "}İstasyon{" "}
                 {formatPressure(analysis.surfacePressureHpa, unit)} (
                 {formatElevation(analysis.stationElevationM, unit)})
               </div>
@@ -652,15 +791,22 @@ export default function CapeLabView() {
           <div className="grid gap-5 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.25fr)]">
             <div className="surface-panel p-5 flex flex-col justify-between space-y-4">
               <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-display text-sm font-semibold text-ink-primary">
                     Termodinamik &amp; Fırtına Profili
                   </h2>
-                  <span
-                    className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium ${activeParcelRisk.badgeClass}`}
-                  >
-                    Risk: {activeParcelRisk.label}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {isHighAltModified && (
+                      <span className="rounded-md border border-amber-400/35 bg-amber-500/12 px-2 py-0.5 font-mono text-[10.5px] font-medium text-amber-200">
+                        (Mod · Yüksek Rakım)
+                      </span>
+                    )}
+                    <span
+                      className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium ${activeParcelRisk.badgeClass}`}
+                    >
+                      Risk: {activeParcelRisk.label}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Seçili Parsel CAPE Göstergesi (MUCAPE / SBCAPE / MLCAPE) */}
@@ -725,7 +871,7 @@ export default function CapeLabView() {
                       Donma Sınırı ({unit === "imperial" ? "32°F" : "0°C"})
                     </span>
                     <p className="mt-0.5 text-base font-semibold text-signal-sky">
-                      {formatElevation(analysis.freezingLevelM, unit)}
+                      {formatElevation(reconciledFreezingLevelM, unit)}
                     </p>
                     <span className="text-[10px] text-ink-muted">
                       {analysis.freezingPressureHpa !== null
@@ -757,7 +903,7 @@ export default function CapeLabView() {
                     </p>
                     <span className="text-[10px] text-ink-muted">
                       {formatPressure(analysis.surfacePressureHpa, unit)} →{" "}
-                      {formatPressure(500, unit)}
+                      {formatPressure(shearTopPressureHpa, unit)}
                     </span>
                   </div>
 
@@ -777,7 +923,14 @@ export default function CapeLabView() {
                   </div>
 
                   <div className="surface-tile p-3">
-                    <span className="text-ink-muted">Lifted / Showalter</span>
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="text-ink-muted">Lifted / Showalter</span>
+                      {isHighAltModified && (
+                        <span className="rounded border border-amber-400/35 bg-amber-500/15 px-1 py-0.5 text-[9.5px] font-medium text-amber-200">
+                          (Mod · Yüksek Rakım)
+                        </span>
+                      )}
+                    </div>
                     <p
                       className="mt-0.5 text-base font-semibold"
                       style={{ color: analysis.liRisk.color }}
@@ -790,7 +943,7 @@ export default function CapeLabView() {
                       })}
                     </p>
                     <span className="text-[10px] text-ink-muted">
-                      SI{" "}
+                      Showalter{" "}
                       {formatTempDelta(analysis.showalterIndex, unit, {
                         decimals: 1,
                         signed: true,
@@ -812,11 +965,62 @@ export default function CapeLabView() {
                       {formatLapseRate(analysis.lapseRate700500, unit)}
                     </p>
                     <span className="text-[10px] text-ink-muted">
-                      500–1000: {analysis.thickness5001000Dam} dam · K-Idx{" "}
+                      500–1000: {analysis.thickness5001000Dam} dam
+                    </span>
+                  </div>
+
+                  <div className="surface-tile p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="text-ink-muted">K-Index</span>
+                      {isHighAltModified && (
+                        <span className="rounded border border-amber-400/35 bg-amber-500/15 px-1 py-0.5 text-[9.5px] font-medium text-amber-200">
+                          (Mod · Yüksek Rakım)
+                        </span>
+                      )}
+                    </div>
+                    <p
+                      className="mt-0.5 text-base font-semibold"
+                      style={{ color: analysis.kRisk.color }}
+                    >
                       {analysis.kIndex}
+                    </p>
+                    <span className="text-[10px] text-ink-muted">
+                      {isHighAltModified
+                        ? `Yüzey-tabanlı modifiye · ${analysis.kRisk.label}`
+                        : `850–700–500 hPa · ${analysis.kRisk.label}`}
+                    </span>
+                  </div>
+
+                  <div className="surface-tile p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="text-ink-muted">Total Totals</span>
+                      {isHighAltModified && (
+                        <span className="rounded border border-amber-400/35 bg-amber-500/15 px-1 py-0.5 text-[9.5px] font-medium text-amber-200">
+                          (Mod · Yüksek Rakım)
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-base font-semibold text-ink-primary">
+                      TT {analysis.totalTotals}
+                    </p>
+                    <span className="text-[10px] text-ink-muted">
+                      SWEAT {analysis.sweatIndex} ·{" "}
+                      {isHighAltModified
+                        ? "Yüzey-tabanlı modifiye"
+                        : "850–500 hPa dikey toplam"}
                     </span>
                   </div>
                 </div>
+
+                {isHighAltModified && (
+                  <p className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 font-mono text-[11px] text-amber-200 tabular">
+                    <strong>(Mod · Yüksek Rakım):</strong> İstasyon yüzey basıncı (
+                    {formatPressure(analysis.surfacePressureHpa, unit)}) 860 hPa altında olduğundan ve{" "}
+                    <strong>850 hPa</strong> seviyesi yeraltında kaldığı için{" "}
+                    <strong>K-Index</strong>, <strong>Total Totals</strong> ve{" "}
+                    <strong>Showalter</strong> indekslerinde yüzey-tabanlı modifiye formül kullanılmaktadır.
+                  </p>
+                )}
               </div>
 
               <div className="rounded-lg border border-white/[0.07] bg-obsidian-950/60 px-3 py-2 font-mono text-[11px] text-ink-secondary tabular space-y-1">
@@ -834,7 +1038,8 @@ export default function CapeLabView() {
                     : "Yok"}
                 </div>
                 <div>
-                  TT {analysis.totalTotals} · SWEAT {analysis.sweatIndex} · Yüzey Td{" "}
+                  TT {analysis.totalTotals} · K-Idx {analysis.kIndex} · SWEAT{" "}
+                  {analysis.sweatIndex} · Yüzey Td{" "}
                   {formatTemperature(analysis.surfaceDewPointC, unit, {
                     decimals: 1,
                     showUnit: true

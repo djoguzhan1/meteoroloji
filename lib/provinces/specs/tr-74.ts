@@ -15,12 +15,13 @@ export const TR_74_CALIBRATION_ANCHOR_META = Object.freeze({
 });
 
 /**
- * Wave 3A (REG-08) — `TR-74` Bartın Bespoke Physical & Microclimatic Specification:
+ * Wave 3A/3B (REG-08) — `TR-74` Bartın Bespoke Physical & Microclimatic Specification:
  *  - Amasra – Kurucaşile – İnkumu Steep Black Sea Cliff (`effectiveFetchKm: 490`): Exposed maritime headland
- *    with strong NW–NE DEK squalls (`300°–55°`) and mild winter nights (`17602` Amasra, `18245` Kurucaşile).
+ *    with strong NW–NE DEK squalls (`295°–55°`) and mild winter nights (`17602` Amasra, `18245` Kurucaşile).
  *  - Bartın Çayı Inland Alluvial Bowl (`30–33 m` Merkez `17020`): Sheltered ~12 km inland behind `300–550 m`
  *    coastal hills (`barrierCoupling: 0.42` vs Amasra), producing strong nocturnal radiation fog, frost, and
- *    markedly higher diurnal amplitude than Amasra headland.
+ *    markedly higher diurnal amplitude than Amasra headland, represented alongside Bartın urban canopy
+ *    (`SPEC_TR_74.urbanHeatIsland.maxNocturnalUhiC: 1.7`, `coldBasinAirportIcaos: []`).
  *  - Ulus – Kumluca – Arıt Küre Mountains Karst Wall (`620–1685 m`): Intense orographic snow accumulation on
  *    northerly flows and sharp southerly Küre Foehn warming descending toward Bartın & Amasra.
  *  - Strict Zero-Leakage METAR Policy: `icaoWhitelist: []` (`LTAS` stays strictly inside `TR-67` Zonguldak);
@@ -446,6 +447,11 @@ const SPEC_TR_74_ENGINE = Object.freeze({
     maxPlausibleMslpHpa: 1046,
     kalmanTempBiasCapC: 5.8
   }),
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 1.7,
+    referenceUrbanFraction: 0.56,
+    coldBasinAirportIcaos: Object.freeze([])
+  }),
   inversion: Object.freeze({
     valleyFloorM: 30,
     coldPoolDepthM: 235,
@@ -455,5 +461,6 @@ const SPEC_TR_74_ENGINE = Object.freeze({
   })
 } satisfies ProvinceEngineSpec);
 
-export const PROVINCE_SPEC_TR_74: ProvinceSpec = SPEC_TR_74_ENGINE;
+export const SPEC_TR_74: ProvinceSpec = SPEC_TR_74_ENGINE;
+export const PROVINCE_SPEC_TR_74: ProvinceSpec = SPEC_TR_74;
 export default PROVINCE_SPEC_TR_74;

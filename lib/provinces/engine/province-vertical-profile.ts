@@ -1,12 +1,15 @@
 /**
- * ATMOS v5.0 — Wave 2 (ARC-03): 80-Province Parametric Z_base-Relative Vertical Profile Solver
+ * ATMOS v5.0 — Wave 2A (ARC-03 / FİZİK-03): 80-Province Parametric Z_base-Relative Vertical Profile,
+ * Dual-Unit `deltaPressureTopHpa` Cold-Pool Thickness Shield, Freshwater/Reservoir False-DEK Guard &
+ * Step-Barrier Foehn vs. Moist Upslope Orographic Classifier
  * File: lib/provinces/engine/province-vertical-profile.ts
  *
  * Pure TypeScript / ESM module — ZERO `node:*` imports (safe for both Server and Client bundles).
  * Replaces Bursa's hardcoded `z < 400..550 m` assumption with a universal Z_base-relative
  * 3-layer hydrostatic column (`Z_i = Z_base + H_pool`), Weighted Least Squares (WLS) live station
- * lapse-rate estimation, snowpack-albedo nocturnal inversion amplification, and directional Foehn
- * dry-adiabatic blending.
+ * lapse-rate estimation, snowpack-albedo nocturnal inversion amplification, dual-unit pressure-top
+ * normalization, freshwater/dam-reservoir false `heavy_dek` prohibition, and directional Foehn vs.
+ * windward upslope separation.
  */
 
 import type { NationalQcObservation } from "../mgm-national-live";
@@ -15,7 +18,8 @@ import type {
   ProvinceSpec,
   ProvinceZoneKind,
   SurfaceRelativeInversionSpec,
-  TrProvinceCode
+  TrProvinceCode,
+  WaterBodySpec
 } from "../types";
 
 export type ProvinceBoundaryLayerState =
@@ -31,12 +35,14 @@ export interface ProvinceInversionAliasSpec {
   clearNightInversionLapseCPerKm?: number;
   snowpackBoostFactor?: number;
   enclosureIndex?: number;
+  deltaPressureTopHpa?: number;
 }
 
 export interface ProvinceBarrierAliasRule {
   id: string;
   labelTr?: string;
   effectiveBarrierHeightM: number;
+  crestPressureHpa?: 850 | 800 | 750 | 700;
   foehnWindSectorDeg?: { fromDeg: number; toDeg: number };
   upslopeWindSectorDeg?: { fromDeg: number; toDeg: number };
   rainShadowWindSectorDeg?: { fromDeg: number; toDeg: number };
@@ -111,6 +117,63 @@ export interface ProvinceLiveStationObs {
   excludeFromCenterHeadline?: boolean;
 }
 
+export interface StepBarrierFoehnVsUpslopeFlags {
+  readonly isGenuineLeeFoehn: boolean;
+  readonly isUpslopeOrographic: boolean;
+}
+
+export interface StepBarrierDiagnosticInput {
+  precipMultiplier: number;
+  foehnTempDeltaC: number;
+  foehnBlockedByColdWedge?: boolean;
+  activeRegime?: string;
+}
+
+export type ProvinceWaterBodyRegimeKind =
+  | "none"
+  | "fog_stratus"
+  | "shallow_rime"
+  | "watch"
+  | "moderate_dek"
+  | "heavy_dek";
+
+export interface ProvinceWaterBodyRegimeAssessment {
+  readonly dekStatus: "none" | "watch" | "moderate_dek" | "heavy_dek";
+  readonly regime: ProvinceWaterBodyRegimeKind;
+  readonly activeWaterBodyId: string | null;
+  readonly isTrueSeaBody: boolean;
+  readonly isControlledDeepLakeEffect: boolean;
+  readonly suppressedInlandFalseDek: boolean;
+  readonly deltaTSstUpperC: number | null;
+  readonly precipMultiplier: number;
+}
+
+export interface EvaluateProvinceWaterBodyRegimeParams {
+  waterBodies?: readonly WaterBodySpec[];
+  spec?: ProvinceEngineSpec;
+  subBasinId?: string;
+  targetElevationM?: number | null;
+  month?: number | null;
+  windDirDeg?: number | null;
+  windSpeedKmh?: number | null;
+  wind700DirDeg?: number | null;
+  wind700SpeedKmh?: number | null;
+  wind700Ms?: number | null;
+  surfaceTempC?: number | null;
+  relHumidityPct?: number | null;
+  temp850C?: number | null;
+  temp700C?: number | null;
+  precipMmHr?: number | null;
+  liveWaterTempC?: number | null;
+  liveWaterTempsByIdC?: Readonly<Record<string, number>>;
+}
+
+export interface ResolveColdPoolThicknessParams {
+  deltaPressureTopHpa: number;
+  pSfcEstHpa?: number | null;
+  basinFloorElevationM?: number | null;
+}
+
 export interface ProvinceLiveVerticalProfile {
   readonly provinceCode: TrProvinceCode;
   /** Valley / basin floor anchor Z_base (m MSL) */
@@ -119,6 +182,10 @@ export interface ProvinceLiveVerticalProfile {
   readonly coldPoolDepthM: number;
   /** Cold-air pool top altitude Z_i = Z_base + H_pool (m MSL, e.g. Erzurum 1758 + 380 = 2138 m) */
   readonly coldPoolTopM: number;
+  /** Normalized positive cold-pool pressure thickness ΔP_pool (hPa, dual-unit safe) */
+  readonly coldPoolThicknessHpa: number;
+  /** Estimated isobaric pressure at cold-pool top P_top = P_sfc - ΔP_pool (hPa) */
+  readonly coldPoolTopPressureHpa: number;
   /** Mid-slope transition altitude knot (m MSL) */
   readonly midSlopeTopM: number;
   /** Summit / alpine ceiling knot (m MSL) */
@@ -142,19 +209,35 @@ export interface ProvinceLiveVerticalProfile {
   readonly isDirectlyMeasured: boolean;
   readonly snowpackAmplified: boolean;
   readonly foehnMixedActive: boolean;
+  readonly isGenuineLeeFoehn: boolean;
+  readonly isUpslopeOrographic: boolean;
+  readonly waterBodyRegime: ProvinceWaterBodyRegimeAssessment;
 }
 
 export interface ComputeProvinceVerticalProfileParams {
   spec: ProvinceEngineSpec;
   stations: readonly ProvinceLiveStationObs[];
+  targetElevationM?: number | null;
   wind850DirDeg?: number | null;
   wind850SpeedKmh?: number | null;
+  wind700DirDeg?: number | null;
+  wind700SpeedKmh?: number | null;
+  wind700Ms?: number | null;
   wind10mDirDeg?: number | null;
   wind10mSpeedKmh?: number | null;
   cloudCoverPct?: number | null;
   isNight?: boolean;
   hasSnowpack?: boolean;
   shortwaveRadiationWm2?: number | null;
+  temp850C?: number | null;
+  temp700C?: number | null;
+  surfaceTempC?: number | null;
+  precipMmHr?: number | null;
+  month?: number | null;
+  liveWaterTempsByIdC?: Readonly<Record<string, number>>;
+  surfacePressureHpa?: number | null;
+  targetSubBasinId?: string;
+  stepBarrier?: StepBarrierDiagnosticInput | null;
 }
 
 const EARTH_RADIUS_KM = 6371.0;
@@ -227,6 +310,372 @@ export function angularDifferenceDeg(aDeg: number, bDeg: number): number {
 }
 
 /**
+ * Standard ICAO/ISA barometric pressure estimate (hPa) from terrain elevation `elevationM` (m MSL).
+ */
+export function estimateStandardSurfacePressureHpa(elevationM: number): number {
+  const z = clamp(elevationM, -100, 6000);
+  return 1013.25 * Math.pow(1 - 2.25577e-5 * z, 5.25588);
+}
+
+/**
+ * Dual-unit compatibility shield for `coldPoolConfig.deltaPressureTopHpa` /
+ * `inversionAndWedgeSpec.deltaPressureTopHpa` across all 80 province specs:
+ * - If `val <= 450` (e.g. `18..180 hPa`), interprets `val` directly as cold-pool layer thickness `dpTop = val`.
+ * - If `val > 450` (e.g. `700..990 hPa`), interprets `val` as absolute ceiling pressure `P_top` and
+ *   converts to `dpTop = Math.max(25, pSfcEstHpa - val)` so no province ever yields negative or runaway thickness.
+ */
+export function resolveColdPoolThicknessHpa(
+  rawValOrParams: number | ResolveColdPoolThicknessParams,
+  pSfcEstHpa?: number | null,
+  basinFloorElevationM?: number | null
+): number {
+  let rawVal: number;
+  let pSfcOpt: number | null | undefined = pSfcEstHpa;
+  let floorElevOpt: number | null | undefined = basinFloorElevationM;
+
+  if (typeof rawValOrParams === "object" && rawValOrParams !== null) {
+    rawVal = rawValOrParams.deltaPressureTopHpa;
+    pSfcOpt = rawValOrParams.pSfcEstHpa;
+    floorElevOpt = rawValOrParams.basinFloorElevationM;
+  } else {
+    rawVal = rawValOrParams;
+  }
+
+  if (!isFiniteNum(rawVal)) {
+    return 40;
+  }
+
+  if (rawVal <= 450) {
+    return Number(clamp(rawVal, 10, 240).toFixed(2));
+  }
+
+  const resolvedPSfcHpa = isFiniteNum(pSfcOpt)
+    ? clamp(pSfcOpt, 520, 1065)
+    : isFiniteNum(floorElevOpt)
+      ? estimateStandardSurfacePressureHpa(floorElevOpt)
+      : 1013.25;
+
+  const dpTop = Math.max(25, resolvedPSfcHpa - rawVal);
+  return Number(clamp(dpTop, 25, 240).toFixed(2));
+}
+
+/**
+ * Explicitly distinguishes genuine dry leeward Foehn descent from moist windward upslope
+ * orographic ascent (`precipMultiplier > 1.02` and `foehnTempDeltaC <= 0.3`).
+ */
+export function classifyStepBarrierFoehnVsUpslope(
+  barrier: StepBarrierDiagnosticInput
+): StepBarrierFoehnVsUpslopeFlags {
+  const precipMult = isFiniteNum(barrier.precipMultiplier) ? barrier.precipMultiplier : 1.0;
+  const foehnDeltaC = isFiniteNum(barrier.foehnTempDeltaC) ? barrier.foehnTempDeltaC : 0;
+  const blocked = Boolean(barrier.foehnBlockedByColdWedge);
+
+  if (precipMult > 1.02 && foehnDeltaC <= 0.3) {
+    return {
+      isGenuineLeeFoehn: false,
+      isUpslopeOrographic: true
+    };
+  }
+
+  if (
+    !blocked &&
+    foehnDeltaC > 0.3 &&
+    precipMult <= 1.02 &&
+    (barrier.activeRegime === undefined || barrier.activeRegime === "FOEHN_LEE")
+  ) {
+    return {
+      isGenuineLeeFoehn: true,
+      isUpslopeOrographic: false
+    };
+  }
+
+  return {
+    isGenuineLeeFoehn: false,
+    isUpslopeOrographic: false
+  };
+}
+
+/**
+ * Evaluates water-body convective vs. shallow boundary-layer response while enforcing a strict
+ * prohibition on false `heavy_dek` / `moderate_dek` over inland freshwater lakes, dam reservoirs,
+ * frozen high-altitude lakes, and small soda/saline lakes (`Keban, Karakaya, Atatürk, Ilısu,
+ * Hirfanlı, Beyşehir, Eğirdir, Burdur, Salda, Çıldır, Hazar, Tuz Gölü, Sapanca`, etc.):
+ * - `open_sea | inland_sea` (Black Sea, Marmara, Aegean, Mediterranean): full marine DEK ladder.
+ * - Deep high-fetch alkaline lakes (`kind === "alkaline_lake"` with `effectiveFetchKm >= 80`, e.g.
+ *   Lake Van 108–118 km fetch) AND `T_water - T_upper >= 13 °C`: controlled deep-lake LES.
+ * - ALL other inland lakes & dam reservoirs: NEVER `heavy_dek` or `moderate_dek`; at most shallow
+ *   `"fog_stratus"` or `"shallow_rime"` with `precipMultiplier <= 1.06`.
+ */
+export function evaluateProvinceWaterBodyRegime(
+  params: EvaluateProvinceWaterBodyRegimeParams
+): ProvinceWaterBodyRegimeAssessment {
+  const waterBodies = params.waterBodies ?? params.spec?.waterBodies ?? [];
+  if (waterBodies.length === 0) {
+    return {
+      dekStatus: "none",
+      regime: "none",
+      activeWaterBodyId: null,
+      isTrueSeaBody: false,
+      isControlledDeepLakeEffect: false,
+      suppressedInlandFalseDek: false,
+      deltaTSstUpperC: null,
+      precipMultiplier: 1.0
+    };
+  }
+
+  const monthIdx = clamp(Math.round((params.month ?? 1) - 1), 0, 11);
+  const effWbWind700Kmh = isFiniteNum(params.wind700SpeedKmh)
+    ? params.wind700SpeedKmh
+    : isFiniteNum(params.wind700Ms)
+      ? params.wind700Ms * 3.6
+      : null;
+  const windDir = params.windDirDeg ?? params.wind700DirDeg ?? null;
+  const rawWbWindKmh = params.windSpeedKmh ?? effWbWind700Kmh;
+  const windSpeedKmh = isFiniteNum(rawWbWindKmh) ? Math.max(0, rawWbWindKmh) : null;
+  const sfcTempC = isFiniteNum(params.surfaceTempC) ? params.surfaceTempC : null;
+  const rhPct = isFiniteNum(params.relHumidityPct) ? params.relHumidityPct : null;
+  const precipMmHr = isFiniteNum(params.precipMmHr) ? Math.max(0, params.precipMmHr) : 0;
+
+  const dekRank: Record<ProvinceWaterBodyRegimeAssessment["dekStatus"], number> = {
+    none: 0,
+    watch: 1,
+    moderate_dek: 2,
+    heavy_dek: 3
+  };
+  const regimeRank: Record<ProvinceWaterBodyRegimeKind, number> = {
+    none: 0,
+    shallow_rime: 1,
+    fog_stratus: 2,
+    watch: 3,
+    moderate_dek: 4,
+    heavy_dek: 5
+  };
+
+  let best: ProvinceWaterBodyRegimeAssessment = {
+    dekStatus: "none",
+    regime: "none",
+    activeWaterBodyId: null,
+    isTrueSeaBody: false,
+    isControlledDeepLakeEffect: false,
+    suppressedInlandFalseDek: false,
+    deltaTSstUpperC: null,
+    precipMultiplier: 1.0
+  };
+
+  for (const wb of waterBodies) {
+    if (params.subBasinId) {
+      const subW = wb.subBasinInfluenceWeights[params.subBasinId];
+      if (subW !== undefined && subW <= 0.02) {
+        continue;
+      }
+    }
+
+    const kindStr = String(wb.kind);
+    const isTrueSea = kindStr === "open_sea" || kindStr === "inland_sea";
+    const isDeepHighFetchLake =
+      !isTrueSea && kindStr === "alkaline_lake" && wb.effectiveFetchKm >= 80;
+
+    const effWaterTempC =
+      params.liveWaterTempsByIdC?.[wb.id] ??
+      (isFiniteNum(params.liveWaterTempC)
+        ? params.liveWaterTempC
+        : wb.monthlyWaterTempNormalsC[monthIdx]);
+
+    const uses700Upper =
+      wb.surfaceElevationM >= 1200 ||
+      (wb.surfaceElevationM >= 1000 && wb.convectiveInstabilityUpperHpa === 700);
+    const upperTempC = uses700Upper
+      ? isFiniteNum(params.temp700C)
+        ? params.temp700C
+        : isFiniteNum(params.temp850C)
+          ? params.temp850C - ((wb.surfaceElevationM - 1450) / 1000) * 6.0 - 9.0
+          : null
+      : isFiniteNum(params.temp850C)
+        ? params.temp850C
+        : isFiniteNum(params.temp700C)
+          ? params.temp700C + 9.2
+          : null;
+
+    const deltaT =
+      upperTempC !== null ? Number((effWaterTempC - upperTempC).toFixed(1)) : null;
+
+    const onshore =
+      isFiniteNum(windDir)
+        ? computeSectorAlignmentCos(
+            windDir,
+            wb.onshoreWindSectorDeg.fromDeg,
+            wb.onshoreWindSectorDeg.toDeg
+          )
+        : { inside: false, alignment: 0, angularOffsetDeg: 180 };
+
+    // 1. Freshwater lakes, dam reservoirs & small (<80 km fetch) inland lakes:
+    //    STRICT ZERO `heavy_dek` / `moderate_dek` / `watch`! At most shallow fog/stratus or rime (<= 1.06x).
+    if (!isTrueSea && !isDeepHighFetchLake) {
+      const isFrozen = effWaterTempC <= wb.freezingPointC + 0.25;
+      const naiveWouldTrigger =
+        !isFrozen &&
+        deltaT !== null &&
+        deltaT >= 11.0 &&
+        onshore.inside &&
+        (windSpeedKmh ?? 0) >= 9 &&
+        (sfcTempC === null || sfcTempC <= 4.5);
+
+      if (isFrozen) {
+        if (best.deltaTSstUpperC === null && deltaT !== null) {
+          best = { ...best, deltaTSstUpperC: deltaT };
+        }
+        continue;
+      }
+
+      const waterWarmerThanAir =
+        sfcTempC !== null ? effWaterTempC - sfcTempC >= 2.2 : false;
+      const calmOrLightFlow = windSpeedKmh === null || windSpeedKmh <= 24;
+      const coldHumidBasin =
+        (sfcTempC !== null && sfcTempC <= 6.5 && waterWarmerThanAir && calmOrLightFlow) ||
+        (sfcTempC !== null && sfcTempC <= 4.0 && (rhPct ?? 0) >= 85 && calmOrLightFlow);
+
+      if (coldHumidBasin || naiveWouldTrigger) {
+        const inlandRegime: ProvinceWaterBodyRegimeKind =
+          sfcTempC !== null && sfcTempC <= -0.5 && (windSpeedKmh ?? 0) >= 8 && (rhPct ?? 80) < 90
+            ? "shallow_rime"
+            : "fog_stratus";
+        const moistureScale = clamp(
+          ((sfcTempC !== null ? Math.max(0, effWaterTempC - sfcTempC) : 3.5) / 10) *
+            (onshore.inside ? 0.7 + 0.3 * onshore.alignment : 0.55),
+          0.15,
+          1.0
+        );
+        const cappedMult = Number(clamp(1.0 + 0.06 * moistureScale, 1.0, 1.06).toFixed(3));
+
+        if (
+          regimeRank[inlandRegime] > regimeRank[best.regime] ||
+          (inlandRegime === best.regime && cappedMult > best.precipMultiplier)
+        ) {
+          best = {
+            dekStatus: "none",
+            regime: inlandRegime,
+            activeWaterBodyId: wb.id,
+            isTrueSeaBody: false,
+            isControlledDeepLakeEffect: false,
+            suppressedInlandFalseDek: best.suppressedInlandFalseDek || naiveWouldTrigger,
+            deltaTSstUpperC: deltaT,
+            precipMultiplier: cappedMult
+          };
+        } else if (naiveWouldTrigger && !best.suppressedInlandFalseDek) {
+          best = { ...best, suppressedInlandFalseDek: true };
+        }
+      }
+      continue;
+    }
+
+    // 2. True Marine Seas (`open_sea` | `inland_sea`) OR Deep High-Fetch Lake Van (`>= 80 km` fetch)
+    if (wb.effectiveFetchKm < 25 || deltaT === null) {
+      continue;
+    }
+    if (effWaterTempC <= wb.freezingPointC + 0.4) {
+      continue;
+    }
+
+    if (
+      !onshore.inside ||
+      (sfcTempC !== null && sfcTempC > 4.5) ||
+      (windSpeedKmh !== null && windSpeedKmh < 9)
+    ) {
+      if (best.deltaTSstUpperC === null || deltaT > best.deltaTSstUpperC) {
+        best = { ...best, deltaTSstUpperC: deltaT };
+      }
+      continue;
+    }
+
+    if (isDeepHighFetchLake) {
+      // Controlled deep high-fetch lake effect (e.g. Lake Van >= 80 km fetch):
+      // Strictly requires deltaT >= 13.0 °C for moderate_dek / heavy_dek!
+      const watchThr = Math.max(10.5, wb.dekWatchDeltaTC);
+      const modThr = Math.max(13.0, watchThr + 1.0);
+      const heavyThr = Math.max(15.0, wb.dekHeavyDeltaTC);
+
+      if (deltaT < watchThr) {
+        if (best.deltaTSstUpperC === null || deltaT > best.deltaTSstUpperC) {
+          best = { ...best, deltaTSstUpperC: deltaT };
+        }
+        continue;
+      }
+
+      let candStatus: ProvinceWaterBodyRegimeAssessment["dekStatus"] = "watch";
+      let candMult = 1.06;
+      if (
+        deltaT >= heavyThr &&
+        (sfcTempC === null || sfcTempC <= 2.5) &&
+        (precipMmHr >= 0.25 || (windSpeedKmh ?? 0) >= 18)
+      ) {
+        candStatus = "heavy_dek";
+        candMult = Number(clamp(1.14 + 0.08 * onshore.alignment, 1.12, 1.24).toFixed(3));
+      } else if (deltaT >= modThr && (sfcTempC === null || sfcTempC <= 3.5)) {
+        candStatus = "moderate_dek";
+        candMult = Number(clamp(1.08 + 0.06 * onshore.alignment, 1.08, 1.16).toFixed(3));
+      }
+
+      if (dekRank[candStatus] > dekRank[best.dekStatus]) {
+        best = {
+          dekStatus: candStatus,
+          regime: candStatus,
+          activeWaterBodyId: wb.id,
+          isTrueSeaBody: false,
+          isControlledDeepLakeEffect: true,
+          suppressedInlandFalseDek: best.suppressedInlandFalseDek,
+          deltaTSstUpperC: deltaT,
+          precipMultiplier: candMult
+        };
+      }
+      continue;
+    }
+
+    // True `open_sea` | `inland_sea`
+    const watchThr = wb.dekWatchDeltaTC;
+    const modThr = Math.max(13.0, watchThr + 1.0);
+    const heavyThr = Math.max(modThr + 0.5, wb.dekHeavyDeltaTC);
+
+    if (deltaT < watchThr) {
+      if (best.deltaTSstUpperC === null || deltaT > best.deltaTSstUpperC) {
+        best = { ...best, deltaTSstUpperC: deltaT };
+      }
+      continue;
+    }
+
+    let candStatus: ProvinceWaterBodyRegimeAssessment["dekStatus"] = "watch";
+    let candMult = 1.08;
+    if (
+      deltaT >= heavyThr &&
+      (sfcTempC === null || sfcTempC <= 2.5) &&
+      (precipMmHr >= 0.25 || (windSpeedKmh ?? 0) >= 18)
+    ) {
+      candStatus = "heavy_dek";
+      candMult = Number(
+        clamp(1.22 + 0.26 * onshore.alignment * clamp(wb.effectiveFetchKm / 420, 0.45, 1.15), 1.18, 1.55).toFixed(3)
+      );
+    } else if (deltaT >= modThr && (sfcTempC === null || sfcTempC <= 3.5)) {
+      candStatus = "moderate_dek";
+      candMult = Number(clamp(1.12 + 0.14 * onshore.alignment, 1.1, 1.3).toFixed(3));
+    }
+
+    if (dekRank[candStatus] > dekRank[best.dekStatus]) {
+      best = {
+        dekStatus: candStatus,
+        regime: candStatus,
+        activeWaterBodyId: wb.id,
+        isTrueSeaBody: true,
+        isControlledDeepLakeEffect: false,
+        suppressedInlandFalseDek: best.suppressedInlandFalseDek,
+        deltaTSstUpperC: deltaT,
+        precipMultiplier: candMult
+      };
+    }
+  }
+
+  return best;
+}
+
+/**
  * Adapts a Wave-1 `NationalQcObservation` into a `ProvinceLiveStationObs` while preserving
  * strict `provinceCode` ownership and DEM-repaired elevation.
  */
@@ -279,6 +728,8 @@ interface ResolvedInversionGeometry {
   valleyFloorM: number;
   coldPoolDepthM: number;
   coldPoolTopM: number;
+  coldPoolThicknessHpa: number;
+  coldPoolTopPressureHpa: number;
   midSlopeTopM: number;
   alpineTopM: number;
   enclosureIndex: number;
@@ -289,7 +740,10 @@ interface ResolvedInversionGeometry {
   shallowColdWedgeRule?: SurfaceRelativeInversionSpec["shallowColdWedgeRule"];
 }
 
-function resolveInversionGeometry(spec: ProvinceEngineSpec): ResolvedInversionGeometry {
+function resolveInversionGeometry(
+  spec: ProvinceEngineSpec,
+  surfacePressureEstHpa?: number | null
+): ResolvedInversionGeometry {
   const canon = spec.inversionAndWedgeSpec;
   const alias = spec.inversion;
   const knots = spec.verticalProfileSpec?.piecewiseKnotsM ?? [0, 350, 1100, 2200];
@@ -298,8 +752,27 @@ function resolveInversionGeometry(spec: ProvinceEngineSpec): ResolvedInversionGe
     -50,
     alias?.valleyFloorM ?? canon?.basinFloorElevationM ?? knots[0] ?? 0
   );
+
+  const pSfcEstHpa = isFiniteNum(surfacePressureEstHpa)
+    ? clamp(surfacePressureEstHpa, 520, 1065)
+    : estimateStandardSurfacePressureHpa(valleyFloorM);
+  const rawDeltaPressureTop =
+    alias?.deltaPressureTopHpa ?? canon?.deltaPressureTopHpa ?? 40;
+  const coldPoolThicknessHpa = resolveColdPoolThicknessHpa(
+    rawDeltaPressureTop,
+    pSfcEstHpa,
+    valleyFloorM
+  );
+  const coldPoolTopPressureHpa = Number(
+    Math.max(480, pSfcEstHpa - coldPoolThicknessHpa).toFixed(1)
+  );
+
+  const fallbackHydrostaticDepthM = Math.max(
+    180,
+    knots[1] !== undefined ? knots[1] - valleyFloorM : coldPoolThicknessHpa * 9.2
+  );
   const coldPoolDepthM = clamp(
-    alias?.coldPoolDepthM ?? canon?.coldPoolMaxDepthM ?? Math.max(180, knots[1] - valleyFloorM),
+    alias?.coldPoolDepthM ?? canon?.coldPoolMaxDepthM ?? fallbackHydrostaticDepthM,
     80,
     1200
   );
@@ -348,6 +821,8 @@ function resolveInversionGeometry(spec: ProvinceEngineSpec): ResolvedInversionGe
     valleyFloorM,
     coldPoolDepthM,
     coldPoolTopM,
+    coldPoolThicknessHpa,
+    coldPoolTopPressureHpa,
     midSlopeTopM,
     alpineTopM,
     enclosureIndex,
@@ -359,64 +834,172 @@ function resolveInversionGeometry(spec: ProvinceEngineSpec): ResolvedInversionGe
   };
 }
 
-function isDirectionalFoehnActiveForColumn(params: {
+function resolveEffectiveWind700Kmh(
+  speedKmh?: number | null,
+  speedMs?: number | null
+): number | null {
+  if (isFiniteNum(speedKmh)) return speedKmh;
+  if (isFiniteNum(speedMs)) return speedMs * 3.6;
+  return null;
+}
+
+function resolveColumnBarrierRegimeFlags(params: {
   spec: ProvinceEngineSpec;
+  targetElevationM?: number | null;
   wind850DirDeg?: number | null;
   wind850SpeedKmh?: number | null;
+  wind700DirDeg?: number | null;
+  wind700SpeedKmh?: number | null;
+  wind700Ms?: number | null;
   wind10mDirDeg?: number | null;
   shallowColdWedgeRule?: SurfaceRelativeInversionSpec["shallowColdWedgeRule"];
-}): boolean {
-  const { spec, wind850DirDeg, wind850SpeedKmh, wind10mDirDeg, shallowColdWedgeRule } = params;
-  if (!isFiniteNum(wind850DirDeg) || !isFiniteNum(wind850SpeedKmh)) {
-    return false;
+  targetSubBasinId?: string;
+  stepBarrier?: StepBarrierDiagnosticInput | null;
+}): StepBarrierFoehnVsUpslopeFlags {
+  if (params.stepBarrier) {
+    return classifyStepBarrierFoehnVsUpslope(params.stepBarrier);
   }
 
-  // Shallow Balkan / continental cold-wedge guard: never trigger Foehn mixing if surface
-  // cold advection shears sharply (>= minWindShearVs850Deg) against upper-level flow.
-  if (shallowColdWedgeRule && isFiniteNum(wind10mDirDeg)) {
-    const inColdSfc = computeSectorAlignmentCos(
-      wind10mDirDeg,
-      shallowColdWedgeRule.surfaceColdSectorDeg.fromDeg,
-      shallowColdWedgeRule.surfaceColdSectorDeg.toDeg
-    ).inside;
-    const shearDeg = angularDifferenceDeg(wind10mDirDeg, wind850DirDeg);
-    if (inColdSfc && shearDeg >= shallowColdWedgeRule.minWindShearVs850Deg) {
-      return false;
-    }
-  }
+  const {
+    spec,
+    wind850DirDeg,
+    wind850SpeedKmh,
+    wind700DirDeg,
+    wind10mDirDeg,
+    shallowColdWedgeRule
+  } = params;
+  const effWind700Kmh = resolveEffectiveWind700Kmh(
+    params.wind700SpeedKmh,
+    params.wind700Ms
+  );
+  const refSubBasin = params.targetSubBasinId ?? spec.primaryCenter.subBasinId;
 
   const rules: readonly (DirectionalBarrierRule | ProvinceBarrierAliasRule)[] =
     spec.barriers && spec.barriers.length > 0
       ? spec.barriers
       : spec.directionalBarriers ?? [];
 
+  const isHighPlateau1450 =
+    (isFiniteNum(params.targetElevationM) && params.targetElevationM >= 1450) ||
+    spec.primaryCenter.demVerifiedElevationM >= 1450 ||
+    (spec.inversionAndWedgeSpec?.basinFloorElevationM ?? 0) >= 1450;
+
+  const anyApplicableHighCrest = rules.some((r) => {
+    const appBasins = r.applicableSubBasins ?? [];
+    if (appBasins.length > 0 && refSubBasin && !appBasins.includes(refSubBasin)) {
+      return false;
+    }
+    return r.crestPressureHpa !== undefined && r.crestPressureHpa <= 750;
+  });
+
+  const fallbackUpperDir = isHighPlateau1450
+    ? (wind700DirDeg ?? wind850DirDeg ?? null)
+    : (wind850DirDeg ?? wind700DirDeg ?? null);
+  const fallbackUpperKmh = isHighPlateau1450
+    ? (effWind700Kmh ?? wind850SpeedKmh ?? null)
+    : (wind850SpeedKmh ?? effWind700Kmh ?? null);
+  if (!isFiniteNum(fallbackUpperDir) || !isFiniteNum(fallbackUpperKmh)) {
+    return { isGenuineLeeFoehn: false, isUpslopeOrographic: false };
+  }
+
+  // Shallow Balkan / continental cold-wedge guard: never trigger Foehn mixing if surface
+  // cold advection shears sharply (>= minWindShearVs850Deg) against upper-level flow.
+  // Above >= 1450 m or crestPressureHpa <= 750, 850 hPa is subterranean so 700 hPa is preferred.
+  const wedgeUpperDir =
+    (isHighPlateau1450 || anyApplicableHighCrest) && isFiniteNum(wind700DirDeg)
+      ? wind700DirDeg
+      : fallbackUpperDir;
+  let wedgeBlocked = false;
+  if (shallowColdWedgeRule && isFiniteNum(wind10mDirDeg)) {
+    const inColdSfc = computeSectorAlignmentCos(
+      wind10mDirDeg,
+      shallowColdWedgeRule.surfaceColdSectorDeg.fromDeg,
+      shallowColdWedgeRule.surfaceColdSectorDeg.toDeg
+    ).inside;
+    const shearDeg = angularDifferenceDeg(wind10mDirDeg, wedgeUpperDir);
+    if (inColdSfc && shearDeg >= shallowColdWedgeRule.minWindShearVs850Deg) {
+      wedgeBlocked = true;
+    }
+  }
+
+  let matchedFoehn = false;
+  let matchedUpslope = false;
+
   for (const r of rules) {
+    const appBasins = r.applicableSubBasins ?? [];
+    if (appBasins.length > 0 && refSubBasin && !appBasins.includes(refSubBasin)) {
+      continue;
+    }
+
+    const prefers700 =
+      isHighPlateau1450 ||
+      (r.crestPressureHpa !== undefined && r.crestPressureHpa <= 750);
+    const effDir =
+      prefers700 && isFiniteNum(wind700DirDeg) ? wind700DirDeg : fallbackUpperDir;
+    const effKmh =
+      prefers700 && isFiniteNum(effWind700Kmh) ? effWind700Kmh : fallbackUpperKmh;
+
     if ("foehnSpec" in r) {
-      if (!r.foehnSpec.enabled) continue;
-      const align = computeSectorAlignmentCos(
-        wind850DirDeg,
-        r.foehnSpec.windFromSectorDeg.fromDeg,
-        r.foehnSpec.windFromSectorDeg.toDeg
-      );
-      if (!align.inside) continue;
-      const crossMs = (wind850SpeedKmh / 3.6) * align.alignment;
-      if (crossMs >= r.foehnSpec.minCrossCrestSpeedMs) {
-        return true;
+      const fAlign = r.foehnSpec.enabled
+        ? computeSectorAlignmentCos(
+            effDir,
+            r.foehnSpec.windFromSectorDeg.fromDeg,
+            r.foehnSpec.windFromSectorDeg.toDeg
+          )
+        : { inside: false, alignment: 0 };
+      const uAlign = r.upslopeSpec.enabled
+        ? computeSectorAlignmentCos(
+            effDir,
+            r.upslopeSpec.windFromSectorDeg.fromDeg,
+            r.upslopeSpec.windFromSectorDeg.toDeg
+          )
+        : { inside: false, alignment: 0 };
+
+      if (
+        !wedgeBlocked &&
+        fAlign.inside &&
+        (effKmh / 3.6) * fAlign.alignment >= r.foehnSpec.minCrossCrestSpeedMs
+      ) {
+        matchedFoehn = true;
       }
-    } else if (r.foehnWindSectorDeg) {
-      const align = computeSectorAlignmentCos(
-        wind850DirDeg,
-        r.foehnWindSectorDeg.fromDeg,
-        r.foehnWindSectorDeg.toDeg
-      );
-      if (!align.inside) continue;
-      const minKmh = r.minCrossWindKmh ?? 25;
-      if (wind850SpeedKmh * align.alignment >= minKmh) {
-        return true;
+      if (
+        uAlign.inside &&
+        (effKmh / 3.6) * uAlign.alignment >= r.upslopeSpec.minOnshoreOrUpslopeSpeedMs
+      ) {
+        matchedUpslope = true;
+      }
+    } else {
+      if (!wedgeBlocked && r.foehnWindSectorDeg) {
+        const align = computeSectorAlignmentCos(
+          effDir,
+          r.foehnWindSectorDeg.fromDeg,
+          r.foehnWindSectorDeg.toDeg
+        );
+        const minKmh = r.minCrossWindKmh ?? 25;
+        if (align.inside && effKmh * align.alignment >= minKmh) {
+          matchedFoehn = true;
+        }
+      }
+      if (r.upslopeWindSectorDeg) {
+        const align = computeSectorAlignmentCos(
+          effDir,
+          r.upslopeWindSectorDeg.fromDeg,
+          r.upslopeWindSectorDeg.toDeg
+        );
+        if (align.inside && (effKmh / 3.6) * align.alignment >= 4.0) {
+          matchedUpslope = true;
+        }
       }
     }
   }
-  return false;
+
+  if (matchedUpslope && !matchedFoehn) {
+    return { isGenuineLeeFoehn: false, isUpslopeOrographic: true };
+  }
+  if (matchedFoehn && !wedgeBlocked) {
+    return { isGenuineLeeFoehn: true, isUpslopeOrographic: false };
+  }
+  return { isGenuineLeeFoehn: false, isUpslopeOrographic: false };
 }
 
 interface PairSlopeSample {
@@ -473,8 +1056,6 @@ export function computeProvinceLiveVerticalProfile(
   params: ComputeProvinceVerticalProfileParams
 ): ProvinceLiveVerticalProfile {
   const { spec } = params;
-  const geom = resolveInversionGeometry(spec);
-
   const bounds = {
     minTempC: spec.qcBounds?.minPlausibleTempC ?? spec.qcAndMosBounds.minPlausibleTempC,
     maxTempC: spec.qcBounds?.maxPlausibleTempC ?? spec.qcAndMosBounds.maxPlausibleTempC
@@ -490,26 +1071,124 @@ export function computeProvinceLiveVerticalProfile(
     return true;
   });
 
+  const observedStationPressure = validStations.find((s) =>
+    isFiniteNum(s.pressureStationHpa)
+  )?.pressureStationHpa;
+  const geom = resolveInversionGeometry(
+    spec,
+    params.surfacePressureHpa ?? observedStationPressure ?? null
+  );
+
   const observedSnowpack = validStations.some(
     (s) => isFiniteNum(s.snowDepthCm) && s.snowDepthCm >= geom.snowDepthTriggerCm
   );
   const snowpackActive = Boolean(params.hasSnowpack) || observedSnowpack;
 
-  const foehnActive = isDirectionalFoehnActiveForColumn({
+  const effWind700Kmh = resolveEffectiveWind700Kmh(
+    params.wind700SpeedKmh,
+    params.wind700Ms
+  );
+  const refSubBasinForColumn = params.targetSubBasinId ?? spec.primaryCenter.subBasinId;
+  const allBarrierRules: readonly (DirectionalBarrierRule | ProvinceBarrierAliasRule)[] =
+    spec.barriers && spec.barriers.length > 0
+      ? spec.barriers
+      : spec.directionalBarriers ?? [];
+  const hasHighCrestBarrier = allBarrierRules.some((r) => {
+    const appBasins = r.applicableSubBasins ?? [];
+    if (appBasins.length > 0 && refSubBasinForColumn && !appBasins.includes(refSubBasinForColumn)) {
+      return false;
+    }
+    return r.crestPressureHpa !== undefined && r.crestPressureHpa <= 750;
+  });
+  const prefers700Upper =
+    (isFiniteNum(params.targetElevationM) && params.targetElevationM >= 1450) ||
+    spec.primaryCenter.demVerifiedElevationM >= 1450 ||
+    geom.valleyFloorM >= 1450 ||
+    hasHighCrestBarrier;
+
+  const barrierFlags = resolveColumnBarrierRegimeFlags({
     spec,
+    targetElevationM: params.targetElevationM,
     wind850DirDeg: params.wind850DirDeg,
     wind850SpeedKmh: params.wind850SpeedKmh,
+    wind700DirDeg: params.wind700DirDeg,
+    wind700SpeedKmh: effWind700Kmh,
+    wind700Ms: params.wind700Ms,
     wind10mDirDeg: params.wind10mDirDeg,
-    shallowColdWedgeRule: geom.shallowColdWedgeRule
+    shallowColdWedgeRule: geom.shallowColdWedgeRule,
+    targetSubBasinId: params.targetSubBasinId,
+    stepBarrier: params.stepBarrier
+  });
+  const foehnActive = barrierFlags.isGenuineLeeFoehn && !barrierFlags.isUpslopeOrographic;
+
+  const floorStations = validStations.filter(
+    (s) => s.elevationM <= geom.coldPoolTopM + 60
+  );
+  const mountainStations = validStations.filter(
+    (s) => s.elevationM >= geom.coldPoolTopM + 200
+  );
+
+  const floorRefTempC =
+    floorStations.length > 0
+      ? Number(
+          (
+            floorStations.reduce((acc, s) => acc + (s.tempC as number), 0) /
+            floorStations.length
+          ).toFixed(2)
+        )
+      : null;
+  const mountainRefTempC =
+    mountainStations.length > 0
+      ? Number(
+          (
+            mountainStations.reduce((acc, s) => acc + (s.tempC as number), 0) /
+            mountainStations.length
+          ).toFixed(2)
+        )
+      : null;
+
+  const meanStationRhPct = (() => {
+    const rhStations = validStations.filter((s) => isFiniteNum(s.relHumidityPct));
+    if (rhStations.length === 0) return null;
+    return (
+      rhStations.reduce((acc, s) => acc + (s.relHumidityPct as number), 0) /
+      rhStations.length
+    );
+  })();
+
+  const preferredUpperWindDir = prefers700Upper
+    ? (params.wind700DirDeg ?? params.wind850DirDeg ?? null)
+    : (params.wind850DirDeg ?? params.wind700DirDeg ?? null);
+  const preferredUpperWindKmh = prefers700Upper
+    ? (effWind700Kmh ?? params.wind850SpeedKmh ?? null)
+    : (params.wind850SpeedKmh ?? effWind700Kmh ?? null);
+
+  const waterBodyRegime = evaluateProvinceWaterBodyRegime({
+    waterBodies: spec.waterBodies,
+    subBasinId: params.targetSubBasinId ?? spec.primaryCenter.subBasinId,
+    targetElevationM: params.targetElevationM,
+    month: params.month ?? 1,
+    windDirDeg: params.wind10mDirDeg ?? preferredUpperWindDir,
+    windSpeedKmh: params.wind10mSpeedKmh ?? preferredUpperWindKmh,
+    wind700DirDeg: params.wind700DirDeg,
+    wind700SpeedKmh: effWind700Kmh,
+    wind700Ms: params.wind700Ms,
+    surfaceTempC: params.surfaceTempC ?? floorRefTempC,
+    relHumidityPct: meanStationRhPct,
+    temp850C: params.temp850C ?? null,
+    temp700C: params.temp700C ?? null,
+    precipMmHr: params.precipMmHr ?? null,
+    liveWaterTempsByIdC: params.liveWaterTempsByIdC
   });
 
   // Physical prior lapse rates (°C/km) across [<= Z_i], [Z_i .. Z_mid], [> Z_mid]
+  // At >= 1450 m (or crestPressureHpa <= 750), 850 hPa is underground so 700 hPa drives nocturnal wind damping.
   const isNight = params.isNight ?? false;
   const cloudFrac = clamp((params.cloudCoverPct ?? 35) / 100, 0, 1);
   const clearSkyFactor = Math.max(0.08, 1 - 0.84 * cloudFrac * cloudFrac);
-  const wind850Ms = Math.max(0, params.wind850SpeedKmh ?? 12) / 3.6;
-  const wind10Ms = Math.max(0, params.wind10mSpeedKmh ?? wind850Ms * 0.55) / 3.6;
-  const calmFactor = 1 / Math.sqrt(1 + (wind10Ms / 2.8) ** 2 + (wind850Ms / 8.5) ** 2);
+  const upperWindMs = Math.max(0, preferredUpperWindKmh ?? 12) / 3.6;
+  const wind10Ms = Math.max(0, params.wind10mSpeedKmh ?? upperWindMs * 0.55) / 3.6;
+  const calmFactor = 1 / Math.sqrt(1 + (wind10Ms / 2.8) ** 2 + (upperWindMs / 8.5) ** 2);
 
   let priorLowerLapse = -6.2;
   let priorMidLapse = -6.1;
@@ -520,7 +1199,17 @@ export function computeProvinceLiveVerticalProfile(
     priorLowerLapse = -9.4;
     priorMidLapse = -8.9;
     priorUpperLapse = -8.2;
-  } else if (isNight || (isFiniteNum(params.shortwaveRadiationWm2) && params.shortwaveRadiationWm2 < 95 && snowpackActive)) {
+  } else if (barrierFlags.isUpslopeOrographic) {
+    // Moist windward orographic ascent — saturated pseudo-adiabatic column, never dry Foehn!
+    priorLowerLapse = -5.3;
+    priorMidLapse = -5.4;
+    priorUpperLapse = -5.7;
+  } else if (
+    isNight ||
+    (isFiniteNum(params.shortwaveRadiationWm2) &&
+      params.shortwaveRadiationWm2 < 95 &&
+      snowpackActive)
+  ) {
     const radiativeDrive = clearSkyFactor * calmFactor;
     // Blend from neutral moist-mixed (-5.8 °C/km) under overcast/windy nights to clear-calm basin inversion
     let poolNightTarget = geom.clearNightBaseLapseCPerKm;
@@ -541,9 +1230,10 @@ export function computeProvinceLiveVerticalProfile(
     priorMidLapse = clamp(-5.8 + 0.22 * Math.max(0, priorLowerLapse), -6.5, -2.5);
     priorUpperLapse = -6.2;
   } else {
-    const highMoisture = validStations.some(
-      (s) => (s.relHumidityPct ?? 0) >= 86 || s.isPrecipitating === true
-    );
+    const highMoisture =
+      validStations.some(
+        (s) => (s.relHumidityPct ?? 0) >= 86 || s.isPrecipitating === true
+      ) || waterBodyRegime.regime === "fog_stratus";
     priorLowerLapse = highMoisture ? -5.3 : -6.5;
     priorMidLapse = highMoisture ? -5.4 : -6.3;
     priorUpperLapse = highMoisture ? -5.7 : -6.4;
@@ -630,10 +1320,6 @@ export function computeProvinceLiveVerticalProfile(
       ? clamp((globalWls.effectiveWeight / 0.18) * clamp(maxSpanKm / 0.35, 0.25, 1.0), 0, 0.94)
       : 0;
 
-  // Layer-by-layer Bayesian WLS blend with physical prior:
-  // If a mountain pair spans from valley floor (1758 m) directly to alpine (2850 m) with no intermediate
-  // station at Z_i (2138 m), globalWls captures the net T_mountain - T_floor gradient while the shallow
-  // cold pool [Z_base, Z_i] concentrates the inversion below Z_i!
   let lowerPoolLapseCPerKm: number;
   let midSlopeLapseCPerKm: number;
   let upperAlpineLapseCPerKm: number;
@@ -642,10 +1328,6 @@ export function computeProvinceLiveVerticalProfile(
     const credPool = clamp(poolWls.effectiveWeight / 0.12, 0.25, 0.94);
     lowerPoolLapseCPerKm = credPool * poolWls.slopeCPerKm + (1 - credPool) * priorLowerLapse;
   } else if (globalWls !== null) {
-    // Reconstruct sub-Z_i pool inversion consistent with observed floor-to-summit ΔT!
-    // Suppose floor=1758m (-24°C) and summit=2850m (-15°C) -> net ΔT = +9°C over 1092m (+8.24 °C/km).
-    // Above Z_i (2138..2850m = 712m), free atmosphere cools at ~priorMidLapse (-4.5..-6 °C/km) ONLY if
-    // pool inversion supplies the jump; we ensure exact consistency with observed mountain stations!
     lowerPoolLapseCPerKm =
       globalObsCred * Math.max(globalWls.slopeCPerKm, priorLowerLapse) +
       (1 - globalObsCred) * priorLowerLapse;
@@ -692,32 +1374,6 @@ export function computeProvinceLiveVerticalProfile(
           13.5
         );
 
-  const floorStations = validStations.filter(
-    (s) => s.elevationM <= geom.coldPoolTopM + 60
-  );
-  const mountainStations = validStations.filter(
-    (s) => s.elevationM >= geom.coldPoolTopM + 200
-  );
-
-  const floorRefTempC =
-    floorStations.length > 0
-      ? Number(
-          (
-            floorStations.reduce((acc, s) => acc + (s.tempC as number), 0) /
-            floorStations.length
-          ).toFixed(2)
-        )
-      : null;
-  const mountainRefTempC =
-    mountainStations.length > 0
-      ? Number(
-          (
-            mountainStations.reduce((acc, s) => acc + (s.tempC as number), 0) /
-            mountainStations.length
-          ).toFixed(2)
-        )
-      : null;
-
   const modeledPoolJumpC =
     lowerPoolLapseCPerKm > 0
       ? (lowerPoolLapseCPerKm * geom.coldPoolDepthM) / 1000
@@ -740,8 +1396,9 @@ export function computeProvinceLiveVerticalProfile(
   } else if (lowerPoolLapseCPerKm >= -1.2 || lapseRateCPerKm >= -1.5) {
     boundaryLayerState = "SHALLOW_INVERSION";
   } else if (
-    lowerPoolLapseCPerKm >= -5.6 &&
-    validStations.some((s) => (s.relHumidityPct ?? 0) >= 85 || s.isPrecipitating === true)
+    barrierFlags.isUpslopeOrographic ||
+    (lowerPoolLapseCPerKm >= -5.6 &&
+      validStations.some((s) => (s.relHumidityPct ?? 0) >= 85 || s.isPrecipitating === true))
   ) {
     boundaryLayerState = "MOIST_OROGRAPHIC";
   }
@@ -751,6 +1408,8 @@ export function computeProvinceLiveVerticalProfile(
     valleyFloorM: Math.round(geom.valleyFloorM),
     coldPoolDepthM: Math.round(geom.coldPoolDepthM),
     coldPoolTopM: Math.round(geom.coldPoolTopM),
+    coldPoolThicknessHpa: geom.coldPoolThicknessHpa,
+    coldPoolTopPressureHpa: geom.coldPoolTopPressureHpa,
     midSlopeTopM: Math.round(geom.midSlopeTopM),
     alpineTopM: Math.round(geom.alpineTopM),
     lapseRateCPerKm: Number(lapseRateCPerKm.toFixed(3)),
@@ -766,7 +1425,10 @@ export function computeProvinceLiveVerticalProfile(
     measuredPairCount: allPairs.length,
     isDirectlyMeasured: globalWls !== null && allPairs.length >= 1,
     snowpackAmplified,
-    foehnMixedActive: foehnActive
+    foehnMixedActive: foehnActive,
+    isGenuineLeeFoehn: barrierFlags.isGenuineLeeFoehn,
+    isUpslopeOrographic: barrierFlags.isUpslopeOrographic,
+    waterBodyRegime
   };
 }
 

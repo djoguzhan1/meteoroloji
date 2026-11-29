@@ -27,6 +27,7 @@ import {
   computeSolarElevationDeg,
   createFastZonedTimeResolver,
   formatRelativeDayLabelTr,
+  isSnowLinePhysicallyRelevant,
   isWetActiveSample,
   mapWmoCodeToLabel,
   solarElevationToDaylight,
@@ -105,6 +106,24 @@ function lerpScalar(a: number, b: number, t: number): number {
   return a + (b - a) * clamped;
 }
 
+function resolveEffectiveSlr(snowSlr?: number): number {
+  return typeof snowSlr === "number" && Number.isFinite(snowSlr) && snowSlr > 0
+    ? snowSlr
+    : 10;
+}
+
+function resolveThermalFallbackSlr(
+  snowSlr: number | undefined,
+  wetBulbC: number
+): number {
+  if (typeof snowSlr === "number" && Number.isFinite(snowSlr) && snowSlr > 0) {
+    return snowSlr;
+  }
+  if (wetBulbC <= -2) return 13;
+  if (wetBulbC <= 0.3) return 10;
+  return 6.5;
+}
+
 function resolveCanonicalSkyCondition(params: {
   isWet: boolean;
   weatherCode: number;
@@ -165,7 +184,10 @@ function resolveCanonicalSkyCondition(params: {
       condition: "Karla Karışık Yağmur"
     };
   }
-  if (precipPhase === "snow" && code < 71) {
+  if (
+    precipPhase === "snow" &&
+    !((code >= 71 && code <= 77) || code === 85 || code === 86 || code >= 95)
+  ) {
     code = 73;
   } else if (
     precipPhase === "rain" &&
@@ -300,6 +322,16 @@ export function reanchorSnowAndLightningSummary(
   );
   const lowest15dSnowLineM = nextDaily.reduce<number | null>((best, d) => {
     if (d.minSnowLineM === null || d.minSnowLineM === undefined) return best;
+    const isRelevantDay = isSnowLinePhysicallyRelevant({
+      snowLineElevationM: d.minSnowLineM,
+      baseElevationM: prev.referenceElevationM,
+      temperatureC: d.tempMin,
+      precipMmHr: d.precipSum / 6,
+      precipProbabilityPct: d.precipProbabilityMax,
+      airSnowProbPct: d.snowProbMaxPct,
+      snowpackDepthCm: d.maxSnowpackDepthCm
+    });
+    if (!isRelevantDay) return best;
     return best === null ? d.minSnowLineM : Math.min(best, d.minSnowLineM);
   }, null);
   const dekStatus15d = nextDaily.reduce<DekSnowStatus>(
@@ -471,39 +503,17 @@ export function reanchorWeatherBundleToNow(
     }
   }
 
-  let runningRain = 0;
-  let runningSnow = 0;
-  let runningGroundSnow = 0;
   const nextHourly: HourlyPoint[] =
     hourOffset === 0 && ageMs < 20 * 60 * 1000
       ? bundle.hourly.map((pt, idx) => (idx === 0 ? { ...pt } : pt))
-      : bundle.hourly.slice(hourOffset).map((pt) => {
-          const dateYmd = pt.time.slice(0, 10);
-          if (pt.airSnowCm !== undefined) {
-            runningSnow = Number((runningSnow + pt.airSnowCm).toFixed(2));
-            runningGroundSnow = Number(
-              (runningGroundSnow + (pt.groundSnowCm ?? 0)).toFixed(2)
-            );
-            const liqPart = Math.max(0, pt.precipitation - pt.airSnowCm * 0.1);
-            if (liqPart > 0) {
-              runningRain = Number((runningRain + liqPart).toFixed(2));
-            }
-          } else if (pt.precipType === "snow") {
-            runningSnow = Number((runningSnow + pt.precipitation * 0.85).toFixed(2));
-          } else if (pt.precipitation > 0) {
-            runningRain = Number((runningRain + pt.precipitation).toFixed(2));
-          }
-          return {
-            ...pt,
-            dayLabel: formatRelativeDayLabelTr(dateYmd, localTodayYmd, "weekday"),
-            rainAccum: hourOffset > 0 ? runningRain : pt.rainAccum,
-            snowAccum: hourOffset > 0 ? runningSnow : pt.snowAccum,
-            groundAccumSnowCm:
-              hourOffset > 0 && pt.groundAccumSnowCm !== undefined
-                ? runningGroundSnow
-                : pt.groundAccumSnowCm
-          };
-        });
+      : bundle.hourly.slice(hourOffset).map((pt) => ({
+          ...pt,
+          dayLabel: formatRelativeDayLabelTr(
+            pt.time.slice(0, 10),
+            localTodayYmd,
+            "weekday"
+          )
+        }));
 
   const nextHourlySoundings =
     hourOffset > 0 && bundle.hourlySoundings.length > hourOffset
@@ -528,7 +538,7 @@ export function reanchorWeatherBundleToNow(
     dayName: formatRelativeDayLabelTr(d.date, localTodayYmd, "weekday")
   }));
 
-  // 4. Synchronize `current` & `nextHourly[0]` canonically
+  // 4. Synchronize `current` & `nextHourly[0]` canonically (T+0 anchor)
   const curSolarElev = Number(
     computeSolarElevationDeg(
       bundle.location.lat,
@@ -580,24 +590,53 @@ export function reanchorWeatherBundleToNow(
       lerpScalar(h0.uvIndex, h1.uvIndex, subHourFrac).toFixed(1)
     );
 
-    const isWet = isWetActiveSample(h0.precipitation, h0.airSnowCm);
+    const cleanPrecip0 = Number(Math.max(0, h0.precipitation).toFixed(2));
+    const isWet = isWetActiveSample(cleanPrecip0, h0.airSnowCm);
     const potentialPhase: PrecipPhase =
       h0.potentialPrecipPhase ??
       (h0.precipPhase && h0.precipPhase !== "none"
         ? h0.precipPhase
-        : interpWetBulb <= 0.2
+        : h0.precipType === "snow" || (h0.airSnowCm ?? 0) >= 0.08
           ? "snow"
-          : interpWetBulb <= 1.6
-            ? "sleet"
-            : "rain");
+          : interpWetBulb <= 0.2
+            ? "snow"
+            : interpWetBulb <= 1.6
+              ? "sleet"
+              : "rain");
     const canonPhase: PrecipPhase = !isWet
       ? "none"
       : h0.precipPhase && h0.precipPhase !== "none"
         ? h0.precipPhase
         : potentialPhase;
-    const canonAirSnow = !isWet ? 0 : (h0.airSnowCm ?? 0);
-    const canonGroundSnow = !isWet ? 0 : (h0.groundSnowCm ?? 0);
-    const canonRoadSnow = !isWet ? 0 : (h0.roadSnowCm ?? 0);
+
+    let canonAirSnow = 0;
+    let canonGroundSnow = 0;
+    let canonRoadSnow = 0;
+    let canonSnowSlr = h0.snowSlr;
+    if (isWet && (canonPhase === "snow" || canonPhase === "sleet")) {
+      const effSlr0 = resolveThermalFallbackSlr(h0.snowSlr, interpWetBulb);
+      canonSnowSlr = h0.snowSlr && h0.snowSlr > 0 ? h0.snowSlr : effSlr0;
+      if ((h0.airSnowCm ?? 0) > 0) {
+        canonAirSnow = h0.airSnowCm!;
+        canonGroundSnow = h0.groundSnowCm ?? 0;
+        canonRoadSnow = h0.roadSnowCm ?? 0;
+      } else if (h0.airSnowCm === undefined || canonPhase === "snow") {
+        const snowFrac0 = canonPhase === "snow" ? 1 : 0.45;
+        const rawAir0 = cleanPrecip0 * snowFrac0 * (effSlr0 / 10);
+        const effSoil0 =
+          h0.soilTempC ?? Number((interpTemp * 0.85 + 0.8).toFixed(1));
+        const effRoad0 =
+          h0.roadTempC ?? Number((interpTemp * 0.9 + 1.4).toFixed(1));
+        const rawGnd0 =
+          rawAir0 * (effSoil0 <= 0.2 ? 0.9 : effSoil0 <= 1.5 ? 0.45 : 0);
+        const rawRd0 =
+          rawAir0 * (effRoad0 <= 0.1 ? 0.85 : effRoad0 <= 1.0 ? 0.3 : 0);
+        canonAirSnow = rawAir0 < 0.04 ? 0 : Number(rawAir0.toFixed(1));
+        canonGroundSnow = rawGnd0 < 0.04 ? 0 : Number(rawGnd0.toFixed(1));
+        canonRoadSnow = rawRd0 < 0.04 ? 0 : Number(rawRd0.toFixed(1));
+      }
+    }
+
     const canonType: PrecipType = !isWet
       ? "none"
       : canonPhase === "snow" ||
@@ -646,7 +685,7 @@ export function reanchorWeatherBundleToNow(
       visibilityKm: h0.visibilityKm,
       uvIndex: interpUv,
       uvLabel: classifyUvIndex(interpUv),
-      precipitation: h0.precipitation,
+      precipitation: cleanPrecip0,
       precipProbability: h0.precipProbability,
       precipConsensus: h0.precipConsensus,
       precipType: canonType,
@@ -658,7 +697,7 @@ export function reanchorWeatherBundleToNow(
       groundSnowCmHr: canonGroundSnow,
       roadSnowCmHr: canonRoadSnow,
       snowpackDepthCm: h0.snowpackDepthCm ?? 0,
-      snowSlr: h0.snowSlr,
+      snowSlr: canonSnowSlr,
       snowQualityTr: h0.snowQualityTr,
       soilTempC: h0.soilTempC,
       roadTempC: h0.roadTempC,
@@ -685,36 +724,132 @@ export function reanchorWeatherBundleToNow(
     const curWetBulb =
       baseCur.wetBulbC ??
       Number(wetBulbStullC(baseCur.temperature, baseCur.humidity).toFixed(1));
+    const cleanPrecip = Number(Math.max(0, baseCur.precipitation).toFixed(2));
     const rawAirSnow = baseCur.airSnowCmHr ?? h0?.airSnowCm ?? 0;
-    const isWet = isWetActiveSample(baseCur.precipitation, rawAirSnow);
+    const isWet = isWetActiveSample(cleanPrecip, rawAirSnow);
     const potentialPhase: PrecipPhase =
       baseCur.potentialPrecipPhase ??
       h0?.potentialPrecipPhase ??
       (baseCur.precipPhase && baseCur.precipPhase !== "none"
         ? baseCur.precipPhase
-        : curWetBulb <= 0.2
-          ? "snow"
-          : curWetBulb <= 1.6
-            ? "sleet"
-            : "rain");
+        : h0?.precipPhase && h0.precipPhase !== "none"
+          ? h0.precipPhase
+          : baseCur.precipType === "snow" || rawAirSnow >= 0.08
+            ? "snow"
+            : curWetBulb <= 0.2
+              ? "snow"
+              : curWetBulb <= 1.6
+                ? "sleet"
+                : "rain");
     const canonPhase: PrecipPhase = !isWet
       ? "none"
       : baseCur.precipPhase && baseCur.precipPhase !== "none"
         ? baseCur.precipPhase
         : potentialPhase;
-    const canonAirSnow = !isWet ? 0 : rawAirSnow;
-    const canonGroundSnow = !isWet
-      ? 0
-      : (baseCur.groundSnowCmHr ?? h0?.groundSnowCm ?? 0);
-    const canonRoadSnow = !isWet
-      ? 0
-      : (baseCur.roadSnowCmHr ?? h0?.roadSnowCm ?? 0);
+
+    let canonAirSnow = 0;
+    let canonGroundSnow = 0;
+    let canonRoadSnow = 0;
+    let canonSnowSlr = baseCur.snowSlr ?? h0?.snowSlr;
+    if (isWet && (canonPhase === "snow" || canonPhase === "sleet")) {
+      const effSlr = resolveThermalFallbackSlr(
+        baseCur.snowSlr ?? h0?.snowSlr,
+        curWetBulb
+      );
+      canonSnowSlr =
+        (baseCur.snowSlr && baseCur.snowSlr > 0
+          ? baseCur.snowSlr
+          : h0?.snowSlr && h0.snowSlr > 0
+            ? h0.snowSlr
+            : undefined) ?? effSlr;
+      if (baseCur.airSnowCmHr !== undefined && baseCur.airSnowCmHr > 0) {
+        canonAirSnow = baseCur.airSnowCmHr;
+        canonGroundSnow = baseCur.groundSnowCmHr ?? h0?.groundSnowCm ?? 0;
+        canonRoadSnow = baseCur.roadSnowCmHr ?? h0?.roadSnowCm ?? 0;
+      } else if (h0 && h0.precipitation >= 0.05 && (h0.airSnowCm ?? 0) > 0) {
+        const scale = cleanPrecip / h0.precipitation;
+        const rawAir = (h0.airSnowCm ?? 0) * scale;
+        const rawGnd = (h0.groundSnowCm ?? 0) * scale;
+        const rawRd = (h0.roadSnowCm ?? 0) * scale;
+        canonAirSnow =
+          scale === 1
+            ? (h0.airSnowCm ?? 0)
+            : rawAir < 0.04
+              ? 0
+              : Number(rawAir.toFixed(1));
+        canonGroundSnow =
+          scale === 1
+            ? (h0.groundSnowCm ?? 0)
+            : rawGnd < 0.04
+              ? 0
+              : Number(rawGnd.toFixed(1));
+        canonRoadSnow =
+          scale === 1
+            ? (h0.roadSnowCm ?? 0)
+            : rawRd < 0.04
+              ? 0
+              : Number(rawRd.toFixed(1));
+      } else if (baseCur.airSnowCmHr === undefined || canonPhase === "snow") {
+        const snowFrac = canonPhase === "snow" ? 1 : 0.45;
+        const rawAir = cleanPrecip * snowFrac * (effSlr / 10);
+        const effSoil =
+          baseCur.soilTempC ??
+          h0?.soilTempC ??
+          Number((baseCur.temperature * 0.85 + 0.8).toFixed(1));
+        const effRoad =
+          baseCur.roadTempC ??
+          h0?.roadTempC ??
+          Number((baseCur.temperature * 0.9 + 1.4).toFixed(1));
+        const rawGnd =
+          rawAir * (effSoil <= 0.2 ? 0.9 : effSoil <= 1.5 ? 0.45 : 0);
+        const rawRd =
+          rawAir * (effRoad <= 0.1 ? 0.85 : effRoad <= 1.0 ? 0.3 : 0);
+        canonAirSnow = rawAir < 0.04 ? 0 : Number(rawAir.toFixed(1));
+        canonGroundSnow = rawGnd < 0.04 ? 0 : Number(rawGnd.toFixed(1));
+        canonRoadSnow = rawRd < 0.04 ? 0 : Number(rawRd.toFixed(1));
+      }
+    }
+
     const canonType: PrecipType = !isWet
       ? "none"
       : canonPhase === "snow" ||
           (canonPhase === "sleet" && (canonAirSnow >= 0.15 || curWetBulb <= 0.4))
         ? "snow"
         : "rain";
+    const canonLtProb = baseCur.lightningProbPct ?? h0?.lightningProbPct ?? 0;
+    const canonThundersnow = Boolean(baseCur.isThundersnow ?? h0?.isThundersnow);
+    const hasSkyContradiction =
+      (!isWet &&
+        baseCur.weatherCode >= 51 &&
+        !(canonLtProb >= 55 && baseCur.weatherCode >= 95)) ||
+      (isWet &&
+        canonPhase === "snow" &&
+        !(
+          (baseCur.weatherCode >= 71 && baseCur.weatherCode <= 77) ||
+          baseCur.weatherCode === 85 ||
+          baseCur.weatherCode === 86 ||
+          baseCur.weatherCode >= 95
+        )) ||
+      (isWet &&
+        canonPhase === "rain" &&
+        (baseCur.weatherCode < 51 ||
+          (baseCur.weatherCode >= 71 && baseCur.weatherCode <= 77) ||
+          baseCur.weatherCode === 85 ||
+          baseCur.weatherCode === 86));
+    const reconciledSky = hasSkyContradiction
+      ? resolveCanonicalSkyCondition({
+          isWet,
+          weatherCode: baseCur.weatherCode,
+          precipPhase: canonPhase,
+          precipProbability: baseCur.precipProbability,
+          cloudCover: baseCur.cloudCover,
+          wetBulbC: curWetBulb,
+          lightningProbPct: canonLtProb,
+          isThundersnow: canonThundersnow,
+          fallbackCondition: baseCur.condition
+        })
+      : { weatherCode: baseCur.weatherCode, condition: baseCur.condition };
+
     const effSolarElev =
       ageMs >= 10 * 60 * 1000 ? curSolarElev : baseCur.solarElevationDeg;
     const effDaylight =
@@ -726,6 +861,7 @@ export function reanchorWeatherBundleToNow(
 
     nextCurrent = {
       ...baseCur,
+      precipitation: cleanPrecip,
       wetBulbC: curWetBulb,
       precipType: canonType,
       precipPhase: canonPhase,
@@ -735,15 +871,28 @@ export function reanchorWeatherBundleToNow(
       groundSnowCmHr: canonGroundSnow,
       roadSnowCmHr: canonRoadSnow,
       snowpackDepthCm: baseCur.snowpackDepthCm ?? h0?.snowpackDepthCm ?? 0,
+      snowSlr: canonSnowSlr,
+      snowQualityTr: baseCur.snowQualityTr ?? h0?.snowQualityTr,
+      soilTempC: baseCur.soilTempC ?? h0?.soilTempC,
+      roadTempC: baseCur.roadTempC ?? h0?.roadTempC,
+      icingRisk: baseCur.icingRisk ?? h0?.icingRisk,
+      blowingSnowRisk: baseCur.blowingSnowRisk ?? h0?.blowingSnowRisk,
+      dekStatus: baseCur.dekStatus ?? h0?.dekStatus,
       snowLineElevationM:
         baseCur.snowLineElevationM !== undefined
           ? baseCur.snowLineElevationM
           : (h0?.snowLineElevationM ?? null),
-      lightningProbPct: baseCur.lightningProbPct ?? h0?.lightningProbPct ?? 0,
+      lightningProbPct: canonLtProb,
+      lightningFlashesPerMin:
+        baseCur.lightningFlashesPerMin ?? h0?.lightningFlashesPerMin,
+      isThundersnow: baseCur.isThundersnow ?? h0?.isThundersnow,
+      weatherCode: reconciledSky.weatherCode,
+      condition: reconciledSky.condition,
       stormScore: baseCur.stormScore ?? h0?.stormScore,
       isDay: ageMs >= 10 * 60 * 1000 ? curSolarElev > 0 : baseCur.isDay,
       solarElevationDeg: effSolarElev,
-      daylight: effDaylight
+      daylight: effDaylight,
+      temp850hPa: baseCur.temp850hPa ?? h0?.temp850hPa ?? null
     };
   }
 
@@ -758,6 +907,8 @@ export function reanchorWeatherBundleToNow(
         "weekday"
       ),
       temperature: nextCurrent.temperature,
+      tempP10: nextCurrent.tempBand?.p10 ?? h0.tempP10,
+      tempP90: nextCurrent.tempBand?.p90 ?? h0.tempP90,
       apparentTemperature: nextCurrent.apparentTemperature,
       wetBulbC: nextCurrent.wetBulbC,
       humidity: nextCurrent.humidity,
@@ -781,8 +932,17 @@ export function reanchorWeatherBundleToNow(
       groundSnowCm: nextCurrent.groundSnowCmHr ?? 0,
       roadSnowCm: nextCurrent.roadSnowCmHr ?? 0,
       snowpackDepthCm: nextCurrent.snowpackDepthCm ?? h0.snowpackDepthCm ?? 0,
+      snowSlr: nextCurrent.snowSlr ?? h0.snowSlr,
+      snowQualityTr: nextCurrent.snowQualityTr ?? h0.snowQualityTr,
       soilTempC: nextCurrent.soilTempC ?? h0.soilTempC,
       roadTempC: nextCurrent.roadTempC ?? h0.roadTempC,
+      icingRisk: nextCurrent.icingRisk ?? h0.icingRisk,
+      blowingSnowRisk: nextCurrent.blowingSnowRisk ?? h0.blowingSnowRisk,
+      dekStatus: nextCurrent.dekStatus ?? h0.dekStatus,
+      snowAccum:
+        hourOffset === 0
+          ? Math.max(h0.snowAccum, nextCurrent.airSnowCmHr ?? 0)
+          : h0.snowAccum,
       weatherCode: nextCurrent.weatherCode,
       condition: nextCurrent.condition,
       isStorm: nextCurrent.isStorm,
@@ -792,9 +952,63 @@ export function reanchorWeatherBundleToNow(
         nextCurrent.lightningFlashesPerMin ?? h0.lightningFlashesPerMin,
       isThundersnow: nextCurrent.isThundersnow ?? h0.isThundersnow,
       solarElevationDeg: nextCurrent.solarElevationDeg,
-      daylight: nextCurrent.daylight
+      daylight: nextCurrent.daylight,
+      temp850hPa: nextCurrent.temp850hPa ?? h0.temp850hPa ?? null
     };
     nextHourly[0] = syncedH0;
+  }
+
+  // Recompute remaining cumulative rain/snow integrals from the canonical T+0 anchor (`nextHourly[0]`)
+  if (hourOffset > 0 && nextHourly.length > 0) {
+    let runningRain = 0;
+    let runningSnow = 0;
+    let runningGroundSnow = 0;
+    for (let i = 0; i < nextHourly.length; i++) {
+      const pt = nextHourly[i];
+      const isPtWet = isWetActiveSample(pt.precipitation, pt.airSnowCm);
+      const effSlr = resolveEffectiveSlr(pt.snowSlr);
+      if (pt.airSnowCm !== undefined) {
+        const effAirSnowCm = isPtWet ? Math.max(0, pt.airSnowCm) : 0;
+        const effGroundSnowCm = isPtWet ? Math.max(0, pt.groundSnowCm ?? 0) : 0;
+        runningSnow = Number((runningSnow + effAirSnowCm).toFixed(2));
+        runningGroundSnow = Number(
+          (runningGroundSnow + effGroundSnowCm).toFixed(2)
+        );
+        const snowSweMm =
+          isPtWet && pt.airSnowCm > 0 ? (pt.airSnowCm * 10) / effSlr : 0;
+        const liqPart = isPtWet ? Math.max(0, pt.precipitation - snowSweMm) : 0;
+        if (liqPart > 0) {
+          runningRain = Number((runningRain + liqPart).toFixed(2));
+        }
+      } else if (
+        isPtWet &&
+        (pt.precipType === "snow" || pt.precipPhase === "snow")
+      ) {
+        const estSnowCm = pt.precipitation * (effSlr / 10);
+        runningSnow = Number((runningSnow + estSnowCm).toFixed(2));
+      } else if (isPtWet && pt.precipPhase === "sleet") {
+        const snowSweMm = pt.precipitation * 0.45;
+        const liqPart = Math.max(0, pt.precipitation - snowSweMm);
+        runningSnow = Number(
+          (runningSnow + snowSweMm * (effSlr / 10)).toFixed(2)
+        );
+        if (liqPart > 0) {
+          runningRain = Number((runningRain + liqPart).toFixed(2));
+        }
+      } else if (pt.precipitation > 0) {
+        runningRain = Number((runningRain + pt.precipitation).toFixed(2));
+      }
+
+      nextHourly[i] = {
+        ...pt,
+        rainAccum: runningRain,
+        snowAccum: runningSnow,
+        groundAccumSnowCm:
+          pt.groundAccumSnowCm !== undefined
+            ? runningGroundSnow
+            : pt.groundAccumSnowCm
+      };
+    }
   }
 
   if (nextDaily.length > 0) {
@@ -803,6 +1017,39 @@ export function reanchorWeatherBundleToNow(
       ...d0,
       tempMax: Math.max(d0.tempMax, nextCurrent.temperature),
       tempMin: Math.min(d0.tempMin, nextCurrent.temperature),
+      precipSum: Number(
+        Math.max(d0.precipSum, nextCurrent.precipitation).toFixed(2)
+      ),
+      airSnowSumCm:
+        d0.airSnowSumCm !== undefined
+          ? Number(
+              Math.max(d0.airSnowSumCm, nextCurrent.airSnowCmHr ?? 0).toFixed(1)
+            )
+          : d0.airSnowSumCm,
+      groundSnowSumCm:
+        d0.groundSnowSumCm !== undefined
+          ? Number(
+              Math.max(
+                d0.groundSnowSumCm,
+                nextCurrent.groundSnowCmHr ?? 0
+              ).toFixed(1)
+            )
+          : d0.groundSnowSumCm,
+      roadSnowSumCm:
+        d0.roadSnowSumCm !== undefined
+          ? Number(
+              Math.max(d0.roadSnowSumCm, nextCurrent.roadSnowCmHr ?? 0).toFixed(1)
+            )
+          : d0.roadSnowSumCm,
+      maxSnowpackDepthCm:
+        d0.maxSnowpackDepthCm !== undefined
+          ? Number(
+              Math.max(
+                d0.maxSnowpackDepthCm,
+                nextCurrent.snowpackDepthCm ?? 0
+              ).toFixed(1)
+            )
+          : d0.maxSnowpackDepthCm,
       lightningProbMaxPct:
         d0.lightningProbMaxPct !== undefined ||
         nextCurrent.lightningProbPct !== undefined

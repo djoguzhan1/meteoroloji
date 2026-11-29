@@ -23,6 +23,8 @@ export const TR_03_BESPOKE_MODIFIERS = Object.freeze({
  *    (-22..-27°C; `kalmanTempBiasCapC: 6.5`, `snowpackBoostFactor: 1.45`).
  *  - Batıda Dinar – Başmakçı – Sandıklı basamağı ile doğuda Eber – Bolvadin – Çay kapalı havza
  *    donan sis / stratus kilidi ayrımı.
+ *  - `LTAH` Hava Meydanı (1009 m Akarçay kapalı ayaz tabanı) `urbanHeatIsland.coldBasinAirportIcaos`
+ *    ve `excludeFromCenterHeadline: true` ile kentsel Afyon Merkez (1034 m) manşetinden yalıtılır.
  */
 export const PROVINCE_SPEC_TR_03: ProvinceSpec = {
   provinceCode: "TR-03",
@@ -474,7 +476,13 @@ export const PROVINCE_SPEC_TR_03: ProvinceSpec = {
     minPlausibleMslpHpa: 976,
     maxPlausibleMslpHpa: 1048,
     kalmanTempBiasCapC: 6.5
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.6,
+    referenceUrbanFraction: 0.68,
+    coldBasinAirportIcaos: Object.freeze(["LTAH"] as const)
+  })
 };
 
+export const SPEC_TR_03: ProvinceSpec = PROVINCE_SPEC_TR_03;
 export default PROVINCE_SPEC_TR_03;

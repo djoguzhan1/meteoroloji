@@ -8,23 +8,27 @@ const KAYSERI_HYPSO = TR81_HYPSOMETRIC_PROFILES["TR-38"];
 /**
  * Bespoke vertical & radiative cold-pool contract for `TR-38` Kayseri.
  * Captures the ~2,864 m contrast between the Karasazlığı / Erkilet closed-basin
- * freezing-fog floor (~1,053–1,094 m) and Erciyes Stratovolcano (3,917 m; Tekir Kapı 2,215 m),
- * alongside the Pınarbaşı–Sarız Uzunyayla (~1,550 m) Siberian cold-advection corridor.
+ * freezing-fog floor (~1,053 m, `LTAU` / WMO `17195`), the Melikgazi / Kocasinan urban center
+ * (`17196`, ~1,054–1,094 m), the Talas (1,185 m) & Hacılar/Hisarcık (1,365–1,450 m) Erciyes
+ * foothill thermal belt, and Erciyes Stratovolcano (3,917 m; Tekir Kapı 2,210–2,215 m),
+ * alongside the Pınarbaşı–Sarız Uzunyayla (~1,542–1,599 m) Siberian cold-advection corridor.
  */
 export const TR_38_KARASAZLIGI_ERCIYES_CONTRACT = Object.freeze({
   karasazligiFloorElevationM: 1053,
   melikgaziCenterElevationM: 1094,
+  talasFoothillElevationM: 1185,
   hacilarHisarcikSlopeElevationM: 1450,
   tekirKapiPassElevationM: 2215,
   erciyesSummitElevationM: 3917,
   uzunyaylaCorridorElevationM: 1550,
   verticalReliefM: 2864,
   freezingFogStratusLockEnabled: true,
+  coldBasinAirportIcaos: Object.freeze(["LTAU"] as const),
   allowedMetarIcaos: Object.freeze(["LTAU"] as const),
   blockedNeighborMetarIcaos: Object.freeze(["LTAR", "LTAZ", "LTAF", "LTAC"] as const)
 });
 
-const specTr38: ProvinceSpec = {
+export const PROVINCE_SPEC_TR_38: ProvinceSpec = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-38",
   plateCode: 38,
   slug: "kayseri",
@@ -33,7 +37,7 @@ const specTr38: ProvinceSpec = {
   climateRegion: "IC_ANADOLU",
   calibrationTier: "TIER_A_WMO",
   donorCluster: "CENTRAL_ANATOLIA_BASIN",
-  icaoWhitelist: ["LTAU"],
+  icaoWhitelist: Object.freeze(["LTAU"]),
   domainBounds: {
     minLat: 37.6915,
     maxLat: 39.3222,
@@ -65,11 +69,19 @@ const specTr38: ProvinceSpec = {
     },
     {
       id: "kayseri-melikgazi-merkez-tr",
-      name: "Kayseri Merkez (Melikgazi / Talas)",
+      name: "Kayseri Merkez (Melikgazi / Kocasinan)",
       role: "plain",
-      lat: 38.687,
-      lon: 35.5,
-      elevationM: 1094
+      lat: 38.7205,
+      lon: 35.4894,
+      elevationM: 1054
+    },
+    {
+      id: "kayseri-talas-erciyes-etek-tr",
+      name: "Talas (Erciyes Kuzeydoğu Etek Kuşağı)",
+      role: "foothill",
+      lat: 38.6908,
+      lon: 35.5539,
+      elevationM: 1185
     },
     {
       id: "kayseri-hacilar-hisarcik-tr",
@@ -85,7 +97,7 @@ const specTr38: ProvinceSpec = {
       role: "foothill",
       lat: 38.7251,
       lon: 36.3904,
-      elevationM: 1550
+      elevationM: 1542
     },
     {
       id: "kayseri-erciyes-tekir-kapi-tr",
@@ -99,23 +111,49 @@ const specTr38: ProvinceSpec = {
   subBasins: [
     {
       id: "karasazligi_kayseri_cold_basin",
-      labelTr: "Karasazlığı – Kocasinan – Melikgazi – İncesu Radyasyonel Çanak Ovası",
+      labelTr: "Kayseri Kent Merkezi (Melikgazi – Kocasinan Kentsel Çanak Tabanı)",
+      polygonOrBbox: {
+        minLat: 38.705,
+        maxLat: 38.758,
+        minLon: 35.42,
+        maxLon: 35.53
+      },
+      elevationRangeM: [1045, 1110],
+      defaultZone: "urban_plain",
+      defaultUrbanFraction: 0.78
+    },
+    {
+      id: "erkilet_karasazligi_frost_flat",
+      labelTr: "Karasazlığı – Erkilet Havalimanı (LTAU / 17195) – İncesu Radyatif Don Düzlüğü",
       polygonOrBbox: {
         minLat: 38.58,
-        maxLat: 38.94,
-        minLon: 35.08,
-        maxLon: 35.72
+        maxLat: 38.92,
+        minLon: 35.06,
+        maxLon: 35.53
       },
-      elevationRangeM: [985, 1180],
+      elevationRangeM: [985, 1140],
       defaultZone: "rural_closed_basin",
-      defaultUrbanFraction: 0.64
+      defaultUrbanFraction: 0.26
+    },
+    {
+      id: "talas_hacilar_erciyes_foothill",
+      labelTr: "Talas (1185m) – Hacılar / Hisarcık (1365–1450m) Erciyes Etek Termal Kuşağı",
+      polygonOrBbox: {
+        minLat: 38.61,
+        maxLat: 38.702,
+        minLon: 35.42,
+        maxLon: 35.63
+      },
+      elevationRangeM: [1140, 1550],
+      defaultZone: "urban_foothill",
+      defaultUrbanFraction: 0.48
     },
     {
       id: "develi_sultansazligi_closed_bowl",
       labelTr: "Sultan Sazlığı – Develi – Yeşilhisar – Yahyalı Güney Kapalı Havzası",
       polygonOrBbox: {
         minLat: 37.6915,
-        maxLat: 38.48,
+        maxLat: 38.44,
         minLon: 34.847,
         maxLon: 35.66
       },
@@ -125,52 +163,76 @@ const specTr38: ProvinceSpec = {
     },
     {
       id: "uzunyayla_pinarbasi_sariz_corridor",
-      labelTr: "Uzunyayla – Pınarbaşı – Sarız – Tomarza Sibirya Soğuk Platosu",
+      labelTr: "Uzunyayla – Pınarbaşı – Sarız – Tomarza – Bünyan Sibirya Soğuk Platosu",
       polygonOrBbox: {
         minLat: 38.32,
         maxLat: 39.3222,
-        minLon: 35.68,
+        minLon: 35.72,
         maxLon: 36.9597
       },
-      elevationRangeM: [1320, 2180],
+      elevationRangeM: [1200, 2180],
       defaultZone: "high_plateau",
       defaultUrbanFraction: 0.16
     },
     {
       id: "erciyes_hacilar_tekir_volcanic_cone",
-      labelTr: "Erciyes Stratovolkanı (3917m) – Tekir Kapı (2215m) – Hacılar/Hisarcık Yamacı",
+      labelTr: "Erciyes Stratovolkanı (3917m) – Tekir Kapı (2210–2215m) Alpin Konisi",
       polygonOrBbox: {
         minLat: 38.44,
-        maxLat: 38.67,
+        maxLat: 38.605,
         minLon: 35.34,
         maxLon: 35.64
       },
-      elevationRangeM: [1280, 3917],
+      elevationRangeM: [1750, 3917],
       defaultZone: "alpine_summit",
-      defaultUrbanFraction: 0.14
+      defaultUrbanFraction: 0.06
     }
   ],
   barrierCouplingMatrix: {
     karasazligi_kayseri_cold_basin: {
       karasazligi_kayseri_cold_basin: 1.0,
+      erkilet_karasazligi_frost_flat: 0.42,
+      talas_hacilar_erciyes_foothill: 0.36,
       develi_sultansazligi_closed_bowl: 0.24,
       uzunyayla_pinarbasi_sariz_corridor: 0.32,
       erciyes_hacilar_tekir_volcanic_cone: 0.12
     },
+    erkilet_karasazligi_frost_flat: {
+      karasazligi_kayseri_cold_basin: 0.42,
+      erkilet_karasazligi_frost_flat: 1.0,
+      talas_hacilar_erciyes_foothill: 0.22,
+      develi_sultansazligi_closed_bowl: 0.24,
+      uzunyayla_pinarbasi_sariz_corridor: 0.28,
+      erciyes_hacilar_tekir_volcanic_cone: 0.08
+    },
+    talas_hacilar_erciyes_foothill: {
+      karasazligi_kayseri_cold_basin: 0.38,
+      erkilet_karasazligi_frost_flat: 0.2,
+      talas_hacilar_erciyes_foothill: 1.0,
+      develi_sultansazligi_closed_bowl: 0.2,
+      uzunyayla_pinarbasi_sariz_corridor: 0.3,
+      erciyes_hacilar_tekir_volcanic_cone: 0.46
+    },
     develi_sultansazligi_closed_bowl: {
       karasazligi_kayseri_cold_basin: 0.22,
+      erkilet_karasazligi_frost_flat: 0.24,
+      talas_hacilar_erciyes_foothill: 0.2,
       develi_sultansazligi_closed_bowl: 1.0,
       uzunyayla_pinarbasi_sariz_corridor: 0.26,
       erciyes_hacilar_tekir_volcanic_cone: 0.14
     },
     uzunyayla_pinarbasi_sariz_corridor: {
       karasazligi_kayseri_cold_basin: 0.34,
+      erkilet_karasazligi_frost_flat: 0.28,
+      talas_hacilar_erciyes_foothill: 0.3,
       develi_sultansazligi_closed_bowl: 0.24,
       uzunyayla_pinarbasi_sariz_corridor: 1.0,
       erciyes_hacilar_tekir_volcanic_cone: 0.28
     },
     erciyes_hacilar_tekir_volcanic_cone: {
       karasazligi_kayseri_cold_basin: 0.08,
+      erkilet_karasazligi_frost_flat: 0.08,
+      talas_hacilar_erciyes_foothill: 0.42,
       develi_sultansazligi_closed_bowl: 0.1,
       uzunyayla_pinarbasi_sariz_corridor: 0.25,
       erciyes_hacilar_tekir_volcanic_cone: 1.0
@@ -179,47 +241,50 @@ const specTr38: ProvinceSpec = {
   stationOverrides: {
     "17195": {
       stationId: 17195,
-      nameTr: "Kayseri Erkilet Havalimanı (WMO 17195 / LTAU)",
+      nameTr: "Kayseri Erkilet Havalimanı (WMO 17195 / LTAU — Karasazlığı Don Düzlüğü)",
       lat: 38.773,
       lon: 35.4908,
       demElevationM: 1053,
-      subBasinId: "karasazligi_kayseri_cold_basin",
-      urbanFraction: 0.42,
+      subBasinId: "erkilet_karasazligi_frost_flat",
+      urbanFraction: 0.24,
       coldPoolSusceptibility: 0.94,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     LTAU: {
       stationId: "LTAU",
-      nameTr: "Kayseri Erkilet Havalimanı METAR (LTAU)",
+      nameTr: "Kayseri Erkilet Havalimanı METAR (LTAU — Karasazlığı Radyatif Don Düzlüğü)",
       lat: 38.773,
       lon: 35.4908,
       demElevationM: 1053,
-      subBasinId: "karasazligi_kayseri_cold_basin",
-      urbanFraction: 0.42,
+      subBasinId: "erkilet_karasazligi_frost_flat",
+      urbanFraction: 0.24,
       coldPoolSusceptibility: 0.94,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "17196": {
       stationId: 17196,
-      nameTr: "Kayseri Bölge / Melikgazi Merkez",
+      nameTr: "Kayseri Bölge / Melikgazi Kent Merkezi",
       lat: 38.687,
       lon: 35.5,
       demElevationM: 1094,
       subBasinId: "karasazligi_kayseri_cold_basin",
       urbanFraction: 0.82,
-      coldPoolSusceptibility: 0.82,
+      coldPoolSusceptibility: 0.62,
       verticalStratumRole: "basin_floor"
     },
     "19188": {
       stationId: 19188,
-      nameTr: "Kayseri Talas",
-      lat: 38.687,
-      lon: 35.5,
+      nameTr: "Kayseri Talas (Erciyes Etek Kuşağı)",
+      lat: 38.6908,
+      lon: 35.5539,
       demElevationM: 1092,
-      subBasinId: "karasazligi_kayseri_cold_basin",
-      urbanFraction: 0.74,
-      coldPoolSusceptibility: 0.72,
-      verticalStratumRole: "basin_floor"
+      subBasinId: "talas_hacilar_erciyes_foothill",
+      urbanFraction: 0.68,
+      coldPoolSusceptibility: 0.42,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     },
     "18457": {
       stationId: 18457,
@@ -227,10 +292,11 @@ const specTr38: ProvinceSpec = {
       lat: 38.6253,
       lon: 35.1753,
       demElevationM: 1130,
-      subBasinId: "karasazligi_kayseri_cold_basin",
+      subBasinId: "erkilet_karasazligi_frost_flat",
       urbanFraction: 0.28,
-      coldPoolSusceptibility: 0.86,
-      verticalStratumRole: "basin_floor"
+      coldPoolSusceptibility: 0.88,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "19185": {
       stationId: 19185,
@@ -238,7 +304,7 @@ const specTr38: ProvinceSpec = {
       lat: 38.636,
       lon: 35.478,
       demElevationM: 1450,
-      subBasinId: "erciyes_hacilar_tekir_volcanic_cone",
+      subBasinId: "talas_hacilar_erciyes_foothill",
       urbanFraction: 0.3,
       coldPoolSusceptibility: 0.28,
       verticalStratumRole: "mid_slope",
@@ -292,6 +358,66 @@ const specTr38: ProvinceSpec = {
       verticalStratumRole: "mid_slope",
       excludeFromCenterHeadline: true
     },
+    "18454": {
+      stationId: 18454,
+      nameTr: "Kayseri Akkışla (Hınzır Dağı Eteği)",
+      lat: 39.0044,
+      lon: 36.1806,
+      demElevationM: 1390,
+      subBasinId: "uzunyayla_pinarbasi_sariz_corridor",
+      urbanFraction: 0.18,
+      coldPoolSusceptibility: 0.72,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
+    "18455": {
+      stationId: 18455,
+      nameTr: "Kayseri Bünyan (Koramaz – Uzunyayla Basamağı)",
+      lat: 38.8539,
+      lon: 35.85,
+      demElevationM: 1335,
+      subBasinId: "uzunyayla_pinarbasi_sariz_corridor",
+      urbanFraction: 0.26,
+      coldPoolSusceptibility: 0.7,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
+    "18456": {
+      stationId: 18456,
+      nameTr: "Kayseri Felahiye (Kuzey Kızılırmak Platosu)",
+      lat: 39.0844,
+      lon: 35.5722,
+      demElevationM: 1370,
+      subBasinId: "uzunyayla_pinarbasi_sariz_corridor",
+      urbanFraction: 0.18,
+      coldPoolSusceptibility: 0.68,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
+    "18458": {
+      stationId: 18458,
+      nameTr: "Kayseri Özvatan (Kuzey Yüksek Plato)",
+      lat: 39.1136,
+      lon: 35.6794,
+      demElevationM: 1375,
+      subBasinId: "uzunyayla_pinarbasi_sariz_corridor",
+      urbanFraction: 0.16,
+      coldPoolSusceptibility: 0.68,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
+    "18459": {
+      stationId: 18459,
+      nameTr: "Kayseri Sarıoğlan (Kuzeydoğu Kızılırmak Eşiği)",
+      lat: 39.0828,
+      lon: 35.9464,
+      demElevationM: 1220,
+      subBasinId: "uzunyayla_pinarbasi_sariz_corridor",
+      urbanFraction: 0.2,
+      coldPoolSusceptibility: 0.78,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
     "17836": {
       stationId: 17836,
       nameTr: "Kayseri Develi (Erciyes Güney / Sultan Sazlığı Çanağı)",
@@ -315,6 +441,18 @@ const specTr38: ProvinceSpec = {
       coldPoolSusceptibility: 0.91,
       verticalStratumRole: "basin_floor",
       excludeFromCenterHeadline: true
+    },
+    "18461": {
+      stationId: 18461,
+      nameTr: "Kayseri Yahyalı (Aladağlar Kuzey Çanağı)",
+      lat: 38.1023,
+      lon: 35.357,
+      demElevationM: 1125,
+      subBasinId: "develi_sultansazligi_closed_bowl",
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.76,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     }
   },
   verticalProfileSpec: {
@@ -331,6 +469,8 @@ const specTr38: ProvinceSpec = {
       crestPressureHpa: 700,
       applicableSubBasins: [
         "karasazligi_kayseri_cold_basin",
+        "erkilet_karasazligi_frost_flat",
+        "talas_hacilar_erciyes_foothill",
         "erciyes_hacilar_tekir_volcanic_cone",
         "develi_sultansazligi_closed_bowl"
       ],
@@ -398,7 +538,7 @@ const specTr38: ProvinceSpec = {
   stencil9Points: [
     {
       key: "TGT_KAYSERI_KARASAZLIGI",
-      labelTr: "Kayseri Karasazlığı / Erkilet Tabanı (1054m)",
+      labelTr: "Kayseri Kent Merkezi / Melikgazi Tabanı (1054m)",
       lat: 38.7205,
       lon: 35.4894,
       elevationM: 1054,
@@ -470,13 +610,18 @@ const specTr38: ProvinceSpec = {
     }
   ],
   qcAndMosBounds: {
-    minPlausibleTempC: -34,
+    minPlausibleTempC: -37.5,
     maxPlausibleTempC: 43,
     minPlausibleMslpHpa: 978,
-    maxPlausibleMslpHpa: 1052,
+    maxPlausibleMslpHpa: 1057,
     kalmanTempBiasCapC: 7.5
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.7,
+    referenceUrbanFraction: 0.78,
+    coldBasinAirportIcaos: Object.freeze(["LTAU"] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_38: ProvinceSpec = Object.freeze(specTr38);
+export const SPEC_TR_38: ProvinceSpec = PROVINCE_SPEC_TR_38;
 export default PROVINCE_SPEC_TR_38;

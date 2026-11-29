@@ -29,6 +29,14 @@ export type ParsedUrlLocation =
       kind: "none";
     };
 
+const VALID_PROVINCE_CODE_RE = /^(?:TR-(?:0[1-9]|[1-7][0-9]|8[01])|GLOBAL)$/i;
+
+function normalizeProvinceCode(raw?: string | null): string | undefined {
+  if (!raw || typeof raw !== "string") return undefined;
+  const trimmed = raw.trim().toUpperCase();
+  return VALID_PROVINCE_CODE_RE.test(trimmed) ? trimmed : undefined;
+}
+
 const ALL_LOCATION_PARAM_KEYS = [
   "city",
   "name",
@@ -38,12 +46,20 @@ const ALL_LOCATION_PARAM_KEYS = [
   "cc",
   "countryCode",
   "admin1",
+  "district",
   "elev",
   "elevation",
   "tz",
-  "timezone"
+  "timezone",
+  "id",
+  "pc",
+  "provinceCode"
 ] as const;
 
+/**
+ * Browser address bar canonical query keys.
+ * NOTE: `pc` (`provinceCode`) is intentionally NEVER serialized into the browser URL!
+ */
 const CANONICAL_LOCATION_PARAM_KEYS = [
   "city",
   "lat",
@@ -51,6 +67,7 @@ const CANONICAL_LOCATION_PARAM_KEYS = [
   "country",
   "cc",
   "admin1",
+  "district",
   "elev",
   "tz"
 ] as const;
@@ -59,7 +76,10 @@ const LEGACY_LOCATION_PARAM_KEYS = [
   "name",
   "elevation",
   "countryCode",
-  "timezone"
+  "timezone",
+  "id",
+  "pc",
+  "provinceCode"
 ] as const;
 
 function toURLSearchParams(input?: SearchParamsLike): URLSearchParams {
@@ -87,6 +107,7 @@ export function serializeLocationSearchParams(
   baseSearch?: string | URLSearchParams
 ): URLSearchParams {
   const c = canonicalizeStationIdentity(loc);
+  const resolvedDistrict = (c.district ?? loc.district)?.trim();
   const next = toURLSearchParams(baseSearch);
 
   for (const key of ALL_LOCATION_PARAM_KEYS) {
@@ -105,6 +126,9 @@ export function serializeLocationSearchParams(
   if (c.admin1) {
     next.set("admin1", c.admin1);
   }
+  if (resolvedDistrict) {
+    next.set("district", resolvedDistrict);
+  }
   if (typeof c.elevation === "number" && Number.isFinite(c.elevation)) {
     next.set("elev", String(Math.round(c.elevation)));
   }
@@ -114,6 +138,8 @@ export function serializeLocationSearchParams(
 
   return next;
 }
+
+export const buildLocationSearchParams = serializeLocationSearchParams;
 
 export function buildLocationHref(
   pathname: string,
@@ -134,6 +160,8 @@ export function buildLocationHref(
     : "";
   return `${cleanPath}${qs ? `?${qs}` : ""}${hashSuffix}`;
 }
+
+export const buildLocationUrl = buildLocationHref;
 
 export function parseLocationFromSearchParams(
   params: SearchParamsLike
@@ -167,12 +195,19 @@ export function parseLocationFromSearchParams(
       const ccRaw = (sp.get("cc") ?? sp.get("countryCode") ?? "").trim();
       const tzRaw = (sp.get("tz") ?? sp.get("timezone") ?? "").trim();
       const admin1Raw = (sp.get("admin1") ?? "").trim();
+      const districtRaw = (sp.get("district") ?? "").trim();
       const countryRaw = (sp.get("country") ?? "").trim();
+      const idRaw = (sp.get("id") ?? "").trim();
+      const pcRaw = normalizeProvinceCode(
+        sp.get("pc") ?? sp.get("provinceCode")
+      );
 
       const rawLoc: GeoLocation = {
-        id: `${lat.toFixed(4)}_${lon.toFixed(4)}`,
+        id: idRaw || `${lat.toFixed(4)}_${lon.toFixed(4)}`,
         name: cityRaw || `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`,
         admin1: admin1Raw || undefined,
+        ...(districtRaw ? { district: districtRaw } : {}),
+        ...(pcRaw ? { provinceCode: pcRaw } : {}),
         country: countryRaw,
         countryCode: ccRaw ? ccRaw.toUpperCase() : undefined,
         lat,
@@ -181,7 +216,12 @@ export function parseLocationFromSearchParams(
         timezone: tzRaw || undefined
       };
 
-      const location = canonicalizeStationIdentity(rawLoc);
+      const canonical = canonicalizeStationIdentity(rawLoc);
+      const location: GeoLocation = {
+        ...canonical,
+        ...(districtRaw && !canonical.district ? { district: districtRaw } : {}),
+        ...(pcRaw && !canonical.provinceCode ? { provinceCode: pcRaw } : {})
+      };
       const canonicalSp = serializeLocationSearchParams(location);
 
       const hasLegacyKeys = LEGACY_LOCATION_PARAM_KEYS.some(
@@ -219,21 +259,34 @@ export function parseLocationFromSearchParams(
 
 export function serializeLocationCookieValue(loc: GeoLocation): string {
   const c = canonicalizeStationIdentity(loc);
+  const resolvedId =
+    (c.id || loc.id || "").trim() || `${c.lat.toFixed(4)}_${c.lon.toFixed(4)}`;
+  const resolvedDistrict = (c.district ?? loc.district)?.trim();
+  const resolvedPc = normalizeProvinceCode(c.provinceCode ?? loc.provinceCode);
+  const resolvedElev =
+    typeof c.elevation === "number" && Number.isFinite(c.elevation)
+      ? Math.round(c.elevation)
+      : typeof loc.elevation === "number" && Number.isFinite(loc.elevation)
+        ? Math.round(loc.elevation)
+        : undefined;
+
   const compact: GeoLocation = {
-    id: c.id,
+    id: resolvedId,
     name: c.name,
     ...(c.admin1 ? { admin1: c.admin1 } : {}),
+    ...(resolvedDistrict ? { district: resolvedDistrict } : {}),
+    ...(resolvedPc ? { provinceCode: resolvedPc } : {}),
     country: c.country ?? "",
     ...(c.countryCode ? { countryCode: c.countryCode } : {}),
     lat: Number(c.lat.toFixed(4)),
     lon: Number(c.lon.toFixed(4)),
-    ...(typeof c.elevation === "number" && Number.isFinite(c.elevation)
-      ? { elevation: Math.round(c.elevation) }
-      : {}),
+    ...(resolvedElev !== undefined ? { elevation: resolvedElev } : {}),
     ...(c.timezone ? { timezone: c.timezone } : {})
   };
   return encodeURIComponent(JSON.stringify(compact));
 }
+
+export const serializeLocationCookie = serializeLocationCookieValue;
 
 function extractCookieToken(rawCookie: string): string {
   const trimmed = rawCookie.trim();
@@ -250,6 +303,14 @@ function extractCookieToken(rawCookie: string): string {
   return trimmed;
 }
 
+type CookieLocationPayload = Partial<GeoLocation> & {
+  city?: unknown;
+  elev?: unknown;
+  pc?: unknown;
+  cc?: unknown;
+  tz?: unknown;
+};
+
 export function parseLocationCookieValue(
   rawCookie?: string | null
 ): GeoLocation | null {
@@ -265,7 +326,7 @@ export function parseLocationCookieValue(
   }
 
   try {
-    const parsed = JSON.parse(decoded) as Partial<GeoLocation> | null;
+    const parsed = JSON.parse(decoded) as CookieLocationPayload | null;
     if (
       !parsed ||
       typeof parsed !== "object" ||
@@ -276,52 +337,103 @@ export function parseLocationCookieValue(
       typeof parsed.lon !== "number" ||
       !Number.isFinite(parsed.lon) ||
       parsed.lon < -180 ||
-      parsed.lon > 180 ||
-      typeof parsed.name !== "string" ||
-      parsed.name.trim().length === 0
+      parsed.lon > 180
     ) {
       return null;
     }
 
-    const elev =
+    const nameCandidate =
+      typeof parsed.name === "string" && parsed.name.trim().length > 0
+        ? parsed.name.trim()
+        : typeof parsed.city === "string" && parsed.city.trim().length > 0
+          ? parsed.city.trim()
+          : "";
+    if (!nameCandidate) {
+      return null;
+    }
+
+    const rawElevVal =
       typeof parsed.elevation === "number" && Number.isFinite(parsed.elevation)
-        ? Math.round(parsed.elevation)
+        ? parsed.elevation
+        : typeof parsed.elev === "number" && Number.isFinite(parsed.elev)
+          ? parsed.elev
+          : undefined;
+    const elev = rawElevVal !== undefined ? Math.round(rawElevVal) : undefined;
+
+    const district =
+      typeof parsed.district === "string" && parsed.district.trim()
+        ? parsed.district.trim()
         : undefined;
 
-    return canonicalizeStationIdentity({
+    const provinceCode = normalizeProvinceCode(
+      typeof parsed.provinceCode === "string"
+        ? parsed.provinceCode
+        : typeof parsed.pc === "string"
+          ? parsed.pc
+          : undefined
+    );
+
+    const ccRaw =
+      typeof parsed.countryCode === "string" && parsed.countryCode.trim()
+        ? parsed.countryCode.trim().toUpperCase()
+        : typeof parsed.cc === "string" && parsed.cc.trim()
+          ? parsed.cc.trim().toUpperCase()
+          : undefined;
+
+    const tzRaw =
+      typeof parsed.timezone === "string" && parsed.timezone.trim()
+        ? parsed.timezone.trim()
+        : typeof parsed.tz === "string" && parsed.tz.trim()
+          ? parsed.tz.trim()
+          : undefined;
+
+    const canonical = canonicalizeStationIdentity({
       id:
         typeof parsed.id === "string" && parsed.id.trim()
           ? parsed.id.trim()
           : `${parsed.lat.toFixed(4)}_${parsed.lon.toFixed(4)}`,
-      name: parsed.name.trim(),
+      name: nameCandidate,
       admin1:
         typeof parsed.admin1 === "string" && parsed.admin1.trim()
           ? parsed.admin1.trim()
           : undefined,
+      ...(district ? { district } : {}),
+      ...(provinceCode ? { provinceCode } : {}),
       country: typeof parsed.country === "string" ? parsed.country.trim() : "",
-      countryCode:
-        typeof parsed.countryCode === "string" && parsed.countryCode.trim()
-          ? parsed.countryCode.trim().toUpperCase()
-          : undefined,
+      countryCode: ccRaw,
       lat: parsed.lat,
       lon: parsed.lon,
       elevation: elev,
-      timezone:
-        typeof parsed.timezone === "string" && parsed.timezone.trim()
-          ? parsed.timezone.trim()
-          : undefined
+      timezone: tzRaw
     });
+
+    return {
+      ...canonical,
+      ...(district && !canonical.district ? { district } : {}),
+      ...(provinceCode && !canonical.provinceCode ? { provinceCode } : {})
+    };
   } catch {
     return null;
   }
 }
 
+export const parseLocationCookie = parseLocationCookieValue;
+
 export function syncLocationToBrowserUrlAndCookie(loc: GeoLocation): void {
   const canonical = canonicalizeStationIdentity(loc);
+  const merged: GeoLocation = {
+    ...canonical,
+    ...(loc.district?.trim() && !canonical.district
+      ? { district: loc.district.trim() }
+      : {}),
+    ...(normalizeProvinceCode(loc.provinceCode) && !canonical.provinceCode
+      ? { provinceCode: normalizeProvinceCode(loc.provinceCode) }
+      : {})
+  };
   if (typeof window === "undefined") return;
 
   try {
-    const nextHref = buildLocationHref(window.location.pathname, canonical, {
+    const nextHref = buildLocationHref(window.location.pathname, merged, {
       baseSearch: window.location.search,
       hash: window.location.hash
     });
@@ -332,7 +444,7 @@ export function syncLocationToBrowserUrlAndCookie(loc: GeoLocation): void {
 
   try {
     if (typeof document !== "undefined") {
-      const encoded = serializeLocationCookieValue(canonical);
+      const encoded = serializeLocationCookieValue(merged);
       const maxAgeSec = 365 * 24 * 60 * 60;
       document.cookie = `${ATMOS_LOCATION_COOKIE}=${encoded}; path=/; max-age=${maxAgeSec}; SameSite=Lax`;
     }
@@ -343,7 +455,7 @@ export function syncLocationToBrowserUrlAndCookie(loc: GeoLocation): void {
   try {
     window.localStorage?.setItem(
       ATMOS_STORAGE_KEYS.location,
-      JSON.stringify(canonical)
+      JSON.stringify(merged)
     );
   } catch {
     // ignore storage quota/privacy errors

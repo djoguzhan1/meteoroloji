@@ -16,20 +16,22 @@ function deepFreeze<T>(obj: T): T {
 }
 
 /**
- * ATMOS v5.0 — Wave 3C (REG-21) Bespoke Physical Regime Contract: `TR-63` Şanlıurfa
+ * ATMOS v5.0 — Wave 3D (REG-IMPL-21) Bespoke Physical Regime Contract: `TR-63` Şanlıurfa
  *
  * Captures the extreme Mesopotamian thermal/dust core, GAP irrigation humidity, and Karacadağ dome:
- *  1. Harran – Akçakale – Ceylanpınar Mesopotamian Plain (~360–420 m) & Basra Thermal Low Core:
- *     Extreme `+47°C` summer peaks, severe Syrian/Mesopotamian Haboob & synoptic dust transport
- *     (`dustTransportSusceptibility: 0.94`), and deep dry-adiabatic convective boundary layers
- *     driving inverted-V dry microbursts (`invertedVDryMicroburstSusceptibility: 0.88`).
+ *  1. Harran (373 m) – Akçakale – Ceylanpınar Mesopotamian Plain (~360–420 m) & Basra Thermal Low Core:
+ *     Extreme `+47..49°C` summer peaks (`maxPlausibleTempC: 49`), severe Syrian/Mesopotamian Haboob &
+ *     synoptic dust transport (`dustTransportSusceptibility: 0.94`), and deep dry-adiabatic convective
+ *     boundary layers driving inverted-V dry microbursts (`invertedVDryMicroburstSusceptibility: 0.88`).
  *  2. GAP Irrigation Canal Evapotranspiration & Atatürk Reservoir Southeastern Terrace (`fresh_lake`):
  *     Summer cotton/corn irrigation across Harran–Suruç–Akçakale injects `+4.5..+6.5°C` afternoon
- *     dew-point surges (`gapIrrigationDewPointSurgeC: 5.5`), turning dry desert heat into oppressive
- *     sultry heat-index episodes, while Bozova–Halfeti borders Atatürk Reservoir (540 m).
- *  3. Karacadağ Shield Volcano (`1,957 m` physical summit / MGM `18922` Kayak Merkezi `1,946 m`):
+ *     dew-point surges (`gapIrrigationDewPointSurgeC: 5.5`), while Bozova–Halfeti borders Atatürk
+ *     Reservoir (540 m, `convectiveInstabilityUpperHpa: 850`, `effectiveFetchKm: 20` — `AUD02-DEF-00` closed).
+ *  3. Karacadağ Shield Volcano (`1,919–1,957 m` basalt dome / MGM `18922` Kayak Merkezi `1,946 m`):
  *     Rising abruptly in NE Siverek above the basalt plateau (`801 m`), Karacadağ is Şanlıurfa's
- *     SOLE snow-retaining alpine volcanic dome (`barrierCoupling <= 0.08` vs Harran/Center).
+ *     SOLE snow-retaining alpine volcanic dome (`barrierCoupling <= 0.08` vs Harran/Center), while
+ *     GAP Airport (`LTCS` + `"17271"`, `822 m`) is quarantined (`excludeFromCenterHeadline: true`,
+ *     `coldBasinAirportIcaos: ["LTCS"]`).
  */
 export const TR_63_HARRAN_GAP_KARACADAG_CONTRACT = deepFreeze({
   harranAkcakalePlainElevationRangeM: [360, 420] as const,
@@ -71,7 +73,7 @@ const SPEC_TR_63: ProvinceSpec = {
     lon: 38.7863,
     demVerifiedElevationM: 550,
     subBasinId: "sanliurfa_piedmont_steppe",
-    urbanFraction: 0.78,
+    urbanFraction: 0.8,
     monthlyTmaxNormalsC: CLIM_TR_63.tmaxC,
     monthlyTminNormalsC: CLIM_TR_63.tminC
   },
@@ -80,9 +82,9 @@ const SPEC_TR_63: ProvinceSpec = {
       id: "tr-63-harran-akcakale-ova",
       name: "Harran – Akçakale GAP & Mezopotamya Ovası",
       role: "plain",
-      lat: 36.7276,
-      lon: 38.9473,
-      elevationM: 365
+      lat: 36.8639,
+      lon: 39.0314,
+      elevationM: 373
     },
     {
       id: "tr-63-birecik-halfeti-firat",
@@ -137,7 +139,7 @@ const SPEC_TR_63: ProvinceSpec = {
       polygonOrBbox: {
         minLat: 36.96,
         maxLat: 37.48,
-        minLon: 38.28,
+        minLon: 38.35,
         maxLon: 39.92
       },
       elevationRangeM: [460, 840],
@@ -148,10 +150,10 @@ const SPEC_TR_63: ProvinceSpec = {
       id: "bozova_halfeti_euphrates_terrace",
       labelTr: "Birecik – Halfeti – Bozova Fırat Vadisi & Atatürk Barajı Güneydoğu Kıyısı",
       polygonOrBbox: {
-        minLat: 36.92,
+        minLat: 37.12,
         maxLat: 37.55,
         minLon: 37.8353,
-        maxLon: 38.66
+        maxLon: 38.58
       },
       elevationRangeM: [340, 680],
       defaultZone: "graben_valley",
@@ -250,7 +252,7 @@ const SPEC_TR_63: ProvinceSpec = {
       lat: 37.4508,
       lon: 38.9022,
       demElevationM: 822,
-      subBasinId: "sanliurfa_piedmont_steppe",
+      subBasinId: "siverek_hilvan_basalt_plateau",
       urbanFraction: 0.08,
       coldPoolSusceptibility: 0.42,
       verticalStratumRole: "mid_slope",
@@ -262,7 +264,7 @@ const SPEC_TR_63: ProvinceSpec = {
       lat: 37.4508,
       lon: 38.9022,
       demElevationM: 822,
-      subBasinId: "sanliurfa_piedmont_steppe",
+      subBasinId: "siverek_hilvan_basalt_plateau",
       urbanFraction: 0.08,
       coldPoolSusceptibility: 0.42,
       verticalStratumRole: "mid_slope",
@@ -428,7 +430,7 @@ const SPEC_TR_63: ProvinceSpec = {
         karacadag_shield_summit: 0.0
       },
       onshoreWindSectorDeg: { fromDeg: 280, toDeg: 20 },
-      effectiveFetchKm: 19,
+      effectiveFetchKm: 20,
       convectiveInstabilityUpperHpa: 850,
       dekWatchDeltaTC: 18.5,
       dekHeavyDeltaTC: 24.0,
@@ -631,6 +633,11 @@ const SPEC_TR_63: ProvinceSpec = {
     minPlausibleMslpHpa: 980,
     maxPlausibleMslpHpa: 1044,
     kalmanTempBiasCapC: 5.2
+  },
+  urbanHeatIsland: {
+    maxNocturnalUhiC: 2.7,
+    referenceUrbanFraction: 0.8,
+    coldBasinAirportIcaos: ["LTCS"]
   }
 };
 

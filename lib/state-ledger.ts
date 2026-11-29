@@ -1,19 +1,24 @@
 /**
- * ATMOS v5.0 — Province-Sharded Persistent Observation & Calibrated Forecast Run Ledger
+ * ATMOS v5.0 — Province-Sharded Persistent Observation & Calibrated Forecast Run Ledger (L4 State Tier)
  * File: lib/state-ledger.ts
  *
- * Eliminates serverless/process amnesia AND enforces 0.00% cross-province state bleed:
- *  1. Dedicated Bursa TR-16 ledger: `.data/bursa-tr16/ledger.json`
- *     - Parameterless `recordStationObservationsToLedger` (called by SHA-256 frozen `bursa-mesh.ts`)
- *       writes exclusively to `.data/bursa-tr16/ledger.json` and strips perimeter neighbor stations
- *       (`LTFJ` Istanbul, `LTBG` Balikesir, cross-bay Yalova PWS).
- *  2. 80 isolated provincial ledgers: `.data/provinces/TR-XX/ledger.json` (plus `.data/global/ledger.json`)
+ * Eliminates serverless/process amnesia AND enforces 0.00% cross-province / Bursa-center state bleed:
+ *  1. Canonical Bursa Merkez (`bursa-tr`) ledger: `.data/bursa-tr16/ledger.json`
+ *     - Parameterless `recordStationObservationsToLedger` & `getStationHistoryFromLedger`
+ *       (called by SHA-256 frozen `bursa-mesh.ts` and canonical `bursa-tr` pipeline) operate
+ *       100% bit-identically and exclusively on `.data/bursa-tr16/ledger.json`.
+ *  2. Physically separated Bursa District ledger: `.data/bursa-tr16/district-stations-ledger.json`
+ *     - `resolveBursaDistrictLedgerShardPath`, `recordBursaDistrictStationObservationsToLedger`,
+ *       `getBursaDistrictStationHistoryFromLedger`, and `"TR-16-DIST::"` target residual/extreme/run
+ *       keys keep district observations (`19279` Yenişehir `46.7 km`, `17984` İnegöl, etc.) 100% out
+ *       of `.data/bursa-tr16/ledger.json` so `bursa-tr`'s 48 km / 450 m assimilation window can
+ *       NEVER be poisoned by district queries.
+ *  3. 80 isolated provincial ledgers: `.data/provinces/TR-XX/ledger.json` (plus `.data/global/ledger.json`)
  *     via `recordProvinceStationObservationsToLedger` & `getProvinceStationHistoryFromLedger`.
- *  3. Elevation + Province namespaced `makeLedgerLocationKey` (`TR-XX:lat,lon:eElev`) with 100%
- *     backward compatibility for legacy 2-arg callers and `process.env.ATMOS_LEDGER_PATH` tests.
  *  4. Copy-on-write & `structuredClone` isolation (zero in-place `.push`/`.sort` mutation on shared arrays).
  */
 
+import { resolveProvinceCode } from "./provinces/geo-adm1-resolver";
 import {
   cloneIsolatedValue,
   parseProvinceFromCacheKey
@@ -42,6 +47,8 @@ function getNodeBuiltin<T>(specifier: string): T | null {
 const nodeFs = getNodeBuiltin<NodeFsSubset>("node:fs");
 const nodePath = getNodeBuiltin<NodePathSubset>("node:path");
 
+export const BURSA_DISTRICT_LEDGER_KEY_PREFIX = "TR-16-DIST::" as const;
+
 export interface LedgerStationPoint {
   stationId: string;
   utcHourKey: string; // "YYYY-MM-DDTHH:00"
@@ -58,8 +65,29 @@ export interface LedgerStationPoint {
   hasPrecip: boolean;
 }
 
+export type BursaDistrictLedgerStationInput = Omit<
+  LedgerStationPoint,
+  | "utcHourKey"
+  | "observedAtMs"
+  | "dewPointC"
+  | "pressureMslHpa"
+  | "windSpeedKmh"
+  | "windDirDeg"
+  | "precipMmHr"
+  | "hasPrecip"
+> & {
+  utcHourKey?: string;
+  observedAtMs?: number;
+  dewPointC?: number | null;
+  pressureMslHpa?: number | null;
+  windSpeedKmh?: number | null;
+  windDirDeg?: number | null;
+  precipMmHr?: number;
+  hasPrecip?: boolean;
+};
+
 export interface LedgerTargetResidualPoint {
-  locKey: string; // legacy "lat,lon" or strict "TR-XX:lat,lon:eElev"
+  locKey: string; // legacy "lat,lon", strict "TR-XX:lat,lon:eElev", or Bursa district "TR-16-DIST::..."
   utcHourKey: string; // "YYYY-MM-DDTHH:00"
   localDateYmd: string; // "YYYY-MM-DD" in local timezone
   localHour: number; // 0..23
@@ -87,8 +115,12 @@ export interface LedgerCalibratedRun {
 }
 
 export interface LedgerLocationKeyOptions {
-  provinceCode?: ProvinceCode;
+  provinceCode?: ProvinceCode | "TR-16-DIST";
   elevationM?: number | null;
+  id?: string | null;
+  locationId?: string;
+  district?: string | null;
+  isBursaDistrict?: boolean;
 }
 
 interface LedgerDiskSchema {
@@ -105,7 +137,8 @@ interface LedgerDiskSchema {
 interface LedgerShardRuntime {
   filePath: string;
   ledger: LedgerDiskSchema;
-  lastDiskFlushMs: number;
+  lastDiskFlushWallMs: number;
+  lastReferenceNowMs: number;
   dirty: boolean;
   pendingTimer: ReturnType<typeof setTimeout> | null;
   writeSeq: number;
@@ -116,7 +149,7 @@ const MAX_RUNS_PER_LOC = 6;
 const LEDGER_WRITE_THROTTLE_MS = 15_000;
 const PROVINCE_STATION_SEP = "::";
 
-/** Non-Bursa neighbor stations that must never enter Bursa's TR-16 ledger */
+/** Non-Bursa neighbor stations that must never enter Bursa's TR-16 or TR-16-DIST ledgers */
 const NON_BURSA_LEDGER_STATION_IDS = new Set([
   "LTFJ",
   "ICAO_LTFJ",
@@ -131,7 +164,11 @@ const NON_BURSA_LEDGER_STATION_IDS = new Set([
   "LTBY",
   "ICAO_LTBY",
   "17114",
-  "WMO_17114"
+  "WMO_17114",
+  "MGM_17114",
+  "17119",
+  "WMO_17119",
+  "MGM_17119"
 ]);
 
 const ledgerShards = new Map<string, LedgerShardRuntime>();
@@ -214,8 +251,24 @@ export function resolveLedgerShardPath(provinceCode: ProvinceCode = "TR-16"): st
   return nodePath.join(baseDir, "provinces", provinceCode, "ledger.json");
 }
 
-function loadLedgerShard(provinceCode: ProvinceCode): LedgerShardRuntime {
-  const filePath = resolveLedgerShardPath(provinceCode);
+/**
+ * Resolves the physically isolated Bursa District ledger shard path:
+ *  - Default / `ATMOS_DATA_DIR`: `<baseDir>/bursa-tr16/district-stations-ledger.json`
+ *  - Legacy `ATMOS_LEDGER_PATH` test override: `<ATMOS_LEDGER_PATH>.district-stations.json`
+ *    (never shares bytes with canonical `bursa-tr` `ledger.json`).
+ */
+export function resolveBursaDistrictLedgerShardPath(): string {
+  if (hasExplicitLegacyLedgerPath()) {
+    return `${process.env.ATMOS_LEDGER_PATH!.trim()}.district-stations.json`;
+  }
+  const baseDir = resolveBaseDataDir();
+  if (!nodePath) {
+    return `${baseDir}/bursa-tr16/district-stations-ledger.json`;
+  }
+  return nodePath.join(baseDir, "bursa-tr16", "district-stations-ledger.json");
+}
+
+function loadLedgerShardByFilePath(filePath: string): LedgerShardRuntime {
   const existing = ledgerShards.get(filePath);
   if (existing) return existing;
 
@@ -240,10 +293,12 @@ function loadLedgerShard(provinceCode: ProvinceCode): LedgerShardRuntime {
     }
   }
 
+  const ledger = loaded ?? emptySchema();
   const runtime: LedgerShardRuntime = {
     filePath,
-    ledger: loaded ?? emptySchema(),
-    lastDiskFlushMs: 0,
+    ledger,
+    lastDiskFlushWallMs: 0,
+    lastReferenceNowMs: ledger.updatedAtMs || 0,
     dirty: false,
     pendingTimer: null,
     writeSeq: 0
@@ -252,8 +307,16 @@ function loadLedgerShard(provinceCode: ProvinceCode): LedgerShardRuntime {
   return runtime;
 }
 
-function pruneLedger(ledger: LedgerDiskSchema, nowMs: number): void {
-  const cutoffMs = nowMs - RETENTION_MS;
+function loadLedgerShard(provinceCode: ProvinceCode): LedgerShardRuntime {
+  return loadLedgerShardByFilePath(resolveLedgerShardPath(provinceCode));
+}
+
+function loadBursaDistrictLedgerShard(): LedgerShardRuntime {
+  return loadLedgerShardByFilePath(resolveBursaDistrictLedgerShardPath());
+}
+
+function pruneLedger(ledger: LedgerDiskSchema, referenceNowMs: number): void {
+  const cutoffMs = referenceNowMs - RETENTION_MS;
 
   for (const [stId, hourMap] of Object.entries(ledger.stations)) {
     for (const [uKey, pt] of Object.entries(hourMap)) {
@@ -289,7 +352,10 @@ function pruneLedger(ledger: LedgerDiskSchema, nowMs: number): void {
   }
 }
 
-function writeLedgerShardNowSync(shard: LedgerShardRuntime, nowMs = Date.now()): void {
+function writeLedgerShardNowSync(
+  shard: LedgerShardRuntime,
+  referenceNowMs = Date.now()
+): void {
   if (shard.pendingTimer !== null) {
     clearTimeout(shard.pendingTimer);
     shard.pendingTimer = null;
@@ -299,8 +365,9 @@ function writeLedgerShardNowSync(shard: LedgerShardRuntime, nowMs = Date.now()):
     return;
   }
 
-  pruneLedger(shard.ledger, nowMs);
-  shard.ledger.updatedAtMs = nowMs;
+  pruneLedger(shard.ledger, referenceNowMs);
+  shard.ledger.updatedAtMs = referenceNowMs;
+  shard.lastReferenceNowMs = referenceNowMs;
 
   try {
     nodeFs.mkdirSync(nodePath.dirname(shard.filePath), { recursive: true });
@@ -308,20 +375,29 @@ function writeLedgerShardNowSync(shard: LedgerShardRuntime, nowMs = Date.now()):
     const tmpPath = `${shard.filePath}.${process.pid}.${shard.writeSeq}.tmp`;
     nodeFs.writeFileSync(tmpPath, JSON.stringify(shard.ledger), "utf8");
     nodeFs.renameSync(tmpPath, shard.filePath);
-    shard.lastDiskFlushMs = nowMs;
+    shard.lastDiskFlushWallMs = Date.now();
     shard.dirty = false;
   } catch {
     // Non-fatal in read-only sandbox; in-memory ledger continues uninterrupted
   }
 }
 
-function flushLedgerShardToDisk(shard: LedgerShardRuntime, force = false): void {
+function flushLedgerShardToDisk(
+  shard: LedgerShardRuntime,
+  force = false,
+  referenceNowMsOverride?: number
+): void {
   if (!nodeFs || !nodePath) return;
-  const nowMs = Date.now();
-  const elapsed = nowMs - shard.lastDiskFlushMs;
+  const refNowMs =
+    typeof referenceNowMsOverride === "number" && Number.isFinite(referenceNowMsOverride)
+      ? referenceNowMsOverride
+      : Date.now();
+  shard.lastReferenceNowMs = refNowMs;
+  const wallNowMs = Date.now();
+  const elapsed = wallNowMs - shard.lastDiskFlushWallMs;
 
-  if (force || shard.lastDiskFlushMs === 0 || elapsed >= LEDGER_WRITE_THROTTLE_MS) {
-    writeLedgerShardNowSync(shard, nowMs);
+  if (force || shard.lastDiskFlushWallMs === 0 || elapsed >= LEDGER_WRITE_THROTTLE_MS) {
+    writeLedgerShardNowSync(shard, refNowMs);
     return;
   }
 
@@ -331,7 +407,10 @@ function flushLedgerShardToDisk(shard: LedgerShardRuntime, force = false): void 
     const timer = setTimeout(() => {
       shard.pendingTimer = null;
       if (shard.dirty) {
-        writeLedgerShardNowSync(shard, Date.now());
+        writeLedgerShardNowSync(
+          shard,
+          shard.lastReferenceNowMs > 0 ? shard.lastReferenceNowMs : Date.now()
+        );
       }
     }, remainingMs);
     const maybeUnref = timer as unknown as { unref?: () => void };
@@ -343,10 +422,12 @@ function flushLedgerShardToDisk(shard: LedgerShardRuntime, force = false): void 
 }
 
 export function flushAllPendingLedgersSync(): void {
-  const nowMs = Date.now();
   for (const shard of ledgerShards.values()) {
     if (shard.dirty) {
-      writeLedgerShardNowSync(shard, nowMs);
+      writeLedgerShardNowSync(
+        shard,
+        shard.lastReferenceNowMs > 0 ? shard.lastReferenceNowMs : Date.now()
+      );
     } else if (shard.pendingTimer !== null) {
       clearTimeout(shard.pendingTimer);
       shard.pendingTimer = null;
@@ -372,12 +453,16 @@ export function resetStateLedgerForTests(): void {
 
   if (typeof process !== "undefined" && nodeFs) {
     if (process.env?.ATMOS_LEDGER_PATH) {
-      try {
-        if (nodeFs.existsSync(process.env.ATMOS_LEDGER_PATH)) {
-          nodeFs.unlinkSync(process.env.ATMOS_LEDGER_PATH);
+      const legacyMain = process.env.ATMOS_LEDGER_PATH.trim();
+      const legacyDistrictSidecar = `${legacyMain}.district-stations.json`;
+      for (const target of [legacyMain, legacyDistrictSidecar]) {
+        try {
+          if (target && nodeFs.existsSync(target)) {
+            nodeFs.unlinkSync(target);
+          }
+        } catch {
+          // Ignore cleanup errors
         }
-      } catch {
-        // Ignore cleanup errors
       }
     }
     if (process.env?.ATMOS_DATA_DIR && nodePath) {
@@ -397,10 +482,40 @@ export function resetStateLedgerForTests(): void {
   }
 }
 
+function sanitizeLedgerSegment(raw?: string | null): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  const cleaned = raw
+    .trim()
+    .toLocaleLowerCase("tr-TR")
+    .replace(/ı/g, "i")
+    .replace(/İ/g, "i")
+    .replace(/ş/g, "s")
+    .replace(/ğ/g, "g")
+    .replace(/ü/g, "u")
+    .replace(/ö/g, "o")
+    .replace(/ç/g, "c")
+    .replace(/â/g, "a")
+    .replace(/î/g, "i")
+    .replace(/û/g, "u")
+    .replace(/[:\s|/\\]+/g, "_")
+    .replace(/[^a-z0-9_.-]/g, "");
+  return cleaned.length > 0 && cleaned !== "_" && cleaned !== "coord" ? cleaned : null;
+}
+
+export function isBursaDistrictLedgerKey(locKey: string): boolean {
+  if (!locKey || typeof locKey !== "string") return false;
+  return (
+    locKey.startsWith(BURSA_DISTRICT_LEDGER_KEY_PREFIX) ||
+    locKey.startsWith("TR-16-DIST:")
+  );
+}
+
 /**
  * Builds a ledger location key:
  *  - Legacy 2-arg call (`opts` omitted): `${lat.toFixed(2)},${lon.toFixed(2)}` (100% backward compatible)
- *  - Strict 3-arg call (`opts` provided): `${provinceCode}:${lat.toFixed(3)},${lon.toFixed(3)}:e${Math.round(elev)}`
+ *  - Standard 3-arg call (`{ provinceCode, elevationM }`): `${provinceCode}:${lat.toFixed(3)},${lon.toFixed(3)}:e${Math.round(elev)}`
+ *  - Bursa district call (`isBursaDistrict: true`, `provinceCode: "TR-16-DIST"`, or `TR-16` with non-merkez `id`/`district`):
+ *    `"TR-16-DIST::..."` (routes target residuals, intraday extremes, and synoptic run locks into `district-stations-ledger.json`)
  */
 export function makeLedgerLocationKey(
   lat: number,
@@ -410,21 +525,53 @@ export function makeLedgerLocationKey(
   if (!opts) {
     return `${lat.toFixed(2)},${lon.toFixed(2)}`;
   }
-  const pc = opts.provinceCode ?? "TR-16";
-  if (!isValidProvinceCode(pc)) {
-    throw new Error(`[ZeroBleed] Invalid provinceCode "${String(pc)}" in makeLedgerLocationKey`);
-  }
+
   const elevInt =
     opts.elevationM !== undefined &&
     opts.elevationM !== null &&
     Number.isFinite(opts.elevationM)
       ? Math.round(opts.elevationM)
       : 0;
-  return `${pc}:${lat.toFixed(3)},${lon.toFixed(3)}:e${elevInt}`;
+
+  const cleanId = sanitizeLedgerSegment(opts.id ?? opts.locationId);
+  const cleanDist = sanitizeLedgerSegment(opts.district);
+  const rawPc = opts.provinceCode ?? "TR-16";
+
+  const isExplicitBursaDist =
+    rawPc === "TR-16-DIST" ||
+    opts.isBursaDistrict === true ||
+    (rawPc === "TR-16" &&
+      (cleanDist !== null || (cleanId !== null && cleanId !== "bursa-tr")));
+
+  if (isExplicitBursaDist) {
+    const idTag = cleanId ?? "_";
+    const distTag = cleanDist ?? "_";
+    return `${BURSA_DISTRICT_LEDGER_KEY_PREFIX}${idTag}|${distTag}|${lat.toFixed(4)},${lon.toFixed(4)}:e${elevInt}`;
+  }
+
+  if (!isValidProvinceCode(rawPc)) {
+    throw new Error(`[ZeroBleed] Invalid provinceCode "${String(rawPc)}" in makeLedgerLocationKey`);
+  }
+
+  if (cleanId !== null || cleanDist !== null) {
+    const idPart = cleanId ? `:${cleanId}` : "";
+    const distPart = cleanDist ? `:d_${cleanDist}` : "";
+    return `${rawPc}${idPart}:${lat.toFixed(4)},${lon.toFixed(4)}:e${elevInt}${distPart}`;
+  }
+
+  return `${rawPc}:${lat.toFixed(3)},${lon.toFixed(3)}:e${elevInt}`;
 }
 
 function resolveShardProvinceForLocKey(locKey: string): ProvinceCode {
   return parseProvinceFromCacheKey(locKey) ?? "TR-16";
+}
+
+function loadLedgerShardForLocKey(locKey: string): LedgerShardRuntime {
+  if (isBursaDistrictLedgerKey(locKey)) {
+    return loadBursaDistrictLedgerShard();
+  }
+  const provinceCode = resolveShardProvinceForLocKey(locKey);
+  return loadLedgerShard(provinceCode);
 }
 
 function isStrictBursaTr16StationPoint(pt: LedgerStationPoint): boolean {
@@ -448,6 +595,77 @@ function isStrictBursaTr16StationPoint(pt: LedgerStationPoint): boolean {
   return true;
 }
 
+function isStrictBursaDistrictStationPoint(pt: LedgerStationPoint): boolean {
+  if (!isStrictBursaTr16StationPoint(pt)) {
+    return false;
+  }
+  const idUpper = pt.stationId.trim().toUpperCase();
+  for (const banned of NON_BURSA_LEDGER_STATION_IDS) {
+    if (idUpper === banned || idUpper.startsWith(`${banned}_`)) {
+      return false;
+    }
+  }
+  const geo = resolveProvinceCode({ lat: pt.lat, lon: pt.lon });
+  return geo.provinceCode === "TR-16";
+}
+
+function materializeDistrictStationPoint(
+  raw: BursaDistrictLedgerStationInput,
+  fallbackNowMs: number
+): LedgerStationPoint | null {
+  if (!raw || !raw.stationId || !Number.isFinite(raw.tempC)) {
+    return null;
+  }
+  if (!Number.isFinite(raw.lat) || !Number.isFinite(raw.lon)) {
+    return null;
+  }
+  const obsMs =
+    typeof raw.observedAtMs === "number" && Number.isFinite(raw.observedAtMs)
+      ? raw.observedAtMs
+      : fallbackNowMs;
+  const utcHourKey =
+    typeof raw.utcHourKey === "string" && raw.utcHourKey.trim().length > 0
+      ? raw.utcHourKey.trim()
+      : new Date(Math.floor(obsMs / 3600_000) * 3600_000).toISOString().slice(0, 13) + ":00";
+  const precipMmHr =
+    typeof raw.precipMmHr === "number" && Number.isFinite(raw.precipMmHr)
+      ? Math.max(0, raw.precipMmHr)
+      : 0;
+  return {
+    stationId: String(raw.stationId).trim(),
+    utcHourKey,
+    observedAtMs: obsMs,
+    lat: raw.lat,
+    lon: raw.lon,
+    elevationM: Number.isFinite(raw.elevationM) ? raw.elevationM : 0,
+    tempC: raw.tempC,
+    dewPointC:
+      raw.dewPointC !== undefined && raw.dewPointC !== null && Number.isFinite(raw.dewPointC)
+        ? raw.dewPointC
+        : null,
+    pressureMslHpa:
+      raw.pressureMslHpa !== undefined &&
+      raw.pressureMslHpa !== null &&
+      Number.isFinite(raw.pressureMslHpa)
+        ? raw.pressureMslHpa
+        : null,
+    windSpeedKmh:
+      raw.windSpeedKmh !== undefined &&
+      raw.windSpeedKmh !== null &&
+      Number.isFinite(raw.windSpeedKmh)
+        ? raw.windSpeedKmh
+        : null,
+    windDirDeg:
+      raw.windDirDeg !== undefined &&
+      raw.windDirDeg !== null &&
+      Number.isFinite(raw.windDirDeg)
+        ? raw.windDirDeg
+        : null,
+    precipMmHr,
+    hasPrecip: typeof raw.hasPrecip === "boolean" ? raw.hasPrecip : precipMmHr >= 0.1
+  };
+}
+
 /**
  * Computes the active 6-hourly synoptic NWP assimilation cycle ID ("YYYY-MM-DDT00Z" | "06Z" | "12Z" | "18Z").
  * Operational centers publish ~3.5 hours after synoptic nominal time, so we lag by 3.5h to align cycles cleanly.
@@ -463,6 +681,8 @@ export function computeSynopticCycleId(nowMs = Date.now()): string {
  * Records fresh QC-passed Bursa (TR-16) station observations into `.data/bursa-tr16/ledger.json`.
  * Automatically strips perimeter neighbor stations (`LTFJ`, `LTBG`, cross-border PWS) emitted by
  * SHA-256 frozen `lib/bursa-mesh.ts`.
+ *
+ * 100% preserved for canonical `bursa-tr` bit-identity!
  */
 export function recordStationObservationsToLedger(
   points: LedgerStationPoint[],
@@ -476,9 +696,13 @@ export function recordStationObservationsToLedger(
 
   const shard = loadLedgerShard("TR-16");
   const ledger = shard.ledger;
+  let maxObsMs = shard.lastReferenceNowMs;
 
   for (const pt of strictTr16Points) {
     const clonedPt = cloneIsolatedValue(pt);
+    if (Number.isFinite(clonedPt.observedAtMs) && clonedPt.observedAtMs > maxObsMs) {
+      maxObsMs = clonedPt.observedAtMs;
+    }
     const stMap = ledger.stations[clonedPt.stationId]
       ? { ...ledger.stations[clonedPt.stationId] }
       : {};
@@ -489,11 +713,13 @@ export function recordStationObservationsToLedger(
     }
   }
 
-  flushLedgerShardToDisk(shard, forceFlush);
+  flushLedgerShardToDisk(shard, forceFlush, maxObsMs > 0 ? maxObsMs : undefined);
 }
 
 /**
- * Retrieves up to `maxHours` of recorded Bursa (TR-16) station history from `.data/bursa-tr16/ledger.json`.
+ * Retrieves up to `maxAgeHours` of recorded canonical Bursa (TR-16) station history from `.data/bursa-tr16/ledger.json`.
+ *
+ * 100% preserved for canonical `bursa-tr` bit-identity!
  */
 export function getStationHistoryFromLedger(
   stationIds?: string[],
@@ -514,6 +740,173 @@ export function getStationHistoryFromLedger(
     for (const pt of Object.values(stMap)) {
       if (!isStrictBursaTr16StationPoint(pt)) continue;
       if (pt.observedAtMs >= minMs && pt.observedAtMs <= nowMs + 1800_000) {
+        out.push(cloneIsolatedValue(pt));
+      }
+    }
+  }
+  return out.sort((a, b) => a.observedAtMs - b.observedAtMs);
+}
+
+/**
+ * Records Bursa (`TR-16`) district station observations (`19279` Yenişehir, `17984` İnegöl,
+ * `18385` Mudanya, `17676` Uludağ, etc.) strictly into `.data/bursa-tr16/district-stations-ledger.json`
+ * so canonical `bursa-tr`'s `.data/bursa-tr16/ledger.json` is NEVER contaminated.
+ */
+export function recordBursaDistrictStationObservationsToLedger(
+  stations: ReadonlyArray<BursaDistrictLedgerStationInput>,
+  nowMs?: number,
+  forceFlush?: boolean
+): void;
+export function recordBursaDistrictStationObservationsToLedger(
+  stations: ReadonlyArray<BursaDistrictLedgerStationInput>,
+  forceFlush?: boolean
+): void;
+export function recordBursaDistrictStationObservationsToLedger(
+  provinceCode: "TR-16",
+  stations: ReadonlyArray<BursaDistrictLedgerStationInput>,
+  forceFlushOrNowMs?: boolean | number
+): void;
+export function recordBursaDistrictStationObservationsToLedger(
+  arg1: ReadonlyArray<BursaDistrictLedgerStationInput> | string,
+  arg2?: number | boolean | ReadonlyArray<BursaDistrictLedgerStationInput>,
+  arg3?: boolean | number
+): void {
+  let rawStations: ReadonlyArray<BursaDistrictLedgerStationInput>;
+  let explicitNowMs: number | undefined;
+  let forceFlush = false;
+
+  if (typeof arg1 === "string") {
+    if (arg1 !== "TR-16") {
+      throw new Error(
+        `[ZeroBleed] Invalid provinceCode "${arg1}" in recordBursaDistrictStationObservationsToLedger (expected "TR-16")`
+      );
+    }
+    rawStations = Array.isArray(arg2) ? arg2 : [];
+    if (typeof arg3 === "boolean") {
+      forceFlush = arg3;
+    } else if (typeof arg3 === "number" && Number.isFinite(arg3)) {
+      explicitNowMs = arg3;
+    }
+  } else {
+    rawStations = Array.isArray(arg1) ? arg1 : [];
+    if (typeof arg2 === "number" && Number.isFinite(arg2)) {
+      explicitNowMs = arg2;
+      if (typeof arg3 === "boolean") {
+        forceFlush = arg3;
+      }
+    } else if (typeof arg2 === "boolean") {
+      forceFlush = arg2;
+      if (typeof arg3 === "number" && Number.isFinite(arg3)) {
+        explicitNowMs = arg3;
+      }
+    }
+  }
+
+  if (rawStations.length === 0) return;
+  const fallbackNowMs = explicitNowMs ?? Date.now();
+
+  const validDistrictPoints: LedgerStationPoint[] = [];
+  let maxObsMs = explicitNowMs ?? 0;
+  for (const item of rawStations) {
+    const materialized = materializeDistrictStationPoint(item, fallbackNowMs);
+    if (materialized && isStrictBursaDistrictStationPoint(materialized)) {
+      validDistrictPoints.push(materialized);
+      if (materialized.observedAtMs > maxObsMs) {
+        maxObsMs = materialized.observedAtMs;
+      }
+    }
+  }
+  if (validDistrictPoints.length === 0) return;
+
+  const shard = loadBursaDistrictLedgerShard();
+  const ledger = shard.ledger;
+  let wroteAny = false;
+
+  for (const pt of validDistrictPoints) {
+    const clonedPt = cloneIsolatedValue(pt);
+    const stMap = ledger.stations[clonedPt.stationId]
+      ? { ...ledger.stations[clonedPt.stationId] }
+      : {};
+    const existing = stMap[clonedPt.utcHourKey];
+    if (!existing || clonedPt.observedAtMs >= existing.observedAtMs) {
+      stMap[clonedPt.utcHourKey] = clonedPt;
+      ledger.stations[clonedPt.stationId] = stMap;
+      wroteAny = true;
+    }
+  }
+
+  if (wroteAny) {
+    flushLedgerShardToDisk(
+      shard,
+      forceFlush,
+      maxObsMs > 0 ? maxObsMs : fallbackNowMs
+    );
+  }
+}
+
+/**
+ * Retrieves up to `maxHours` of recorded Bursa (`TR-16`) district station history
+ * exclusively from `.data/bursa-tr16/district-stations-ledger.json`.
+ */
+export function getBursaDistrictStationHistoryFromLedger(
+  stationIds?: readonly string[],
+  maxHours?: number,
+  nowMs?: number
+): LedgerStationPoint[];
+export function getBursaDistrictStationHistoryFromLedger(
+  maxHours: number,
+  nowMs?: number,
+  stationIds?: readonly string[]
+): LedgerStationPoint[];
+export function getBursaDistrictStationHistoryFromLedger(
+  provinceCode: "TR-16",
+  maxHours?: number,
+  nowMs?: number,
+  stationIds?: readonly string[]
+): LedgerStationPoint[];
+export function getBursaDistrictStationHistoryFromLedger(
+  arg1?: readonly string[] | number | string,
+  arg2?: number | readonly string[],
+  arg3?: number | readonly string[],
+  arg4?: readonly string[]
+): LedgerStationPoint[] {
+  let requestedIds: readonly string[] | undefined;
+  let maxAgeHours = 72;
+  let effectiveNowMs = Date.now();
+
+  if (typeof arg1 === "string") {
+    if (arg1 !== "TR-16") {
+      throw new Error(
+        `[ZeroBleed] Invalid provinceCode "${arg1}" in getBursaDistrictStationHistoryFromLedger (expected "TR-16")`
+      );
+    }
+    if (typeof arg2 === "number" && Number.isFinite(arg2)) maxAgeHours = arg2;
+    if (typeof arg3 === "number" && Number.isFinite(arg3)) effectiveNowMs = arg3;
+    if (Array.isArray(arg4)) requestedIds = arg4;
+  } else if (typeof arg1 === "number") {
+    if (Number.isFinite(arg1)) maxAgeHours = arg1;
+    if (typeof arg2 === "number" && Number.isFinite(arg2)) effectiveNowMs = arg2;
+    if (Array.isArray(arg3)) requestedIds = arg3 as readonly string[];
+  } else {
+    if (Array.isArray(arg1)) requestedIds = arg1;
+    if (typeof arg2 === "number" && Number.isFinite(arg2)) maxAgeHours = arg2;
+    if (typeof arg3 === "number" && Number.isFinite(arg3)) effectiveNowMs = arg3;
+  }
+
+  const shard = loadBursaDistrictLedgerShard();
+  const ledger = shard.ledger;
+  const minMs = effectiveNowMs - maxAgeHours * 3600 * 1000;
+  const out: LedgerStationPoint[] = [];
+  const keys = requestedIds ?? Object.keys(ledger.stations);
+
+  for (const id of keys) {
+    if (id.includes(PROVINCE_STATION_SEP)) continue;
+    if (NON_BURSA_LEDGER_STATION_IDS.has(id.trim().toUpperCase())) continue;
+    const stMap = ledger.stations[id];
+    if (!stMap) continue;
+    for (const pt of Object.values(stMap)) {
+      if (!isStrictBursaDistrictStationPoint(pt)) continue;
+      if (pt.observedAtMs >= minMs && pt.observedAtMs <= effectiveNowMs + 1800_000) {
         out.push(cloneIsolatedValue(pt));
       }
     }
@@ -545,10 +938,14 @@ export function recordProvinceStationObservationsToLedger(
   const ledger = shard.ledger;
   const useSingleFilePrefix = hasExplicitLegacyLedgerPath();
   let wroteAny = false;
+  let maxObsMs = shard.lastReferenceNowMs;
 
   for (const pt of points) {
     if (!Number.isFinite(pt.tempC) || !pt.stationId) continue;
     const clonedPt = cloneIsolatedValue(pt);
+    if (Number.isFinite(clonedPt.observedAtMs) && clonedPt.observedAtMs > maxObsMs) {
+      maxObsMs = clonedPt.observedAtMs;
+    }
     const bucketKey = useSingleFilePrefix
       ? `${provinceCode}${PROVINCE_STATION_SEP}${clonedPt.stationId}`
       : clonedPt.stationId;
@@ -562,7 +959,7 @@ export function recordProvinceStationObservationsToLedger(
   }
 
   if (wroteAny) {
-    flushLedgerShardToDisk(shard, forceFlush);
+    flushLedgerShardToDisk(shard, forceFlush, maxObsMs > 0 ? maxObsMs : undefined);
   }
 }
 
@@ -614,14 +1011,14 @@ export function getProvinceStationHistoryFromLedger(
 }
 
 /**
- * Records target surface truth + EMOS base residual at exact hour into the target province's shard.
+ * Records target surface truth + EMOS base residual at exact hour into the target's isolated shard
+ * (supporting `"TR-16-DIST::"` routing into `district-stations-ledger.json`).
  */
 export function recordTargetResidualToLedger(
   point: LedgerTargetResidualPoint,
   forceFlush = false
 ): void {
-  const provinceCode = resolveShardProvinceForLocKey(point.locKey);
-  const shard = loadLedgerShard(provinceCode);
+  const shard = loadLedgerShardForLocKey(point.locKey);
   const ledger = shard.ledger;
   const clonedPoint = cloneIsolatedValue(point);
   const locMap = ledger.targetHistory[clonedPoint.locKey]
@@ -629,7 +1026,8 @@ export function recordTargetResidualToLedger(
     : {};
   locMap[clonedPoint.utcHourKey] = clonedPoint;
   ledger.targetHistory[clonedPoint.locKey] = locMap;
-  flushLedgerShardToDisk(shard, forceFlush);
+  const refMs = Math.max(shard.lastReferenceNowMs, clonedPoint.observedAtMs);
+  flushLedgerShardToDisk(shard, forceFlush, refMs > 0 ? refMs : undefined);
 }
 
 /**
@@ -641,8 +1039,7 @@ export function getSameHour24hResidualFromLedger(params: {
   targetUtcMs: number;
   currentRegime: string;
 }): number | null {
-  const provinceCode = resolveShardProvinceForLocKey(params.locKey);
-  const shard = loadLedgerShard(provinceCode);
+  const shard = loadLedgerShardForLocKey(params.locKey);
   const locMap = shard.ledger.targetHistory[params.locKey];
   if (!locMap) return null;
 
@@ -677,8 +1074,7 @@ export function getTodayObservedExtremesFromLedger(
   precipSumMm: number;
   observedHours: number;
 } {
-  const provinceCode = resolveShardProvinceForLocKey(locKey);
-  const shard = loadLedgerShard(provinceCode);
+  const shard = loadLedgerShardForLocKey(locKey);
   const locMap = shard.ledger.targetHistory[locKey];
   if (!locMap) {
     return { minTempC: null, maxTempC: null, precipSumMm: 0, observedHours: 0 };
@@ -714,8 +1110,7 @@ export function getPriorCalibratedRunsFromLedger(
   locKey: string,
   activeCycleId: string
 ): LedgerCalibratedRun[] {
-  const provinceCode = resolveShardProvinceForLocKey(locKey);
-  const shard = loadLedgerShard(provinceCode);
+  const shard = loadLedgerShardForLocKey(locKey);
   const runs = shard.ledger.calibratedRuns[locKey] ?? [];
   return cloneIsolatedValue(runs.filter((r) => r.cycleId !== activeCycleId));
 }
@@ -729,8 +1124,7 @@ export function saveCalibratedRunToLedger(
   run: LedgerCalibratedRun,
   forceFlush = false
 ): void {
-  const provinceCode = resolveShardProvinceForLocKey(locKey);
-  const shard = loadLedgerShard(provinceCode);
+  const shard = loadLedgerShardForLocKey(locKey);
   const existingRuns = shard.ledger.calibratedRuns[locKey] ?? [];
   const clonedRun = cloneIsolatedValue(run);
 
@@ -744,5 +1138,6 @@ export function saveCalibratedRunToLedger(
   nextRuns.sort((a, b) => a.createdAtMs - b.createdAtMs);
 
   shard.ledger.calibratedRuns[locKey] = nextRuns.slice(-MAX_RUNS_PER_LOC);
-  flushLedgerShardToDisk(shard, forceFlush);
+  const refMs = Math.max(shard.lastReferenceNowMs, clonedRun.createdAtMs);
+  flushLedgerShardToDisk(shard, forceFlush, refMs > 0 ? refMs : undefined);
 }

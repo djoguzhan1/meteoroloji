@@ -824,20 +824,206 @@ export function interpolateProvinceOrographicWeight(
 }
 
 /**
- * Seçili ilin 4-bant rakım kesitini (`low < center < foothill < summit`), fiziki zirve tavanına
- * (`Math.max(maxPhysicalPeakM, zRef)`) ve tekil referans özdeşliğine (`isReferenceBand === true`,
- * `orographicBoost === 1.0`) %100 sadık kalarak deterministik biçimde çözer.
+ * Kıyı veya büyük göl kıyısı etiketi taşıyan illerde, Toroslar / Kaçkarlar / Küre / Canik / Menteşe
+ * arkasındaki yüksek veya iç-karasal ilçeler seçildiğinde uzak sahil plajı adını sızdırmamak için
+ * kullanılan dürüst il kıyı/havza tabanı etiketleri.
  */
-export function resolveProvinceElevationBandSpecs(params: {
+const INLAND_HIGHLAND_LOW_BAND_LABELS: Readonly<Partial<Record<TrProvinceCode, string>>> =
+  Object.freeze({
+    "TR-01": "İl Kıyı Tabanı (Adana · Akdeniz)",
+    "TR-07": "İl Kıyı Tabanı (Antalya · Akdeniz)",
+    "TR-08": "İl Kıyı Tabanı (Artvin · Karadeniz)",
+    "TR-09": "İl Kıyı Tabanı (Aydın · Ege)",
+    "TR-10": "İl Kıyı Tabanı (Balıkesir · Ege-Marmara)",
+    "TR-16": "İl Kıyı Tabanı (Bursa · Marmara)",
+    "TR-17": "İl Kıyı Tabanı (Çanakkale · Boğaz-Ege)",
+    "TR-28": "İl Kıyı Tabanı (Giresun · Karadeniz)",
+    "TR-31": "İl Kıyı Tabanı (Hatay · Akdeniz)",
+    "TR-33": "İl Kıyı Tabanı (Mersin · Akdeniz)",
+    "TR-34": "İl Kıyı Tabanı (İstanbul · Marmara-Karadeniz)",
+    "TR-35": "İl Kıyı Tabanı (İzmir · Ege)",
+    "TR-37": "İl Kıyı Tabanı (Kastamonu · Karadeniz)",
+    "TR-39": "İl Kıyı Tabanı (Kırklareli · Karadeniz)",
+    "TR-41": "İl Kıyı Tabanı (Kocaeli · Körfez-Karadeniz)",
+    "TR-48": "İl Kıyı Tabanı (Muğla · Ege-Akdeniz)",
+    "TR-52": "İl Kıyı Tabanı (Ordu · Karadeniz)",
+    "TR-53": "İl Kıyı Tabanı (Rize · Karadeniz)",
+    "TR-54": "İl Kıyı Tabanı (Sakarya · Karadeniz)",
+    "TR-55": "İl Kıyı Tabanı (Samsun · Karadeniz)",
+    "TR-57": "İl Kıyı Tabanı (Sinop · Karadeniz)",
+    "TR-59": "İl Kıyı Tabanı (Tekirdağ · Marmara)",
+    "TR-61": "İl Kıyı Tabanı (Trabzon · Karadeniz)",
+    "TR-65": "İl Havza Tabanı (Van Gölü Çanağı)",
+    "TR-67": "İl Kıyı Tabanı (Zonguldak · Karadeniz)",
+    "TR-74": "İl Kıyı Tabanı (Bartın · Karadeniz)",
+    "TR-77": "İl Kıyı Tabanı (Yalova · Marmara)",
+    "TR-81": "İl Kıyı Tabanı (Düzce · Karadeniz)"
+  });
+
+/**
+ * Rakımı `< 650 m` olsa bile kıyı sıradağları ardında (Göksu, Gökırmak, Çoruh, Amik, Kelkit,
+ * Orta Sakarya, İç Menderes/Susurluk vb.) yer alan karasal/geçit iç ilçeleri.
+ */
+const KNOWN_INLAND_LEE_DISTRICTS_BY_PROVINCE: Readonly<
+  Partial<Record<TrProvinceCode, ReadonlySet<string>>>
+> = Object.freeze({
+  "TR-01": new Set(["aladag", "feke", "karaisali", "kozan", "pozanti", "saimbeyli", "tufanbeyli"]),
+  "TR-07": new Set(["akseki", "elmali", "gundogmus", "ibradi", "korkuteli"]),
+  "TR-08": new Set(["ardanuc", "murgul", "savsat", "yusufeli"]),
+  "TR-09": new Set(["bozdogan", "buharkent", "karacasu", "kuyucak", "nazilli"]),
+  "TR-10": new Set(["balya", "bigadic", "dursunbey", "ivrindi", "kepsut", "savastepe", "sindirgi"]),
+  "TR-16": new Set(["buyukorhan", "harmancik", "keles", "orhaneli"]),
+  "TR-17": new Set(["bayramic", "can", "yenice"]),
+  "TR-28": new Set(["alucra", "camoluk", "sebinkarahisar"]),
+  "TR-31": new Set(["altinozu", "hassa", "kirikhan", "kumlu", "reyhanli", "yayladagi"]),
+  "TR-33": new Set(["camliyayla", "gulnar", "mut"]),
+  "TR-35": new Set(["beydag", "kinik", "kiraz", "odemis"]),
+  "TR-37": new Set([
+    "agli",
+    "arac",
+    "azdavay",
+    "daday",
+    "devrekani",
+    "hanonu",
+    "ihsangazi",
+    "kure",
+    "pinarbasi",
+    "senpazar",
+    "seydiler",
+    "taskopru",
+    "tosya"
+  ]),
+  "TR-39": new Set(["babaeski", "kofcaz", "luleburgaz", "pehlivankoy", "pinarhisar"]),
+  "TR-48": new Set(["kavaklidere", "yatagan"]),
+  "TR-52": new Set([
+    "akkus",
+    "aybasti",
+    "camas",
+    "golkoy",
+    "gurgentepe",
+    "kabaduz",
+    "kabatas",
+    "korgan",
+    "kumru",
+    "mesudiye",
+    "ulubey"
+  ]),
+  "TR-53": new Set(["camlihemsin", "hemsin", "ikizdere"]),
+  "TR-54": new Set(["geyve", "pamukova", "tarakli"]),
+  "TR-55": new Set(["asarcik", "havza", "kavak", "ladik", "vezirkopru"]),
+  "TR-57": new Set(["boyabat", "dikmen", "duragan", "sarayduzu"]),
+  "TR-59": new Set([
+    "cerkezkoy",
+    "corlu",
+    "ergene",
+    "hayrabolu",
+    "kapakli",
+    "malkara",
+    "muratli",
+    "saray"
+  ]),
+  "TR-61": new Set(["caykara", "dernekpazari", "duzkoy", "koprubasi", "macka", "salpazari", "tonya"]),
+  "TR-65": new Set(["bahcesaray", "baskale", "caldiran", "catak", "ozalp", "saray"]),
+  "TR-67": new Set(["devrek", "gokcebey"]),
+  "TR-74": new Set(["ulus"]),
+  "TR-81": new Set(["yigilca"])
+});
+
+function normalizeTrAscii(value: string): string {
+  return value
+    .toLocaleLowerCase("tr-TR")
+    .replace(/ğ/g, "g")
+    .replace(/ü/g, "u")
+    .replace(/ş/g, "s")
+    .replace(/ı/g, "i")
+    .replace(/ö/g, "o")
+    .replace(/ç/g, "c")
+    .replace(/â/g, "a")
+    .replace(/î/g, "i")
+    .replace(/û/g, "u")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isKnownInlandLeeDistrict(provinceCode: TrProvinceCode, normLoc: string): boolean {
+  if (normLoc.length === 0) return false;
+  const set = KNOWN_INLAND_LEE_DISTRICTS_BY_PROVINCE[provinceCode];
+  if (!set) return false;
+  if (set.has(normLoc)) return true;
+  const tokens = normLoc.split(" ");
+  for (const tok of tokens) {
+    if (tok.length >= 3 && set.has(tok)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isProvinceCenterSelection(
+  provinceCode: TrProvinceCode,
+  normLoc: string,
+  normProv: string,
+  zRef: number,
+  centerAnchorElevM: number
+): boolean {
+  if (normLoc.length === 0) {
+    return Math.abs(zRef - centerAnchorElevM) <= 120;
+  }
+  const nearCenterElev = Math.abs(zRef - centerAnchorElevM) <= 180;
+  if (
+    normLoc === normProv ||
+    normLoc === `${normProv} merkez` ||
+    normLoc === "merkez" ||
+    (provinceCode === "TR-48" && (normLoc === "mentese" || normLoc === "mugla mentese"))
+  ) {
+    return nearCenterElev;
+  }
+  return false;
+}
+
+export interface ResolveProvinceElevationBandSpecsParams {
   provinceCode: TrProvinceCode;
   referenceElevationM: number;
+  targetElevationM?: number;
   locationName?: string;
-}): ResolvedProvinceElevationBandSpec[] {
-  const profile = TR81_HYPSOMETRIC_PROFILES[params.provinceCode] ?? TR81_HYPSOMETRIC_PROFILES["TR-16"];
+  targetName?: string;
+  districtName?: string;
+  targetSeaMaritimityIndex?: number;
+}
+
+export interface ResolveProvinceElevationBandSpecsByTargetParams {
+  provinceCode: TrProvinceCode;
+  targetElevationM: number;
+  referenceElevationM?: number;
+  locationName?: string;
+  targetName?: string;
+  districtName?: string;
+  targetSeaMaritimityIndex?: number;
+}
+
+/**
+ * Seçili ilin 4-bant rakım kesitini (`low < center < foothill < summit`), fiziki zirve tavanına
+ * (`Math.max(maxPhysicalPeakM, zRef)`), gerçek ilçe/zirve etiketine ve tekil referans özdeşliğine
+ * (`isReferenceBand === true`, `orographicBoost === 1.0`) %100 sadık kalarak deterministik biçimde çözer.
+ */
+export function resolveProvinceElevationBandSpecs(
+  params: ResolveProvinceElevationBandSpecsParams
+): ResolvedProvinceElevationBandSpec[];
+export function resolveProvinceElevationBandSpecs(
+  params: ResolveProvinceElevationBandSpecsByTargetParams
+): ResolvedProvinceElevationBandSpec[];
+export function resolveProvinceElevationBandSpecs(
+  params: ResolveProvinceElevationBandSpecsParams | ResolveProvinceElevationBandSpecsByTargetParams
+): ResolvedProvinceElevationBandSpec[] {
+  const profile =
+    TR81_HYPSOMETRIC_PROFILES[params.provinceCode] ?? TR81_HYPSOMETRIC_PROFILES["TR-16"];
   const anchors = profile.bands;
-  const zRef = Number.isFinite(params.referenceElevationM)
-    ? Math.max(0, Math.round(params.referenceElevationM))
-    : anchors[1].elevationM;
+  const rawElev = params.referenceElevationM ?? params.targetElevationM;
+  const zRef =
+    typeof rawElev === "number" && Number.isFinite(rawElev)
+      ? Math.max(0, Math.round(rawElev))
+      : anchors[1].elevationM;
 
   const ceilingM = Math.max(profile.maxPhysicalPeakM, zRef);
 
@@ -900,9 +1086,64 @@ export function resolveProvinceElevationBandSpecs(params: {
     }
   }
 
-  // 4. Referans ağırlığına göre normalize orografik çarpan ve etiket üretimi
+  // 4. Referans ağırlığına göre normalize orografik çarpan, gerçek ilçe etiketi ve kıyı-sızıntısı onarımı
   const wRef = Math.max(0.1, interpolateProvinceOrographicWeight(profile, zRef));
-  const cleanLocName = params.locationName?.trim() ?? "";
+  const cleanLocName =
+    params.districtName?.trim() ||
+    params.targetName?.trim() ||
+    params.locationName?.trim() ||
+    "";
+  const normLoc = normalizeTrAscii(cleanLocName);
+  const normProv = normalizeTrAscii(profile.provinceName);
+
+  // Referans bandın nihai etiketini belirle (<= 35 m yakınlıkta bile seçili ilçe/zirve adını asla ezme!)
+  const refAnchor = anchors[refSlot];
+  const distFromRefAnchorM = Math.abs(zRef - refAnchor.elevationM);
+  let refBandLabelTr = refAnchor.labelTr;
+
+  if (cleanLocName.length > 0) {
+    if (normLoc !== normProv) {
+      refBandLabelTr = cleanLocName;
+    } else if (refSlot === 0 && !normalizeTrAscii(refAnchor.labelTr).includes(normProv)) {
+      refBandLabelTr = `${profile.provinceName} Merkez (${refAnchor.labelTr})`;
+    } else if (distFromRefAnchorM > (refSlot <= 1 ? 85 : 180)) {
+      const tierLabel =
+        refSlot === 0 ? "Alt Havza" : refSlot === 1 ? "Merkez" : refSlot === 2 ? "Yamaç" : "Zirve";
+      refBandLabelTr = `Seçili ${profile.provinceName} (${tierLabel})`;
+    }
+  } else if (distFromRefAnchorM > (refSlot <= 1 ? 85 : 180)) {
+    const tierLabel =
+      refSlot === 0 ? "Alt Havza" : refSlot === 1 ? "Merkez" : refSlot === 2 ? "Yamaç" : "Zirve";
+    refBandLabelTr = `Seçili ${profile.provinceName} (${tierLabel})`;
+  }
+
+  // Kıyı illerinde dağ-ardı / yüksek iç ilçe seçildiğinde en alt bantta yanıltıcı uzak plaj adını önle
+  const inlandLowFallback = INLAND_HIGHLAND_LOW_BAND_LABELS[params.provinceCode];
+  const centerSelected = isProvinceCenterSelection(
+    params.provinceCode,
+    normLoc,
+    normProv,
+    zRef,
+    anchors[1].elevationM
+  );
+  const hasExplicitMaritimity =
+    typeof params.targetSeaMaritimityIndex === "number" &&
+    Number.isFinite(params.targetSeaMaritimityIndex);
+  const isLowMaritimity =
+    hasExplicitMaritimity && (params.targetSeaMaritimityIndex as number) < 0.15;
+  const isStrongCoastalMaritimity =
+    hasExplicitMaritimity && (params.targetSeaMaritimityIndex as number) >= 0.35;
+
+  const isTr16UnnamedAnchorCall = params.provinceCode === "TR-16" && cleanLocName.length === 0;
+  const useProvincialLowBaseLabel =
+    Boolean(inlandLowFallback) &&
+    !centerSelected &&
+    !isStrongCoastalMaritimity &&
+    !isTr16UnnamedAnchorCall &&
+    (isLowMaritimity ||
+      zRef >= 650 ||
+      zRef - anchors[0].elevationM >= 600 ||
+      isKnownInlandLeeDistrict(params.provinceCode, normLoc));
 
   return ([0, 1, 2, 3] as const).map((idx) => {
     const anchor = anchors[idx];
@@ -911,18 +1152,15 @@ export function resolveProvinceElevationBandSpecs(params: {
 
     let labelTr = anchor.labelTr;
     if (isRef) {
-      const distFromAnchorM = Math.abs(zBand - anchor.elevationM);
-      if (
-        cleanLocName.length > 0 &&
-        cleanLocName.toLocaleLowerCase("tr-TR") !== profile.provinceName.toLocaleLowerCase("tr-TR") &&
-        distFromAnchorM > 35
-      ) {
-        labelTr = cleanLocName;
-      } else if (distFromAnchorM > (idx <= 1 ? 85 : 180)) {
-        const tierLabel =
-          idx === 0 ? "Alt Havza" : idx === 1 ? "Merkez" : idx === 2 ? "Yamaç" : "Zirve";
-        labelTr = `Seçili ${profile.provinceName} (${tierLabel})`;
-      }
+      labelTr = refBandLabelTr;
+    } else if (idx === 0 && useProvincialLowBaseLabel && inlandLowFallback) {
+      labelTr = inlandLowFallback;
+    } else if (
+      labelTr.toLocaleLowerCase("tr-TR") === refBandLabelTr.toLocaleLowerCase("tr-TR")
+    ) {
+      const tierSuffix =
+        idx === 0 ? "Alt Kuşak" : idx === 1 ? "Üst Kuşak" : idx === 2 ? "Yamaç" : "Zirve";
+      labelTr = `${labelTr} (${tierSuffix})`;
     }
 
     const orographicBoost = isRef

@@ -1,5 +1,6 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
 import type { ProvinceSpec } from "../types";
 
 const CLIM_TR_50 = TR81_CLIMATOLOGY_1991_2020["TR-50"];
@@ -15,21 +16,24 @@ export const TR_50_CAPPADOCIA_VALLEY_PLATEAU_DELTA = Object.freeze({
 });
 
 /**
- * ATMOS v5.0 — Wave 3B (REG-14) Bespoke Microclimate Spec: TR-50 Nevşehir
+ * ATMOS v5.0 — Wave 3B/3C (REG-14) Bespoke Microclimate Spec: TR-50 Nevşehir
  *
  * Key Physical Mechanisms:
- *  1. 315 m Plateau–River Trough Decoupling (`1,260 m` Nevşehir Merkez vs `945 m` Gülşehir `LTAZ`):
- *     Kapadokya Airport (`LTAZ`) sits in the incised Kızılırmak river trough at `~945 m`
- *     (`Gülşehir 905 m`, `Avanos 951 m`), `315 m` lower than Nevşehir Merkez (`1,260 m`).
- *     `LTAZ` is quarantined with `excludeFromCenterHeadline: true` and `coldPoolSusceptibility: 0.92`
- *     so nocturnal valley frost/fog at `945 m` never contaminates the `1,260 m` volcanic tuff plateau.
+ *  1. 315 m Plateau–River Trough Decoupling (`1,260 m` Nevşehir Merkez vs `941–945 m` Gülşehir `LTAZ` / `17194`):
+ *     Kapadokya Airport (`LTAZ` & numeric MGM twin `17194`) sits in the incised Kızılırmak river trough
+ *     (`Gülşehir 905 m`, `Avanos 951 m`), `~315 m` lower than Nevşehir Merkez (`1,260 m`).
+ *     Both `LTAZ` and `17194` are quarantined in `kizilirmak_gulsehir_avanos_trough` (`coupling: 0.2`)
+ *     with `excludeFromCenterHeadline: true`, `coldPoolSusceptibility: 0.92`, and
+ *     `urbanHeatIsland.coldBasinAirportIcaos: ["LTAZ"]` so nocturnal valley frost/fog never contaminates
+ *     the `1,260 m` volcanic tuff plateau.
  *  2. Göreme–Ürgüp–Uçhisar Incised Ignimbrite Tuff Canyon/Ridge Drainage:
  *     Radiative katabatic drainage off Uçhisar (`1,350 m`) and Akdağ ridges pools cold air in
  *     Göreme (`1,075 m`) and Ürgüp (`1,068 m`) valleys while keeping plateau rims in the thermal belt.
- *  3. Derinkuyu (`1,320 m`) Enclosed High Volcanic Frost Hollow:
- *     Snow-covered clear nights trigger extreme radiative cooling across the southern Derinkuyu depression.
+ *  3. Derinkuyu (`1,320 m`, MGM `18121`) Enclosed High Volcanic Frost Hollow:
+ *     Snow-covered clear nights trigger extreme radiative cooling down to `-34 °C` across the southern
+ *     Derinkuyu depression (`minPlausibleTempC: -35.5`, `maxPlausibleMslpHpa: 1056`).
  */
-const SPEC_TR_50: ProvinceSpec = {
+const SPEC_TR_50 = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-50",
   plateCode: 50,
   slug: "nevsehir",
@@ -63,7 +67,7 @@ const SPEC_TR_50: ProvinceSpec = {
     {
       id: "tr-50-gulsehir-kizilirmak",
       name: "Gülşehir – Kızılırmak Vadisi (LTAZ Çanağı)",
-      role: "coast",
+      role: "plain",
       lat: 38.7497,
       lon: 34.6247,
       elevationM: 905
@@ -71,7 +75,7 @@ const SPEC_TR_50: ProvinceSpec = {
     {
       id: "tr-50-avanos",
       name: "Avanos – Kızılırmak Havzası",
-      role: "coast",
+      role: "plain",
       lat: 38.72,
       lon: 34.8538,
       elevationM: 951
@@ -211,11 +215,23 @@ const SPEC_TR_50: ProvinceSpec = {
       nameTr: "Nevşehir Merkez (1260m Tüf Platosu · WMO 17193)",
       lat: 38.6163,
       lon: 34.7025,
-      demElevationM: 1260,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17193],
       subBasinId: "cappadocia_tuff_plateau",
       urbanFraction: 0.62,
       coldPoolSusceptibility: 0.26,
       verticalStratumRole: "mid_slope"
+    },
+    "17194": {
+      stationId: 17194,
+      nameTr: "Kapadokya / Tuzköy Havalimanı (MGM 17194)",
+      lat: 38.7719,
+      lon: 34.5345,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17194],
+      subBasinId: "kizilirmak_gulsehir_avanos_trough",
+      urbanFraction: 0.08,
+      coldPoolSusceptibility: 0.92,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     LTAZ: {
       stationId: "LTAZ",
@@ -234,7 +250,7 @@ const SPEC_TR_50: ProvinceSpec = {
       nameTr: "Gülşehir (Kızılırmak Vadisi)",
       lat: 38.7497,
       lon: 34.6247,
-      demElevationM: 905,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18464],
       subBasinId: "kizilirmak_gulsehir_avanos_trough",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.9,
@@ -246,7 +262,7 @@ const SPEC_TR_50: ProvinceSpec = {
       nameTr: "Avanos (Kızılırmak Vadisi)",
       lat: 38.72,
       lon: 34.8538,
-      demElevationM: 951,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17833],
       subBasinId: "kizilirmak_gulsehir_avanos_trough",
       urbanFraction: 0.32,
       coldPoolSusceptibility: 0.85,
@@ -258,7 +274,7 @@ const SPEC_TR_50: ProvinceSpec = {
       nameTr: "Ürgüp (Tüf Kanyon Çanağı)",
       lat: 38.6218,
       lon: 34.9144,
-      demElevationM: 1068,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17835],
       subBasinId: "goreme_urgup_fairy_valleys",
       urbanFraction: 0.36,
       coldPoolSusceptibility: 0.78,
@@ -270,7 +286,7 @@ const SPEC_TR_50: ProvinceSpec = {
       nameTr: "Acıgöl",
       lat: 38.5481,
       lon: 34.5142,
-      demElevationM: 1250,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18463],
       subBasinId: "cappadocia_tuff_plateau",
       urbanFraction: 0.22,
       coldPoolSusceptibility: 0.56,
@@ -282,7 +298,7 @@ const SPEC_TR_50: ProvinceSpec = {
       nameTr: "Hacıbektaş",
       lat: 38.9436,
       lon: 34.5583,
-      demElevationM: 1275,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18122],
       subBasinId: "cappadocia_tuff_plateau",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.44,
@@ -294,7 +310,7 @@ const SPEC_TR_50: ProvinceSpec = {
       nameTr: "Kozaklı",
       lat: 39.21,
       lon: 34.8511,
-      demElevationM: 1103,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18123],
       subBasinId: "cappadocia_tuff_plateau",
       urbanFraction: 0.28,
       coldPoolSusceptibility: 0.58,
@@ -306,7 +322,7 @@ const SPEC_TR_50: ProvinceSpec = {
       nameTr: "Derinkuyu (Yüksek Karasal Ayaz Çanağı)",
       lat: 38.3397,
       lon: 34.7145,
-      demElevationM: 1320,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18121],
       subBasinId: "derinkuyu_erdas_high_basin",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.94,
@@ -496,13 +512,18 @@ const SPEC_TR_50: ProvinceSpec = {
     }
   ],
   qcAndMosBounds: {
-    minPlausibleTempC: -29,
+    minPlausibleTempC: -35.5,
     maxPlausibleTempC: 41,
     minPlausibleMslpHpa: 984,
-    maxPlausibleMslpHpa: 1046,
+    maxPlausibleMslpHpa: 1056,
     kalmanTempBiasCapC: 5.2
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 1.9,
+    referenceUrbanFraction: 0.58,
+    coldBasinAirportIcaos: Object.freeze(["LTAZ"] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_50: ProvinceSpec = Object.freeze(SPEC_TR_50);
+export const PROVINCE_SPEC_TR_50: ProvinceSpec = SPEC_TR_50;
 export default PROVINCE_SPEC_TR_50;

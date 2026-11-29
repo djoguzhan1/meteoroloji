@@ -282,6 +282,42 @@ export interface ProvinceMonthlyNormals1991_2020 {
   ];
 }
 
+export interface ProvinceCustomColumnPhysicsContext {
+  readonly targetLat: number;
+  readonly targetLon: number;
+  readonly targetElevationM: number;
+  readonly subBasinId: string;
+  readonly isCoastal: boolean;
+  readonly coastalDistanceKm?: number;
+  readonly localHour: number;
+  readonly month: number;
+  readonly isNight: boolean;
+  readonly temp2mC: number;
+  readonly dewPoint2mC: number;
+  readonly relHumidityPct: number;
+  readonly wind10mSpeedKmh: number;
+  readonly wind10mDirDeg: number;
+  readonly wind850SpeedKmh: number;
+  readonly wind850DirDeg: number;
+  readonly temp850C: number | null;
+  readonly temp700C?: number | null;
+  readonly cloudCoverPct: number;
+  readonly precipMmHr: number;
+  readonly seaOrLakeTempC?: number | null;
+  readonly hasSnowpack?: boolean;
+}
+
+export interface ProvinceCustomColumnPhysicsAdjustment {
+  readonly tempDeltaC?: number;
+  readonly dewPointDeltaC?: number;
+  readonly rhDeltaPct?: number;
+  readonly precipMultiplier?: number;
+  readonly windSpeedMultiplier?: number;
+  readonly windGustMultiplier?: number;
+  readonly snowLineDeltaM?: number;
+  readonly regimeTag?: string | null;
+}
+
 export interface ProvinceSpec {
   provinceCode: TrProvinceCode;
   plateCode: number;
@@ -363,6 +399,14 @@ export interface ProvinceSpec {
       | "lee_shadow";
   }>;
   qcAndMosBounds: RegionalQcAndMosBounds;
+  urbanHeatIsland?: {
+    maxNocturnalUhiC?: number;
+    referenceUrbanFraction?: number;
+    coldBasinAirportIcaos?: readonly string[];
+  };
+  customColumnPhysicsHook?: (
+    ctx: ProvinceCustomColumnPhysicsContext
+  ) => ProvinceCustomColumnPhysicsAdjustment | null;
 }
 
 export type SeasonBucket = "DJF" | "MAM" | "JJA" | "SON";
@@ -412,6 +456,7 @@ export interface ProvinceCalibrationBundle {
   stationElevationM: number;
   trainedAtIso: string;
   donorProvinces?: readonly TrProvinceCode[];
+  stationSlopeDirDeg?: number | null;
   temperature: Readonly<Record<SeasonBucket, Readonly<Record<HorizonBucket, ProvinceTempEmosCell>>>>;
   precipitation: Readonly<Record<SeasonBucket, ProvincePrecipEmosCell>>;
   windWeights: SimplexModelWeightMap;

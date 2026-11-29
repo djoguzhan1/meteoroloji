@@ -6,22 +6,23 @@ const CLIM_TR_75 = TR81_CLIMATOLOGY_1991_2020["TR-75"];
 const HYPSO_TR_75 = TR81_HYPSOMETRIC_PROFILES["TR-75"];
 
 /**
- * ATMOS v5.0 — Wave 3C (REG-17) Bespoke Microclimate Spec: TR-75 Ardahan
+ * ATMOS v5.0 — Wave 3D (REG-IMPL-17) Bespoke Microclimate Spec: TR-75 Ardahan
  *
  * Key Synoptic & Microclimate Mechanisms (Extreme Northeast Siberian Plateau — 700 hPa Reference):
- *  1. Kura High Plateau (`~1,829 m` Ardahan Center) & Göle Siberian Frost Hollow (`~2,010 m`):
+ *  1. Kura High Plateau (`~1,829 m` Ardahan Center) & Göle Siberian Frost Hollow (`~2,006–2,010 m`):
  *     Göle Plain is a saucer-shaped high-altitude radiative sink (`coldPoolSusceptibility: 0.98`)
  *     regularly plunging into the `-40°C` class (`minPlausibleTempC: -44°C`, `maxPlausibleMslpHpa: 1068 hPa`)
  *     under snow-covered Siberian anticyclones (`deltaPressureTopHpa: 700`, `maxExtraRadiativeCoolingC: 8.2°C`).
- *  2. Lake Çıldır (`1,959 m`, `fresh_lake`, `freezingPointC: 0.0°C`):
- *     Completely freezes over in winter (`0.0°C` ice lid Dec–Mar), shutting off winter open-water
- *     fluxes and acting as a high-albedo snow/ice plain, while moderating shoreline diurnal swings in JJA/SON.
- *  3. Posof Micro-Valley (`~1,350–1,374 m`, North of Ilgar Mountain `2,550–2,918 m`) vs. Yalnızçam (`~2,700 m`):
- *     Posof drains toward the Kura/Caucasus trough north of the Ilgar barrier (`barrierCouplingMatrix <= 0.16`
+ *  2. Lake Çıldır (`1,959 m`, `fresh_lake`, `freezingPointC: 0.0°C`, `effectiveFetchKm: 18`):
+ *     Completely freezes over in winter (`0.0°C` ice lid Dec–Mar, `useOpenMeteoMarineApi: false`),
+ *     shutting off winter open-water fluxes (`evaluateSeaEffectSnow === "none"` across 360°) and acting
+ *     as a high-albedo snow/ice plain, while moderating shoreline diurnal swings in JJA/SON.
+ *  3. Posof Micro-Valley (`~1,350–1,374 m`, North of Ilgar Mountain `2,550–2,918 m`) vs. Yalnızçam (`2,700 m`):
+ *     Posof drains toward the Kura/Batum-Caucasus trough north of the Ilgar barrier (`barrierCouplingMatrix <= 0.14`
  *     against Ardahan/Göle), receiving humid Black Sea/Caucasian upslope moisture and remaining `6–11°C`
  *     milder than the Göle/Ardahan frost basins on winter nights.
  */
-const SPEC_TR_75: ProvinceEngineSpec = {
+const SPEC_TR_75: ProvinceEngineSpec = Object.freeze<ProvinceEngineSpec>({
   provinceCode: "TR-75",
   plateCode: 75,
   slug: "ardahan",
@@ -85,10 +86,10 @@ const SPEC_TR_75: ProvinceEngineSpec = {
     },
     {
       id: "tr-75-yalnizcam-kayak-zirve",
-      name: "Yalnızçam Kayak Merkezi & Uğurludağ Zirvesi (~2700 m)",
+      name: "Yalnızçam Kayak Merkezi & Uğurludağ Zirvesi (2700 m)",
       role: "summit",
-      lat: 41.045,
-      lon: 42.465,
+      lat: 41.058,
+      lon: 42.495,
       elevationM: 2700
     }
   ],
@@ -108,7 +109,7 @@ const SPEC_TR_75: ProvinceEngineSpec = {
     },
     {
       id: "GOLE_FROST_HOLLOW",
-      labelTr: "Göle Ovası (~2010 m) Sibirya Radyasyonel Ayaz Çanağı (-40°C Sınıfı)",
+      labelTr: "Göle Ovası (~2006 m) Sibirya Radyasyonel Ayaz Çanağı (-40°C Sınıfı)",
       polygonOrBbox: {
         minLat: 40.6292,
         maxLat: 40.98,
@@ -134,7 +135,7 @@ const SPEC_TR_75: ProvinceEngineSpec = {
     },
     {
       id: "POSOF_ILGAR_MICRO_VALLEY",
-      labelTr: "Posof Çayı Vadisi (~1350 m, Ilgar Dağı Kuzeyi Nemli Kafkas/Karadeniz Mikro-Vadisi)",
+      labelTr: "Posof Çayı Vadisi (1374 m, Ilgar Dağı Kuzeyi Nemli Kafkas/Batum Geçiş Vadisi)",
       polygonOrBbox: {
         minLat: 41.41,
         maxLat: 41.6003,
@@ -147,7 +148,7 @@ const SPEC_TR_75: ProvinceEngineSpec = {
     },
     {
       id: "YALNIZCAM_ILGAR_KISIR_ALPINE",
-      labelTr: "Yalnızçam Kayak (~2700 m) – Ilgar (2918 m) – Kısır Dağı (3197 m) Alpin Kuşağı",
+      labelTr: "Yalnızçam Kayak (2700 m) – Ilgar (2918 m) – Kısır Dağı (3197 m) Alpin Kuşağı",
       polygonOrBbox: {
         minLat: 40.94,
         maxLat: 41.44,
@@ -490,12 +491,12 @@ const SPEC_TR_75: ProvinceEngineSpec = {
       role: "lee_shadow"
     },
     {
-      key: "cildir_frozen_lake_upwind",
-      labelTr: "Çıldır Gölü Donan Su/Buz Yüzeyi (1959 m)",
+      key: "cildir_frozen_lake_corridor",
+      labelTr: "Çıldır Gölü Donan Su/Buz Yüzeyi Açık Havzası (1959 m)",
       lat: 41.05,
       lon: 43.22,
       elevationM: 1959,
-      role: "marine_upwind"
+      role: "corridor"
     },
     {
       key: "posof_caucasus_valley",
@@ -508,8 +509,8 @@ const SPEC_TR_75: ProvinceEngineSpec = {
     {
       key: "yalnizcam_alpine_wall",
       labelTr: "Yalnızçam – Uğurludağ Zirve Sırtı (2700 m)",
-      lat: 41.045,
-      lon: 42.465,
+      lat: 41.058,
+      lon: 42.495,
       elevationM: 2700,
       role: "orographic_wall"
     },
@@ -553,7 +554,7 @@ const SPEC_TR_75: ProvinceEngineSpec = {
     maxPlausibleMslpHpa: 1068,
     kalmanTempBiasCapC: 4.5
   }
-};
+});
 
-export const PROVINCE_SPEC_TR_75: ProvinceEngineSpec = Object.freeze(SPEC_TR_75);
+export const PROVINCE_SPEC_TR_75: ProvinceEngineSpec = SPEC_TR_75;
 export default PROVINCE_SPEC_TR_75;

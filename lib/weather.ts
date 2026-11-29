@@ -4,10 +4,18 @@ import {
 } from "./accuracy-index";
 import {
   ATMOS_HTTP_USER_AGENT,
+  type BursaMeshSnapshot,
+  fetchAviationMetarPerimeter,
   fetchBursaObservationMesh,
   fetchMgmBursaForecasts,
+  fetchMgmBursaStations,
+  fetchOpenSenseMapPws,
+  haversineKm as bursaHaversineKm,
   isWithinBursaDomain,
-  mapMeshToMetarObservations
+  mapMeshToMetarObservations,
+  type ObservationQcContext,
+  type RawStationObservation,
+  runBursaObservationQC
 } from "./bursa-mesh";
 import {
   type BimodalEnsembleClusterResult,
@@ -30,9 +38,11 @@ import {
   reanchorMultiModelBundleToNow,
   reanchorWeatherBundleToNow
 } from "./forecast-resilience";
+import { resolveTrCatalogEntryById } from "./geocode-server";
 import {
   blendKalmanCorrectedScalar,
   getLeadTimeWeights,
+  type KalmanMetarNetworkStation,
   type ProvinceScopedLedgerStationPoint,
   type TargetSynopticContext,
   trainKalmanMos
@@ -53,6 +63,26 @@ import {
   fusePrecipitationHour,
   fusePrecipitationPmqm
 } from "./precip-engine";
+import {
+  type BursaDistrictMechanismTag,
+  type BursaDistrictProfile,
+  computeBursaDistrictDailyClimatology,
+  computeBursaDistrictGaugeTodayMm,
+  evaluateBursaInnerRingHourlyPrecip,
+  evaluateBursaInnerRingHourlyTemp,
+  evaluateBursaOuterRingHourly,
+  fetchBursaDistrictHourlyMgm,
+  formatBursaDistrictRegimeLabelTr,
+  inferBursaStationSubBasin,
+  isCanonicalBursaWmoOrigin,
+  reconcileBursaDistrictMeshAndUludag,
+  resetBursaDistrictEngineCachesForTests,
+  resolveBursaDistrictHypsometricBands,
+  resolveBursaDistrictProfile,
+  resolveLocalMgmWetForHour,
+  supplementUludag17676LiveAndForecast
+} from "./provinces/bursa-district-engine";
+import { getTrCatalogEntryById } from "./provinces/catalog-1102";
 import { sanitizeBursaMeshToStrictTr16 } from "./provinces/bursa-vault-guard";
 import {
   applyDirectionalBarrierRules,
@@ -65,7 +95,6 @@ import { evaluateProvinceCalibratedHour } from "./provinces/engine/province-mos-
 import {
   adaptNationalQcObservationToLiveObs,
   computeProvinceLiveVerticalProfile,
-  integrateProvinceVerticalDeltaC,
   type ProvinceEngineSpec,
   type ProvinceLiveStationObs
 } from "./provinces/engine/province-vertical-profile";
@@ -77,10 +106,25 @@ import {
   cloneIsolatedValue,
   makeStrictProvinceCacheKey
 } from "./provinces/isolation/namespaced-cache";
+import { resolveTwoTierStationElevationM } from "./provinces/mgm-dem-repair";
 import {
-  MGM_DEM_ELEVATION_REPAIR_BY_ISTNO,
-  MGM_DEM_ELEVATION_REPAIR_BY_MERKEZ_ID
-} from "./provinces/mgm-dem-repair";
+  evaluateLocalNationalAlaroWetGate,
+  reconcileNationalDay0PrecipAndHours,
+  resolveNationalSynopticRegime,
+  runProvinceCustomColumnPhysicsHook,
+  transportNationalAlaroToTarget
+} from "./provinces/national-synoptic-bridge";
+import { resolveProvinceElevationBandSpecs } from "./provinces/hypsometric-bands-tr81";
+import { reconcileMinutely15AndHourlyMass } from "./provinces/minutely15-mass-conservation";
+import {
+  appendHybridExtraUpperVars,
+  buildElevationAwareSounding11p,
+  enforceSnowAndFreezingOrder,
+  HYBRID_EXTRA_UPPER_VARS,
+  PRESSURE_LEVEL_META_11P,
+  reconcileCanonicalFreezingLevelM,
+  resolveEffectiveEnvGradientCPerM
+} from "./provinces/upper-air-sounding-11p";
 import {
   fetchProvinceMgmForecasts,
   fetchProvinceMgmMesh,
@@ -132,7 +176,9 @@ import {
   type SnowSimulationHourInput
 } from "./snow-and-lightning-engine";
 import {
+  type BursaDistrictLedgerStationInput,
   computeSynopticCycleId,
+  getBursaDistrictStationHistoryFromLedger,
   getPriorCalibratedRunsFromLedger,
   getProvinceStationHistoryFromLedger,
   getSameHour24hResidualFromLedger,
@@ -141,6 +187,7 @@ import {
   type LedgerForecastHourLock,
   type LedgerStationPoint,
   makeLedgerLocationKey,
+  recordBursaDistrictStationObservationsToLedger,
   recordProvinceStationObservationsToLedger,
   recordTargetResidualToLedger,
   saveCalibratedRunToLedger
@@ -600,6 +647,39 @@ export function buildCanonicalNowPoint(
     temp850hPa: nominalHour0?.temp850hPa ?? null
   };
 
+  const syncedHour0AirSnowProbPct =
+    !isWetNow && precipProbability < 15
+      ? 0
+      : isWetNow && (precipPhase === "snow" || precipPhase === "sleet")
+        ? Math.max(
+            nominalHour0?.airSnowProbPct ?? 0,
+            airSnowCm >= 0.08
+              ? Math.min(
+                  96,
+                  Math.round(precipProbability * (precipPhase === "snow" ? 0.85 : 0.45))
+                )
+              : 0
+          )
+        : nominalHour0?.airSnowProbPct;
+
+  const syncedHour0ElevationSnowBands = nominalHour0?.elevationSnowBands
+    ? nominalHour0.elevationSnowBands.map((b) =>
+        b.isReferenceBand
+          ? {
+              ...b,
+              tempMeanC: Number(temperature.toFixed(1)),
+              wetBulbMeanC: wetBulbC,
+              precipPhase,
+              snowProbPct: syncedHour0AirSnowProbPct ?? 0,
+              airSnowCm,
+              groundSnowCm,
+              roadSnowCm,
+              maxSnowpackCm: snowpackDepthCm
+            }
+          : b
+      )
+    : undefined;
+
   const hour0: ExtendedHourlyPoint | undefined = nominalHour0
     ? {
         ...nominalHour0,
@@ -625,6 +705,12 @@ export function buildCanonicalNowPoint(
         potentialPrecipPhase,
         subHourOffsetFrac: subHourFrac,
         snowLineElevationM,
+        ...(syncedHour0AirSnowProbPct !== undefined
+          ? { airSnowProbPct: syncedHour0AirSnowProbPct }
+          : {}),
+        ...(syncedHour0ElevationSnowBands !== undefined
+          ? { elevationSnowBands: syncedHour0ElevationSnowBands }
+          : {}),
         airSnowCm,
         groundSnowCm,
         roadSnowCm,
@@ -735,9 +821,51 @@ function mergeLocationIdentity(base: GeoLocation, req: GeoLocation): GeoLocation
     id: req.id || base.id,
     name: req.name || base.name,
     admin1: req.admin1 ?? base.admin1,
+    ...(req.district !== undefined
+      ? { district: req.district }
+      : base.district !== undefined
+        ? { district: base.district }
+        : {}),
     country: req.country || base.country,
     provinceCode: req.provinceCode ?? base.provinceCode
   };
+}
+
+function areMemoryFallbackLocationsCompatible(
+  cachedLoc: GeoLocation,
+  reqLoc: GeoLocation
+): boolean {
+  if (!areLocationsEquivalent(cachedLoc, reqLoc)) return false;
+  if (
+    typeof cachedLoc.elevation === "number" &&
+    Number.isFinite(cachedLoc.elevation) &&
+    typeof reqLoc.elevation === "number" &&
+    Number.isFinite(reqLoc.elevation) &&
+    Math.abs(cachedLoc.elevation - reqLoc.elevation) > 65
+  ) {
+    return false;
+  }
+  const cId = (cachedLoc.id ?? "").trim().toLowerCase();
+  const rId = (reqLoc.id ?? "").trim().toLowerCase();
+  const isCanonPair =
+    (cId === "bursa-tr" || cId === "tr-16-bursa-merkez") &&
+    (rId === "bursa-tr" || rId === "tr-16-bursa-merkez");
+  if (
+    !isCanonPair &&
+    cId &&
+    rId &&
+    (cId.startsWith("tr-") || cId.startsWith("bursa-")) &&
+    (rId.startsWith("tr-") || rId.startsWith("bursa-")) &&
+    cId !== rId
+  ) {
+    return false;
+  }
+  const cDist = (cachedLoc.district ?? "").trim().toLocaleLowerCase("tr-TR");
+  const rDist = (reqLoc.district ?? "").trim().toLocaleLowerCase("tr-TR");
+  if (!isCanonPair && cDist !== rDist) {
+    return false;
+  }
+  return true;
 }
 
 function findMemoryWeatherEntry(
@@ -758,7 +886,7 @@ function findMemoryWeatherEntry(
   for (const entry of sub.values()) {
     if (entry.staleUntil <= nowMs) continue;
     if (entry.provinceCode !== provinceCode) continue;
-    if (areLocationsEquivalent(entry.value.location, location)) {
+    if (areMemoryFallbackLocationsCompatible(entry.value.location, location)) {
       if (!best || entry.cachedAtMs > best.cachedAtMs) {
         best = entry;
       }
@@ -772,9 +900,22 @@ function resolveStaleWeatherFallback(
   location: GeoLocation,
   exactKey: string,
   reason: string,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  lookupMeta?: {
+    elevationM?: number;
+    isCanonicalBursaCenter?: boolean;
+  }
 ): WeatherBundle | null {
-  const memEntry = findMemoryWeatherEntry(provinceCode, location, exactKey, nowMs);
+  const effectiveLocForMem: GeoLocation =
+    lookupMeta?.elevationM !== undefined && location.elevation === undefined
+      ? { ...location, elevation: lookupMeta.elevationM }
+      : location;
+  const memEntry = findMemoryWeatherEntry(
+    provinceCode,
+    effectiveLocForMem,
+    exactKey,
+    nowMs
+  );
   if (memEntry) {
     return reanchorWeatherBundleToNow(
       {
@@ -792,8 +933,22 @@ function resolveStaleWeatherFallback(
     );
   }
 
+  const isCanonBursa =
+    lookupMeta?.isCanonicalBursaCenter ??
+    (provinceCode === "TR-16" &&
+      isWithinBursaDomain(location.lat, location.lon) &&
+      isCanonicalBursaWmoOrigin(location));
+  const effElevM =
+    lookupMeta?.elevationM ??
+    (typeof location.elevation === "number" && Number.isFinite(location.elevation)
+      ? Math.round(location.elevation)
+      : undefined);
+
   const diskHit = getWeatherSnapshotFromDisk(location.lat, location.lon, nowMs, {
-    provinceCode
+    provinceCode,
+    elevationM: effElevM,
+    id: isCanonBursa ? (location.id || "bursa-tr") : (location.id || undefined),
+    district: isCanonBursa ? undefined : (location.district || undefined)
   });
   if (diskHit) {
     return reanchorWeatherBundleToNow(
@@ -823,6 +978,7 @@ export function resetWeatherRuntimeCachesForTests(): void {
   resetSubseasonalCacheForTests();
   resetMgmNationalCachesForTests();
   resetMetarCacheForTests();
+  resetBursaDistrictEngineCachesForTests();
 }
 
 export function expireWeatherRuntimeCachesForTests(): void {
@@ -844,7 +1000,7 @@ export function expireWeatherRuntimeCachesForTests(): void {
   }
 }
 
-const PRESSURE_LEVEL_META: Array<{ hpa: number; stdAltM: number }> = [
+const CANONICAL_BURSA_PRESSURE_LEVEL_META_7: ReadonlyArray<{ hpa: number; stdAltM: number }> = [
   { hpa: 1000, stdAltM: 110 },
   { hpa: 925, stdAltM: 760 },
   { hpa: 850, stdAltM: 1500 },
@@ -853,6 +1009,8 @@ const PRESSURE_LEVEL_META: Array<{ hpa: number; stdAltM: number }> = [
   { hpa: 400, stdAltM: 7300 },
   { hpa: 300, stdAltM: 9200 }
 ];
+
+const PRESSURE_LEVEL_META = PRESSURE_LEVEL_META_11P;
 
 async function fetchWithRetry(
   url: string,
@@ -1099,32 +1257,89 @@ function resolveDstSafeStartHourIndex(params: {
 
 function buildBursaProvinceSummary(
   stationCount: number,
-  liveMarmaraSstC: number | null
+  liveMarmaraSstC: number | null,
+  districtProfile?: BursaDistrictProfile | null
 ): ProvinceClientSummary {
+  const activeWaterBodies: ProvinceClientSummary["activeWaterBodies"] = districtProfile
+    ? districtProfile.waterBodies.map((wbId) => {
+        if (wbId === "MARMARA_SEA") {
+          return {
+            id: "MARMARA_BURSA_COAST",
+            labelTr:
+              districtProfile.waterBodyLabelTr ??
+              "Marmara Denizi (Mudanya – Gemlik Körfezi)",
+            kind: "inland_sea" as const,
+            liveTempC: liveMarmaraSstC,
+            upperHpa: 850 as const
+          };
+        }
+        if (wbId === "ULUABAT_LAKE") {
+          return {
+            id: "ULUABAT_LAKE",
+            labelTr: "Uluabat Gölü",
+            kind: "fresh_lake" as const,
+            liveTempC: null,
+            upperHpa: 850 as const
+          };
+        }
+        return {
+          id: "IZNIK_LAKE",
+          labelTr:
+            districtProfile.waterBodies.length === 1 && districtProfile.waterBodyLabelTr
+              ? districtProfile.waterBodyLabelTr
+              : "İznik Gölü",
+          kind: "fresh_lake" as const,
+          liveTempC: null,
+          upperHpa: 850 as const
+        };
+      })
+    : [
+        {
+          id: "MARMARA_BURSA_COAST",
+          labelTr: "Marmara Denizi (Mudanya – Gemlik Körfezi)",
+          kind: "inland_sea",
+          liveTempC: liveMarmaraSstC,
+          upperHpa: 850
+        }
+      ];
+
+  const calibrationTier: ProvinceClientSummary["calibrationTier"] = districtProfile
+    ? districtProfile.ring === "INNER_EMOS"
+      ? "TIER_0_BURSA"
+      : districtProfile.wmoId
+        ? "TIER_A_WMO"
+        : "TIER_B_DONOR_KALMAN"
+    : "TIER_0_BURSA";
+
+  const canonicalCenter: ProvinceClientSummary["canonicalCenter"] = districtProfile
+    ? {
+        id: districtProfile.canonicalId,
+        name: districtProfile.nameTr,
+        stationLabel: districtProfile.wmoId
+          ? `${districtProfile.nameTr} (WMO ${districtProfile.wmoId})`
+          : `${districtProfile.nameTr} (MGM ${districtProfile.mgmSondurumIstNo})`,
+        lat: districtProfile.lat,
+        lon: districtProfile.lon,
+        elevationM: districtProfile.effectiveElevationM
+      }
+    : {
+        id: "bursa-tr",
+        name: "Bursa",
+        stationLabel: "Osmangazi · Merkez (WMO 17116)",
+        lat: BURSA_WMO_17116_LAT,
+        lon: BURSA_WMO_17116_LON,
+        elevationM: 100
+      };
+
   return {
     provinceCode: "TR-16",
     plateNumber: 16,
     provinceName: "Bursa",
     climateRegion: "MARMARA",
-    calibrationTier: "TIER_0_BURSA",
-    canonicalCenter: {
-      id: "bursa-tr",
-      name: "Bursa",
-      stationLabel: "Osmangazi · Merkez (WMO 17116)",
-      lat: BURSA_WMO_17116_LAT,
-      lon: BURSA_WMO_17116_LON,
-      elevationM: 100
-    },
+    calibrationTier,
+    canonicalCenter,
     mgmMeshStationCount: Math.max(1, stationCount),
-    activeWaterBodies: [
-      {
-        id: "MARMARA_BURSA_COAST",
-        labelTr: "Marmara Denizi (Mudanya – Gemlik Körfezi)",
-        kind: "inland_sea",
-        liveTempC: liveMarmaraSstC,
-        upperHpa: 850
-      }
-    ],
+    activeWaterBodies,
     cumulusStageId: "marmara",
     curatedSubLocations: BURSA_CURATED_LOCATIONS.map((loc) => {
       const elev = loc.elevation ?? 100;
@@ -1292,6 +1507,121 @@ function resolveLiveWaterTempsForProvince(
   return out;
 }
 
+async function fetchBursaDistrictObservationMeshIsolated(
+  lat: number,
+  lon: number,
+  ctx: ObservationQcContext = {}
+): Promise<BursaMeshSnapshot | null> {
+  if (!isWithinBursaDomain(lat, lon)) return null;
+  const [mgmList, metarList, pwsList] = await Promise.all([
+    fetchMgmBursaStations(),
+    fetchAviationMetarPerimeter(["LTBR", "LTBG", "LTFJ"]),
+    fetchOpenSenseMapPws(lat, lon)
+  ]);
+  const seenIcaoOrWmo = new Set(
+    mgmList.flatMap((m) => [m.station.wmoId, m.station.icaoId].filter(Boolean))
+  );
+  const mergedRaw: RawStationObservation[] = [
+    ...mgmList,
+    ...metarList.filter(
+      (m) =>
+        (!m.station.wmoId || !seenIcaoOrWmo.has(m.station.wmoId)) &&
+        (!m.station.icaoId || !seenIcaoOrWmo.has(m.station.icaoId))
+    ),
+    ...pwsList
+  ];
+  const { stations, verticalProfile } = runBursaObservationQC(mergedRaw, ctx);
+  const accepted = stations.filter((s) => s.qcWeight > 0);
+  return {
+    fetchedAtIso: new Date().toISOString(),
+    isBursaRegion: true,
+    stations,
+    acceptedCount: accepted.length,
+    rejectedCount: stations.length - accepted.length,
+    tier1OnlineCount: accepted.filter((s) => s.station.tier === 1).length,
+    verticalProfile
+  };
+}
+
+function mapBursaDistrictMeshToMetarObservations(
+  mesh: BursaMeshSnapshot,
+  targetLat: number,
+  targetLon: number,
+  includeEasternBasin: boolean
+): MetarObservation[] {
+  if (!includeEasternBasin) {
+    return mapMeshToMetarObservations(mesh, targetLat, targetLon);
+  }
+  return mesh.stations
+    .filter((s) => s.qcWeight > 0 && s.station.tier <= 2 && s.tempC !== null)
+    .map((s) => {
+      const distKm = Number(
+        bursaHaversineKm(targetLat, targetLon, s.station.lat, s.station.lon).toFixed(1)
+      );
+      const wxFlags: MetarWxFlags = {
+        hasPrecip: Boolean(s.isPrecipitating),
+        heavyPrecip: (s.precip1HrMm ?? 0) >= 4.0 || (s.precip10MinMm ?? 0) >= 1.2,
+        isThunderstorm: s.wxCodeRaw === "GSY" || s.wxCodeRaw === "KGY",
+        hasHail: s.wxCodeRaw === "D" || s.wxCodeRaw === "DY",
+        hasSnow: s.wxCodeRaw === "K" || s.wxCodeRaw === "HKY" || s.wxCodeRaw === "YKY",
+        hasSquall: false,
+        hasFog: s.wxCodeRaw === "SIS" || (s.visibilityM !== null && s.visibilityM < 1000)
+      };
+      return {
+        icaoId: s.station.icaoId ?? s.station.wmoId ?? s.station.id,
+        stationName: s.station.name,
+        distanceKm: distKm,
+        elevationM: s.station.elevationM,
+        obsTimeIso: s.observedAtIso,
+        ageMinutes: Math.round(s.ageMinutes),
+        rawOb: `MGM ${s.station.mgmIstNo ?? ""} T=${s.tempC}°C RH=${s.relHumidityPct ?? "--"}%`,
+        tempC: s.tempC !== null ? Number(s.tempC.toFixed(1)) : null,
+        dewPointC: s.dewPointC !== null ? Number(s.dewPointC.toFixed(1)) : null,
+        windSpeedKmh: s.windSpeedKt !== null ? Number((s.windSpeedKt * 1.852).toFixed(1)) : null,
+        windGustKmh: s.windGustKt !== null ? Number((s.windGustKt * 1.852).toFixed(1)) : null,
+        windDirectionDeg: s.windDirDeg !== null ? Math.round(s.windDirDeg) : null,
+        qnhHpa: s.pressureMslHpa !== null ? Number(s.pressureMslHpa.toFixed(1)) : null,
+        visibilityKm: s.visibilityM !== null ? Number((s.visibilityM / 1000).toFixed(1)) : null,
+        wxString: s.wxCodeRaw ?? null,
+        wxFlags
+      };
+    })
+    .sort((a, b) => a.distanceKm - b.distanceKm)
+    .slice(0, 5);
+}
+
+function mergeEnvelopeMultiplier(
+  baseMult: number,
+  hookMult: number,
+  lo: number,
+  hi: number
+): number {
+  const merged =
+    baseMult >= 1 && hookMult >= 1
+      ? Math.max(baseMult, hookMult)
+      : baseMult < 1 && hookMult < 1
+        ? Math.min(baseMult, hookMult)
+        : baseMult * hookMult;
+  return Math.max(lo, Math.min(hi, merged));
+}
+
+function resolveSpecStationOverride(
+  overrides: ProvinceEngineSpec["stationOverrides"] | undefined,
+  rawId: string | undefined | null
+) {
+  if (!overrides || !rawId) return undefined;
+  const trimmed = rawId.trim();
+  const upper = trimmed.toUpperCase();
+  const stripped = upper.startsWith("MGM_")
+    ? upper.slice(4)
+    : upper.startsWith("ICAO_")
+      ? upper.slice(5)
+      : upper.startsWith("WMO_")
+        ? upper.slice(4)
+        : upper;
+  return overrides[trimmed] ?? overrides[upper] ?? overrides[stripped];
+}
+
 export async function fetchWeatherBundle(
   rawLocation: GeoLocation = DEFAULT_LOCATION
 ): Promise<WeatherBundle> {
@@ -1305,6 +1635,27 @@ export async function fetchWeatherBundle(
   });
   const resolvedProvinceCode: ProvinceCode = adm1Resolution.provinceCode;
 
+  const sanitizeIdForResolvedProvince = (
+    rawId: string | undefined,
+    latVal: number,
+    lonVal: number
+  ): string => {
+    const trimmed = (rawId ?? "").trim();
+    if (!trimmed) return "";
+    if (/^tr-\d+$/i.test(trimmed) && trimmed.toUpperCase() !== resolvedProvinceCode) {
+      return `${latVal.toFixed(4)}_${lonVal.toFixed(4)}`;
+    }
+    const curatedMatch = trimmed.match(/^tr-(0[1-9]|[1-7][0-9]|8[01])(?:-|$)/i);
+    if (curatedMatch && `TR-${curatedMatch[1]}` !== resolvedProvinceCode) {
+      return `${latVal.toFixed(4)}_${lonVal.toFixed(4)}`;
+    }
+    const lower = trimmed.toLowerCase();
+    if ((lower === "bursa-tr" || lower.startsWith("bursa-")) && resolvedProvinceCode !== "TR-16") {
+      return `${latVal.toFixed(4)}_${lonVal.toFixed(4)}`;
+    }
+    return trimmed;
+  };
+
   const baseNormalizedLocation =
     resolvedProvinceCode === "TR-16"
       ? normalizeCanonicalBursaLocation(rawLocation)
@@ -1312,12 +1663,22 @@ export async function fetchWeatherBundle(
 
   const location: GeoLocation = {
     ...baseNormalizedLocation,
+    id: sanitizeIdForResolvedProvince(
+      baseNormalizedLocation.id,
+      baseNormalizedLocation.lat,
+      baseNormalizedLocation.lon
+    ),
     provinceCode: resolvedProvinceCode === "GLOBAL" ? undefined : resolvedProvinceCode
   };
 
+  const prelimCanonBursa =
+    resolvedProvinceCode === "TR-16" &&
+    isWithinBursaDomain(location.lat, location.lon) &&
+    isCanonicalBursaWmoOrigin(location);
   const key = makeStrictProvinceCacheKey({
     provinceCode: resolvedProvinceCode,
     locationId: location.id,
+    district: prelimCanonBursa ? undefined : location.district,
     lat: location.lat,
     lon: location.lon,
     elevationM: location.elevation
@@ -1352,20 +1713,22 @@ export async function fetchWeatherBundle(
   //  - `GLOBAL`: Outside Türkiye
   const isBursaDomain =
     resolvedProvinceCode === "TR-16" && isWithinBursaDomain(location.lat, location.lon);
+  const isCanonicalBursaCenter = isBursaDomain && isCanonicalBursaWmoOrigin(location);
+  const isBursaDistrictMode = isBursaDomain && !isCanonicalBursaCenter;
+  const bursaDistrictProfile = isBursaDistrictMode
+    ? resolveBursaDistrictProfile(location)
+    : null;
   const isNationalTrProvince =
     isTrProvinceCode(resolvedProvinceCode) && resolvedProvinceCode !== "TR-16";
   const nationalProvinceCode: TrProvinceCode | null = isNationalTrProvince
     ? resolvedProvinceCode
     : null;
 
-  const distFromBursa17116Km = Math.hypot(
-    (location.lat - 40.2308) * 111.32,
-    (location.lon - 29.0133) * 85.0
-  );
-  const isBursaEmosActive =
-    isBursaDomain &&
-    distFromBursa17116Km <= 34 &&
-    (location.elevation === undefined || location.elevation <= 750);
+  // Preserved strictly for canonical `bursa-tr` (`40.2308, 29.0133, 100 m`) zero-drift execution
+  const isBursaEmosActive = isCanonicalBursaCenter;
+  const isBursaEmosSkillActive =
+    isCanonicalBursaCenter ||
+    Boolean(isBursaDistrictMode && bursaDistrictProfile?.ring === "INNER_EMOS");
 
   const [loadedProvinceSpec, provinceCalibration] = nationalProvinceCode
     ? await Promise.all([
@@ -1386,20 +1749,40 @@ export async function fetchWeatherBundle(
     merkezId: number,
     rawElevM: number
   ): number => {
-    if (rawElevM > 2 && Number.isFinite(rawElevM)) return Math.round(rawElevM);
-    const byIst = MGM_DEM_ELEVATION_REPAIR_BY_ISTNO[istNo];
-    if (byIst !== undefined) return byIst;
-    const byMerkez = MGM_DEM_ELEVATION_REPAIR_BY_MERKEZ_ID[merkezId];
-    if (byMerkez !== undefined) return byMerkez;
-    return -1;
+    const resolved = resolveTwoTierStationElevationM({
+      sondurumIstNo: istNo,
+      merkezId,
+      rawElevM
+    });
+    return resolved.elevationM > 0 ? resolved.elevationM : -1;
   };
+
+  const fallbackWeatherCatalogEntry =
+    (location.elevation === undefined || !Number.isFinite(location.elevation)) &&
+    resolvedProvinceCode !== "GLOBAL" &&
+    location.id
+      ? (getTrCatalogEntryById(location.id) ?? resolveTrCatalogEntryById(location.id))
+      : undefined;
+  const validFallbackCatalogElevM =
+    fallbackWeatherCatalogEntry &&
+    fallbackWeatherCatalogEntry.provinceCode === resolvedProvinceCode &&
+    Number.isFinite(fallbackWeatherCatalogEntry.elevationM)
+      ? Math.round(fallbackWeatherCatalogEntry.elevationM)
+      : undefined;
+
+  const resolvedQueryElevationM =
+    location.elevation !== undefined && Number.isFinite(location.elevation)
+      ? Math.round(location.elevation)
+      : isBursaDistrictMode && bursaDistrictProfile
+        ? Math.round(bursaDistrictProfile.effectiveElevationM)
+        : validFallbackCatalogElevM;
 
   // 1. Ana dikey sondaj + 15dk nowcast + radyasyon + günlük güneş döngüsü
   const forecastUrl = new URL("https://api.open-meteo.com/v1/forecast");
   forecastUrl.searchParams.set("latitude", location.lat.toFixed(4));
   forecastUrl.searchParams.set("longitude", location.lon.toFixed(4));
-  if (location.elevation !== undefined && Number.isFinite(location.elevation)) {
-    forecastUrl.searchParams.set("elevation", String(Math.round(location.elevation)));
+  if (resolvedQueryElevationM !== undefined) {
+    forecastUrl.searchParams.set("elevation", String(resolvedQueryElevationM));
   }
   forecastUrl.searchParams.set("timezone", "auto");
   forecastUrl.searchParams.set("forecast_days", "16");
@@ -1481,12 +1864,18 @@ export async function fetchWeatherBundle(
 
   // 2. 10 Operasyonel NWP + AI Modeli (son 72s + gelecek 16 gün)
   const hybridUrl = new URL("https://api.open-meteo.com/v1/forecast");
-  hybridUrl.searchParams.set("latitude", isBursaEmosActive ? "40.2308" : location.lat.toFixed(4));
-  hybridUrl.searchParams.set("longitude", isBursaEmosActive ? "29.0133" : location.lon.toFixed(4));
-  if (isBursaEmosActive) {
+  hybridUrl.searchParams.set(
+    "latitude",
+    isCanonicalBursaCenter ? "40.2308" : location.lat.toFixed(4)
+  );
+  hybridUrl.searchParams.set(
+    "longitude",
+    isCanonicalBursaCenter ? "29.0133" : location.lon.toFixed(4)
+  );
+  if (isCanonicalBursaCenter) {
     hybridUrl.searchParams.set("elevation", "100");
-  } else if (location.elevation !== undefined && Number.isFinite(location.elevation)) {
-    hybridUrl.searchParams.set("elevation", String(Math.round(location.elevation)));
+  } else if (resolvedQueryElevationM !== undefined) {
+    hybridUrl.searchParams.set("elevation", String(resolvedQueryElevationM));
   }
   hybridUrl.searchParams.set("timezone", "GMT");
   hybridUrl.searchParams.set("past_days", "3");
@@ -1495,17 +1884,21 @@ export async function fetchWeatherBundle(
     "models",
     "ecmwf_ifs,ecmwf_aifs025_single,icon_seamless,ukmo_seamless,meteofrance_seamless,gfs_seamless,gem_seamless,jma_seamless,ecmwf_ifs025,icon_global"
   );
+  const baseHybridHourlyVars =
+    "temperature_2m,dew_point_2m,precipitation,snowfall,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m,pressure_msl,cloud_cover,shortwave_radiation,temperature_850hPa,cape,lifted_index";
   hybridUrl.searchParams.set(
     "hourly",
-    "temperature_2m,dew_point_2m,precipitation,snowfall,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m,pressure_msl,cloud_cover,shortwave_radiation,temperature_850hPa,cape,lifted_index"
+    HYBRID_EXTRA_UPPER_VARS.length > 0
+      ? appendHybridExtraUpperVars(baseHybridHourlyVars)
+      : baseHybridHourlyVars
   );
 
   // 3. 212 Üyeli Çok-Merkezli Yapay Zeka + Fiziksel Ensemble
   const ensembleUrl = new URL("https://ensemble-api.open-meteo.com/v1/ensemble");
   ensembleUrl.searchParams.set("latitude", location.lat.toFixed(4));
   ensembleUrl.searchParams.set("longitude", location.lon.toFixed(4));
-  if (location.elevation !== undefined && Number.isFinite(location.elevation)) {
-    ensembleUrl.searchParams.set("elevation", String(Math.round(location.elevation)));
+  if (resolvedQueryElevationM !== undefined) {
+    ensembleUrl.searchParams.set("elevation", String(resolvedQueryElevationM));
   }
   ensembleUrl.searchParams.set("timezone", "GMT");
   ensembleUrl.searchParams.set("forecast_days", "16");
@@ -1525,7 +1918,9 @@ export async function fetchWeatherBundle(
   );
   aqiUrl.searchParams.set("timezone", "auto");
 
-  // Stage 1: Paralel canlı veri akışı (Bursa TR-16 vs 80-İl MGM/ALARO vs GLOBAL izole)
+  // Stage 1: Paralel canlı veri akışı (Bursa Merkez vs 17 Bursa İlçesi vs 80-İl MGM/ALARO vs GLOBAL izole)
+  const effectiveBursaRefElev =
+    location.elevation ?? bursaDistrictProfile?.effectiveElevationM ?? 100;
   const [
     forecastRes,
     hybridRes,
@@ -1539,7 +1934,9 @@ export async function fetchWeatherBundle(
     rawNationalMgmMesh,
     nationalMgmForecasts,
     laggedRunsMap,
-    rawSubseasonal
+    rawSubseasonal,
+    bursaDistrictHourlyMgm,
+    uludagSupplement
   ] = await Promise.all([
     fetchWithRetry(forecastUrl.toString(), 11000, 1).catch(() => null),
     fetchWithRetry(hybridUrl.toString(), 10000, 1).catch(() => null),
@@ -1548,13 +1945,17 @@ export async function fetchWeatherBundle(
     fetchMetarNetworkHistory(location.lat, location.lon, 4, 85, {
       provinceCode: resolvedProvinceCode
     }).catch(() => []),
-    isBursaDomain
+    isCanonicalBursaCenter
       ? fetchBursaObservationMesh(location.lat, location.lon, {
           referenceElevationM: location.elevation ?? 100
         }).catch(() => null)
-      : Promise.resolve(null),
+      : isBursaDistrictMode
+        ? fetchBursaDistrictObservationMeshIsolated(location.lat, location.lon, {
+            referenceElevationM: effectiveBursaRefElev
+          }).catch(() => null)
+        : Promise.resolve(null),
     isBursaDomain
-      ? fetchMgmBursaForecasts(location.lat, location.lon, location.elevation ?? 100).catch(
+      ? fetchMgmBursaForecasts(location.lat, location.lon, effectiveBursaRefElev).catch(
           () => null
         )
       : Promise.resolve(null),
@@ -1587,24 +1988,47 @@ export async function fetchWeatherBundle(
     fetchOpenMeteoLaggedRuns({
       lat: location.lat,
       lon: location.lon,
-      elevationM: location.elevation,
+      elevationM: resolvedQueryElevationM,
       forecastDays: 15
     }).catch(() => new Map()),
     fetchRawSubseasonalEnsemble({
       lat: location.lat,
       lon: location.lon,
-      elevationM: location.elevation
-    }).catch(() => null)
+      elevationM: resolvedQueryElevationM,
+      provinceCode: resolvedProvinceCode,
+      id: location.id,
+      district: location.district,
+      ...(location.name ? { name: location.name } : {})
+    } as Parameters<typeof fetchRawSubseasonalEnsemble>[0]).catch(() => null),
+    isBursaDistrictMode && bursaDistrictProfile
+      ? fetchBursaDistrictHourlyMgm(bursaDistrictProfile).catch(() => null)
+      : Promise.resolve(null),
+    isBursaDistrictMode &&
+    bursaDistrictProfile &&
+    (bursaDistrictProfile.subBasin === "SOUTH_ULUDAG_MOUNTAIN" || effectiveBursaRefElev >= 1200)
+      ? supplementUludag17676LiveAndForecast().catch(() => null)
+      : Promise.resolve(null)
   ]);
 
   // Strict TR-16 perimeter guard: strip LTFJ, LTBG & cross-border Yalova/Kocaeli PWS from Bursa mesh
-  const bursaMesh =
+  const sanitizedBursaMesh =
     isBursaDomain && rawBursaMesh
       ? sanitizeBursaMeshToStrictTr16(
           rawBursaMesh,
           (lat, lon) => resolveProvinceCode({ lat, lon }).provinceCode
         )
       : null;
+  const reconciledBursaDistrict =
+    isBursaDistrictMode && bursaDistrictProfile && sanitizedBursaMesh
+      ? reconcileBursaDistrictMeshAndUludag(sanitizedBursaMesh, location, {
+          uludagSupplement
+        })
+      : null;
+  const bursaMesh = isBursaDistrictMode
+    ? (reconciledBursaDistrict?.mesh ?? sanitizedBursaMesh)
+    : sanitizedBursaMesh;
+  const bursaDistrictLiveSnowpackCm: number | null =
+    reconciledBursaDistrict?.liveSnowpackCm ?? uludagSupplement?.liveSnowpackCm ?? null;
   const nationalMgmMesh = normalizeNationalMeshPrimaryCenterQc(rawNationalMgmMesh);
 
   if (!forecastRes || !forecastRes.ok) {
@@ -1616,7 +2040,11 @@ export async function fetchWeatherBundle(
       location,
       key,
       failReason,
-      Date.now()
+      Date.now(),
+      {
+        elevationM: resolvedQueryElevationM,
+        isCanonicalBursaCenter
+      }
     );
     if (staleBundle) return staleBundle;
     throw new Error(
@@ -1633,7 +2061,11 @@ export async function fetchWeatherBundle(
       location,
       key,
       "Ana model verisi eksik veya kesik alındı",
-      Date.now()
+      Date.now(),
+      {
+        elevationM: resolvedQueryElevationM,
+        isCanonicalBursaCenter
+      }
     );
     if (staleBundle) return staleBundle;
     throw new Error("Open-Meteo forecast payload invalid");
@@ -1653,7 +2085,21 @@ export async function fetchWeatherBundle(
   const effectiveForecastTz =
     resolvedTimezone === "UTC" && utcOffsetSeconds !== 0 ? undefined : resolvedTimezone;
   const tzResolver = createFastZonedTimeResolver(effectiveForecastTz, utcOffsetSeconds);
-  const cityElevationM = Math.round(Number(fJson.elevation ?? location.elevation ?? 0));
+  const cityElevationM = Math.round(
+    Number(
+      validFallbackCatalogElevM !== undefined
+        ? validFallbackCatalogElevM
+        : (fJson.elevation ?? resolvedQueryElevationM ?? location.elevation ?? 0)
+    )
+  );
+  const resolvedNationalTargetMeta =
+    isNationalTrProvince && provinceSpec
+      ? resolveProvinceTargetMetadata(provinceSpec, {
+          lat: location.lat,
+          lon: location.lon,
+          elevationM: cityElevationM
+        })
+      : null;
 
   // Pre-resolve every local hourly timestamp to exact DST-aware UTC Date
   const timesUtcDates: Date[] = [];
@@ -1698,10 +2144,10 @@ export async function fetchWeatherBundle(
     ? Math.max(0, Math.min(1, parsedCurMinutes / 60))
     : 0;
 
-  const buildSoundingAtIndex = (idx: number): SoundingLevel[] => {
+  const buildCanonicalBursaSoundingAtIndex = (idx: number): SoundingLevel[] => {
     const sfcTemp = Number(hourlyRaw.temperature_2m?.[idx] ?? cur.temperature_2m ?? 15);
     const sfcRh = Number(hourlyRaw.relative_humidity_2m?.[idx] ?? cur.relative_humidity_2m ?? 60);
-    return PRESSURE_LEVEL_META.map(({ hpa, stdAltM }) => {
+    return CANONICAL_BURSA_PRESSURE_LEVEL_META_7.map(({ hpa, stdAltM }) => {
       const rawT = hourlyRaw[`temperature_${hpa}hPa`]?.[idx];
       const rawRh = hourlyRaw[`relative_humidity_${hpa}hPa`]?.[idx];
       const rawWs = hourlyRaw[`wind_speed_${hpa}hPa`]?.[idx];
@@ -1737,8 +2183,39 @@ export async function fetchWeatherBundle(
     });
   };
 
+  const buildSoundingAtIndex = (
+    idx: number,
+    calibratedSurface?: {
+      surfaceTempC?: number | null;
+      surfaceHumidityPct?: number | null;
+      surfaceDewPointC?: number | null;
+      mslPressureHpa?: number | null;
+      surfaceWindSpeedKmh?: number | null;
+      surfaceWindDirectionDeg?: number | null;
+      temp700C?: number | null;
+      wind700SpeedKmh?: number | null;
+      wind700DirDeg?: number | null;
+    }
+  ): SoundingLevel[] => {
+    if (isCanonicalBursaCenter) {
+      return buildCanonicalBursaSoundingAtIndex(idx);
+    }
+    return buildElevationAwareSounding11p({
+      hourlyRaw,
+      hourIndex: idx,
+      cityElevationM,
+      ...calibratedSurface
+    });
+  };
+
   const initialSounding = buildSoundingAtIndex(startIdx);
-  const envLapseRateCPerM = computeEnvironmentalLapseRateCPerM(initialSounding);
+  const envLapseRateCPerM = isCanonicalBursaCenter
+    ? computeEnvironmentalLapseRateCPerM(initialSounding)
+    : resolveEffectiveEnvGradientCPerM(
+        initialSounding,
+        Number(hourlyRaw.temperature_2m?.[startIdx] ?? cur.temperature_2m ?? 15),
+        cityElevationM
+      );
 
   const startHourUtcMs = timesUtcDates[startIdx]
     ? timesUtcDates[startIdx].getTime()
@@ -1756,8 +2233,52 @@ export async function fetchWeatherBundle(
   const startWindDir = Number(hourlyRaw.wind_direction_10m?.[startIdx] ?? cur.wind_direction_10m ?? 0);
   const startWindKmh = Number(hourlyRaw.wind_speed_10m?.[startIdx] ?? cur.wind_speed_10m ?? 8);
 
-  const snd700 = initialSounding.find((l) => l.pressure === 700);
-  const snd850 = initialSounding.find((l) => l.pressure === 850);
+  const snd700 = initialSounding.find(
+    (l) => Math.abs(l.pressure - 700) <= 2 && !(l as { isSurface?: boolean }).isSurface
+  );
+  const snd850 = initialSounding.find(
+    (l) => Math.abs(l.pressure - 850) <= 2 && !(l as { isSurface?: boolean }).isSurface
+  );
+
+  // Record fresh QC-passed Bursa District observations into isolated `.data/bursa-tr16/district-stations-ledger.json`
+  if (isBursaDistrictMode && bursaMesh && bursaMesh.acceptedCount > 0) {
+    const distLedgerPts: BursaDistrictLedgerStationInput[] = [];
+    for (const s of bursaMesh.stations) {
+      if (s.qcWeight <= 0 || s.station.tier > 2 || s.tempC === null || !Number.isFinite(s.tempC)) {
+        continue;
+      }
+      const obsMs = Date.parse(s.observedAtIso);
+      const safeMs = Number.isFinite(obsMs) ? obsMs : exactNowUtcMs;
+      const roundedMs = Math.round(safeMs / 3600_000) * 3600_000;
+      const uKey = new Date(roundedMs).toISOString().slice(0, 16);
+      const rateMmHr =
+        s.precip10MinMm !== null
+          ? s.precip10MinMm * 6
+          : s.precip1HrMm !== null
+            ? s.precip1HrMm
+            : s.isPrecipitating
+              ? 0.4
+              : 0;
+      distLedgerPts.push({
+        stationId: s.station.icaoId ?? s.station.id,
+        utcHourKey: uKey,
+        observedAtMs: safeMs,
+        lat: s.station.lat,
+        lon: s.station.lon,
+        elevationM: s.station.elevationM,
+        tempC: s.tempC,
+        dewPointC: s.dewPointC,
+        pressureMslHpa: s.pressureMslHpa,
+        windSpeedKmh: s.windSpeedKt !== null ? Number((s.windSpeedKt * 1.852).toFixed(1)) : null,
+        windDirDeg: s.windDirDeg,
+        precipMmHr: Number(Math.max(0, rateMmHr).toFixed(2)),
+        hasPrecip: Boolean(s.isPrecipitating || rateMmHr >= 0.1)
+      });
+    }
+    if (distLedgerPts.length > 0) {
+      recordBursaDistrictStationObservationsToLedger(distLedgerPts, exactNowUtcMs);
+    }
+  }
 
   // Record fresh QC-passed 80-province MGM observations into isolated `.data/provinces/TR-XX/ledger.json`
   if (nationalProvinceCode && nationalMgmMesh && nationalMgmMesh.acceptedCount > 0) {
@@ -1936,28 +2457,102 @@ export async function fetchWeatherBundle(
         ? nationalVerticalProfile.lapseRateCPerKm / 1000
         : envLapseRateCPerM;
 
-  // Strictly province-sharded ledger key & 72h station history
-  const ledgerLocKey = makeLedgerLocationKey(location.lat, location.lon, {
-    provinceCode: resolvedProvinceCode,
-    elevationM: cityElevationM
-  });
+  // Strictly province- & Bursa-district-sharded ledger key & 72h station history
+  const ledgerLocKey = isCanonicalBursaCenter
+    ? makeLedgerLocationKey(location.lat, location.lon, {
+        provinceCode: resolvedProvinceCode,
+        elevationM: cityElevationM
+      })
+    : makeLedgerLocationKey(location.lat, location.lon, {
+        provinceCode: resolvedProvinceCode,
+        elevationM: cityElevationM,
+        locationId: location.id,
+        district: location.district ?? bursaDistrictProfile?.districtKey,
+        ...(isBursaDistrictMode ? { isBursaDistrict: true } : {})
+      });
 
-  const ledgerStationHistory: ProvinceScopedLedgerStationPoint[] | undefined = isBursaDomain
-    ? getStationHistoryFromLedger(undefined, 72, exactNowUtcMs).map((pt) => ({
-        ...pt,
-        stationProvinceCode: "TR-16"
-      }))
-    : nationalProvinceCode
-      ? getProvinceStationHistoryFromLedger(nationalProvinceCode, 72, exactNowUtcMs).map(
-          (pt) => ({
-            ...pt,
-            stationProvinceCode: nationalProvinceCode
+  const activeBursaDistrictBarrierGroup = isBursaDistrictMode
+    ? (reconciledBursaDistrict?.targetPointSpec.barrierGroup ?? bursaDistrictProfile?.barrierGroup)
+    : undefined;
+
+  const ledgerStationHistory: ProvinceScopedLedgerStationPoint[] | undefined =
+    isCanonicalBursaCenter
+      ? getStationHistoryFromLedger(undefined, 72, exactNowUtcMs).map((pt) => ({
+          ...pt,
+          stationProvinceCode: "TR-16"
+        }))
+      : isBursaDistrictMode
+        ? getBursaDistrictStationHistoryFromLedger(undefined, 72, exactNowUtcMs).map((pt) => {
+            const matchedMeshSt = bursaMesh?.stations.find(
+              (s) => (s.station.icaoId ?? s.station.id) === pt.stationId || s.station.id === pt.stationId
+            )?.station;
+            const inferredBasin = matchedMeshSt
+              ? inferBursaStationSubBasin(matchedMeshSt)
+              : resolveBursaDistrictProfile({
+                  lat: pt.lat,
+                  lon: pt.lon,
+                  elevation: pt.elevationM
+                }).subBasin;
+            return {
+              ...pt,
+              stationProvinceCode: "TR-16",
+              barrierGroup: matchedMeshSt?.barrierGroup,
+              subBasinId: inferredBasin
+            };
           })
-        )
-      : undefined;
+        : nationalProvinceCode
+          ? getProvinceStationHistoryFromLedger(nationalProvinceCode, 72, exactNowUtcMs).map(
+              (pt) => {
+                const ov = resolveSpecStationOverride(provinceSpec?.stationOverrides, pt.stationId);
+                return {
+                  ...pt,
+                  elevationM: ov?.demElevationM ?? pt.elevationM,
+                  stationProvinceCode: nationalProvinceCode,
+                  subBasinId: ov?.subBasinId
+                };
+              }
+            )
+          : undefined;
+
+  const kalmanNetwork: KalmanMetarNetworkStation[] = isCanonicalBursaCenter
+    ? metarNetwork
+    : metarNetwork.map((net) => {
+        if (isNationalTrProvince && provinceSpec) {
+          const ov = resolveSpecStationOverride(provinceSpec.stationOverrides, net.station.icaoId);
+          if (ov) {
+            return {
+              ...net,
+              subBasinId: ov.subBasinId,
+              station: {
+                ...net.station,
+                elevationM: ov.demElevationM ?? net.station.elevationM,
+                subBasinId: ov.subBasinId
+              }
+            };
+          }
+          return net;
+        }
+        if (isBursaDistrictMode && net.station.icaoId.trim().toUpperCase() === "LTBR") {
+          const ltbrBarrier =
+            bursaDistrictProfile?.subBasin === "EAST_YENISEHIR_INEGOL"
+              ? activeBursaDistrictBarrierGroup
+              : "YENISEHIR_BASIN";
+          return {
+            ...net,
+            barrierGroup: ltbrBarrier,
+            subBasinId: "EAST_YENISEHIR_INEGOL",
+            station: {
+              ...net.station,
+              barrierGroup: ltbrBarrier,
+              subBasinId: "EAST_YENISEHIR_INEGOL"
+            }
+          };
+        }
+        return net;
+      });
 
   const mos = trainKalmanMos({
-    network: metarNetwork,
+    network: kalmanNetwork,
     cityElevationM,
     cityLat: location.lat,
     cityLon: location.lon,
@@ -1970,13 +2565,25 @@ export async function fetchWeatherBundle(
     ensembleMembers: ensIndex.memberCount,
     ledgerStationHistory,
     provinceCode: resolvedProvinceCode,
-    coldBasinAirportIcaos: provinceSpec?.urbanHeatIsland?.coldBasinAirportIcaos
+    targetBarrierGroup: activeBursaDistrictBarrierGroup,
+    targetSubBasinId: resolvedNationalTargetMeta?.subBasinId,
+    barrierCouplingMatrix: provinceSpec?.barrierCouplingMatrix,
+    kalmanTempBiasCapC: provinceSpec?.qcAndMosBounds?.kalmanTempBiasCapC,
+    coldBasinAirportIcaos: provinceSpec?.urbanHeatIsland?.coldBasinAirportIcaos,
+    isCanonicalBursaCenter
   });
 
   const liveBursaSurface =
     bursaMesh && bursaMesh.acceptedCount > 0
       ? interpolateTopographicSurface(
-          { lat: location.lat, lon: location.lon, elevationM: cityElevationM },
+          reconciledBursaDistrict
+            ? {
+                ...reconciledBursaDistrict.targetPointSpec,
+                lat: location.lat,
+                lon: location.lon,
+                elevationM: cityElevationM
+              }
+            : { lat: location.lat, lon: location.lon, elevationM: cityElevationM },
           bursaMesh.stations,
           bursaMesh.verticalProfile,
           {
@@ -2043,8 +2650,12 @@ export async function fetchWeatherBundle(
             cloudCoverPct: startCloudPct,
             wind10mDirDeg: startWindDir,
             wind10mSpeedKmh: startWindKmh,
-            wind850DirDeg: upperBarometricLevel?.windDirection ?? startWindDir,
-            wind850SpeedKmh: (upperBarometricLevel?.windSpeedKt ?? 12) * 1.852,
+            wind850DirDeg: snd850?.windDirection ?? upperBarometricLevel?.windDirection ?? startWindDir,
+            wind850SpeedKmh: ((snd850 ?? upperBarometricLevel)?.windSpeedKt ?? 12) * 1.852,
+            wind700DirDeg: snd700?.windDirection ?? null,
+            wind700SpeedKmh: snd700 ? snd700.windSpeedKt * 1.852 : null,
+            temp850C: snd850?.temperature ?? null,
+            temp700C: snd700?.temperature ?? null,
             hasSnowpack:
               (mgmLiveSnowpackCm ?? 0) >=
               provinceSpec.inversionAndWedgeSpec.snowAlbedoFeedback.snowDepthTriggerCm,
@@ -2055,7 +2666,12 @@ export async function fetchWeatherBundle(
       : null;
 
   if (bursaMesh && liveBursaSurface) {
-    const mappedBursaStations = mapMeshToMetarObservations(bursaMesh, location.lat, location.lon);
+    const mappedBursaStations = mapBursaDistrictMeshToMetarObservations(
+      bursaMesh,
+      location.lat,
+      location.lon,
+      Boolean(isBursaDistrictMode && bursaDistrictProfile?.subBasin === "EAST_YENISEHIR_INEGOL")
+    );
     if (mappedBursaStations.length > 0) {
       mos.anchor = {
         active: true,
@@ -2188,6 +2804,7 @@ export async function fetchWeatherBundle(
   const laggedSeriesList = [...laggedRunsMap.values()];
   const consistencyTrack: HourlyConsistencyOutput[] = [];
   let firstHourVertPhys: ReturnType<typeof solveVerticalColumnPhysics> | null = null;
+  let firstHourBursaDistrictMechanism: BursaDistrictMechanismTag = "STANDARD_PROFILE";
   let firstHourNationalRegime = "STANDARD_PROFILE";
   let firstHourNationalFroude = 0;
   const activeMicroclimateTagSet = new Set<string>();
@@ -2356,19 +2973,20 @@ export async function fetchWeatherBundle(
     };
   };
 
-  // Sub-hourly interpolated EMOS baseline at exact t_now
+  // Sub-hourly interpolated EMOS / District baseline at exact t_now
   const effectiveLapsePerKm = Number((effectiveLapseCPerM * 1000).toFixed(2));
-  const resolvedNationalTargetMeta =
-    isNationalTrProvince && provinceSpec
-      ? resolveProvinceTargetMetadata(provinceSpec, {
-          lat: location.lat,
-          lon: location.lon,
-          elevationM: cityElevationM
-        })
+  const snowEngineLapseCPerKm = Number((-effectiveLapsePerKm).toFixed(2));
+  const activeDistrictMgmHourlyMap =
+    isBursaDistrictMode && bursaDistrictProfile
+      ? bursaDistrictProfile.districtKey === "uludag" &&
+        uludagSupplement &&
+        uludagSupplement.hourlyForecast.size > 0
+        ? uludagSupplement.hourlyForecast
+        : (bursaDistrictHourlyMgm?.hourlySteps ?? null)
       : null;
 
   const evalBaseBursaTempNoResidual = (localIdx: number, leadH: number): number | null => {
-    if (!isBursaEmosActive || !times[localIdx]) return null;
+    if (!isBursaDomain || !times[localIdx]) return null;
     const tStr = times[localIdx];
     const locH = Number(tStr.slice(11, 13)) || 0;
     const uDate = timesUtcDates[localIdx] ?? tzResolver.localIsoToUtcDate(tStr);
@@ -2376,39 +2994,106 @@ export async function fetchWeatherBundle(
     const dateYmd = tStr.slice(0, 10);
     const drivers = getBursaPhysicalDriversAt(uKey, localIdx);
     const mgmStep = mgmForecasts?.hourly17116.get(uKey) ?? null;
-
-    const baseElevTemp = predictBursaTrainedTempC({
-      leadHours: leadH,
-      utcDate: uDate,
-      localHourTrt: locH,
-      tempSnapshot: readExtendedModelSnapshot("temperature_2m", uKey),
-      precipSnapshot: readExtendedModelSnapshot("precipitation", uKey),
-      neighborMedians: getBursaNeighborMedians(uKey, Number(cur.temperature_2m ?? 15)),
-      physicalDrivers: drivers,
-      targetElevationM: cityElevationM,
-      lapseRateCPerKm: effectiveLapsePerKm,
-      verticalProfile: bursaMesh?.verticalProfile ?? null,
-      mgmOfficialHourlyTempC: mgmStep?.tempC ?? null
-    });
-    if (baseElevTemp === null) return null;
-
     const sstNow =
       marmaraSstBundle?.hourlySstByUtc.get(uKey) ?? marmaraSstBundle?.currentSstC ?? null;
     const solElev = computeSolarElevationDeg(location.lat, location.lon, uDate);
-    const microOffset = computeBursaDistrictMicroclimateOffsetC({
-      targetLat: location.lat,
-      targetLon: location.lon,
-      targetElevationM: cityElevationM,
-      base17116TempC: baseElevTemp,
-      localHour: locH,
-      isNight: solElev < -3,
-      cloudCoverPct: drivers.cloudCoverPct ?? 35,
-      windSpeedKmh: drivers.windSpeedKmh ?? 10,
-      windDirDeg: drivers.windDirDeg ?? 0,
-      marmaraSstC: sstNow,
-      mgmDistrictDay: mgmForecasts?.dailyDistrict.get(dateYmd) ?? null
-    });
-    return Number((baseElevTemp + microOffset).toFixed(2));
+
+    if (isCanonicalBursaCenter) {
+      const baseElevTemp = predictBursaTrainedTempC({
+        leadHours: leadH,
+        utcDate: uDate,
+        localHourTrt: locH,
+        tempSnapshot: readExtendedModelSnapshot("temperature_2m", uKey),
+        precipSnapshot: readExtendedModelSnapshot("precipitation", uKey),
+        neighborMedians: getBursaNeighborMedians(uKey, Number(cur.temperature_2m ?? 15)),
+        physicalDrivers: drivers,
+        targetElevationM: cityElevationM,
+        lapseRateCPerKm: effectiveLapsePerKm,
+        verticalProfile: bursaMesh?.verticalProfile ?? null,
+        mgmOfficialHourlyTempC: mgmStep?.tempC ?? null
+      });
+      if (baseElevTemp === null) return null;
+
+      const microOffset = computeBursaDistrictMicroclimateOffsetC({
+        targetLat: location.lat,
+        targetLon: location.lon,
+        targetElevationM: cityElevationM,
+        base17116TempC: baseElevTemp,
+        localHour: locH,
+        isNight: solElev < -3,
+        cloudCoverPct: drivers.cloudCoverPct ?? 35,
+        windSpeedKmh: drivers.windSpeedKmh ?? 10,
+        windDirDeg: drivers.windDirDeg ?? 0,
+        marmaraSstC: sstNow,
+        mgmDistrictDay: mgmForecasts?.dailyDistrict.get(dateYmd) ?? null
+      });
+      return Number((baseElevTemp + microOffset).toFixed(2));
+    }
+
+    if (isBursaDistrictMode && bursaDistrictProfile) {
+      const tSnap = readExtendedModelSnapshot("temperature_2m", uKey);
+      const pSnap = readExtendedModelSnapshot("precipitation", uKey);
+      const localMgmStep = activeDistrictMgmHourlyMap?.get(uKey) ?? null;
+      const mgmDay = mgmForecasts?.dailyDistrict.get(dateYmd) ?? null;
+      const localKalmanBase = blendKalmanCorrectedScalar({
+        snapshot: tSnap,
+        mos,
+        param: "temperature",
+        leadHour: leadH,
+        localHour: locH,
+        fallback: Number(hourlyRaw.temperature_2m?.[localIdx] ?? cur.temperature_2m ?? 15)
+      });
+
+      if (bursaDistrictProfile.ring === "INNER_EMOS") {
+        return evaluateBursaInnerRingHourlyTemp({
+          profile: bursaDistrictProfile,
+          leadHours: leadH,
+          utcDate: uDate,
+          localHourTrt: locH,
+          isNight: solElev <= 0,
+          tempSnapshot: tSnap,
+          precipSnapshot: pSnap,
+          neighborMedians: getBursaNeighborMedians(uKey, localKalmanBase),
+          physicalDrivers: drivers,
+          localNwpConsensusC: localKalmanBase,
+          targetElevationM: cityElevationM,
+          inputsAlreadyAt100m: false,
+          lapseRateCPerKm: effectiveLapsePerKm,
+          verticalProfile: bursaMesh?.verticalProfile ?? null,
+          mgmOfficialHourlyTempC: localMgmStep?.tempC ?? mgmStep?.tempC ?? null,
+          mgmHourlyReferenceElevationM: localMgmStep
+            ? bursaDistrictProfile.referenceElevationM
+            : 100,
+          marmaraSstC: sstNow,
+          mgmDistrictDay: mgmDay
+        }).temperatureC;
+      }
+
+      return evaluateBursaOuterRingHourly({
+        profile: bursaDistrictProfile,
+        leadHours: leadH,
+        localHourTrt: locH,
+        month: uDate.getUTCMonth() + 1,
+        isNight: solElev <= 0,
+        baseTemp2mC: localKalmanBase,
+        dewPoint2mC: drivers.dewPointC ?? Number(hourlyRaw.dew_point_2m?.[localIdx] ?? 6),
+        pressureMslHpa: drivers.pressureMslHpa ?? 1015,
+        cloudCoverPct: drivers.cloudCoverPct ?? 40,
+        wind10mSpeedKmh: drivers.windSpeedKmh ?? 10,
+        wind10mDirDeg: drivers.windDirDeg ?? 0,
+        targetElevationM: cityElevationM,
+        liveSnowpackCm: bursaDistrictLiveSnowpackCm,
+        marmaraSstC: sstNow,
+        localMgmHourlyStep: localMgmStep,
+        mgmHourlyReferenceElevationM:
+          bursaDistrictProfile.districtKey === "uludag"
+            ? 1877
+            : bursaDistrictProfile.referenceElevationM,
+        mgmDistrictDay: mgmDay
+      }).temperatureC;
+    }
+
+    return null;
   };
 
   const originBaseH0 = evalBaseBursaTempNoResidual(startIdx, 0);
@@ -2436,6 +3121,7 @@ export async function fetchWeatherBundle(
     if (
       !isNationalTrProvince ||
       !provinceSpec ||
+      !resolvedNationalTargetMeta ||
       !liveNationalSurface ||
       !times[startIdx]
     ) {
@@ -2446,15 +3132,284 @@ export async function fetchWeatherBundle(
     const snap0 = readExtendedModelSnapshot("temperature_2m", uKey0);
     const hasDet0 = CORE_MODEL_KEYS.some((k) => snap0[k] !== null && snap0[k] !== undefined);
     if (!hasDet0) return null;
+
+    const dewSnap0 = readExtendedModelSnapshot("dew_point_2m", uKey0);
+    const precipSnap0 = readExtendedModelSnapshot("precipitation", uKey0);
+    const windSnap0 = readExtendedModelSnapshot("wind_speed_10m", uKey0);
+    const pressSnap0 = readExtendedModelSnapshot("pressure_msl", uKey0);
+    const stepMonth0 = uDate0.getUTCMonth() + 1;
+    const solarElev0 = Number(
+      computeSolarElevationDeg(location.lat, location.lon, uDate0).toFixed(1)
+    );
+    const isNight0 = solarElev0 <= 0;
+
+    const rawTemp0 = Number(hourlyRaw.temperature_2m?.[startIdx] ?? cur.temperature_2m ?? 0);
+    const rawDew0 = Number(hourlyRaw.dew_point_2m?.[startIdx] ?? cur.dew_point_2m ?? 0);
+    const rawPrecip0 = Number(hourlyRaw.precipitation?.[startIdx] ?? 0);
+    const rawPop0 = Number(hourlyRaw.precipitation_probability?.[startIdx] ?? 0);
+    const rawWind0 = Number(hourlyRaw.wind_speed_10m?.[startIdx] ?? 0);
+    const rawWindDir0 = Number(hourlyRaw.wind_direction_10m?.[startIdx] ?? 0);
+    const rawCloud0 = Number(hourlyRaw.cloud_cover?.[startIdx] ?? 35);
+
+    const eIdx0 = ensIndex.utcIndex.get(uKey0);
+    const ensTempW0 = readEnsembleRowWithWeights(
+      ensIndex.tempCols,
+      ensIndex.tempColWeights,
+      eIdx0
+    );
+    const ensTempStats0 = ensTempW0
+      ? computeEnsembleDistStats(ensTempW0.values, ensTempW0.weights)
+      : null;
+    const kalmanFallback0 = blendKalmanCorrectedScalar({
+      snapshot: snap0,
+      mos,
+      param: "temperature",
+      leadHour: 0,
+      localHour: startLocalHour,
+      fallback: rawTemp0,
+      ensembleP50: ensTempStats0?.p50 ?? null
+    });
+
+    const wind850Dir0 = snd850?.windDirection ?? upperBarometricLevel?.windDirection ?? rawWindDir0;
+    const wind850Spd0 = ((snd850 ?? upperBarometricLevel)?.windSpeedKt ?? 14) * 1.852;
+    const wind700Dir0 = snd700?.windDirection ?? null;
+    const wind700Spd0 = snd700 ? Number((snd700.windSpeedKt * 1.852).toFixed(2)) : null;
+    const temp850Col0 =
+      snd850?.temperature ??
+      (typeof hourlyRaw["temperature_850hPa"]?.[startIdx] === "number"
+        ? Number(hourlyRaw["temperature_850hPa"][startIdx])
+        : null);
+    const temp700Col0 =
+      snd700?.temperature ??
+      (typeof hourlyRaw["temperature_700hPa"]?.[startIdx] === "number"
+        ? Number(hourlyRaw["temperature_700hPa"][startIdx])
+        : null);
+    const upperDir0 = uses700UpperRef ? (wind700Dir0 ?? wind850Dir0) : wind850Dir0;
+    const upperSpd0 = uses700UpperRef ? (wind700Spd0 ?? wind850Spd0) : wind850Spd0;
+    const hasSnow0 =
+      (mgmLiveSnowpackCm ?? 0) >=
+      provinceSpec.inversionAndWedgeSpec.snowAlbedoFeedback.snowDepthTriggerCm;
+
+    const ambientDrivers0 = {
+      localHour: startLocalHour,
+      month: stepMonth0,
+      isNight: isNight0,
+      cloudCoverPct: rawCloud0,
+      wind10mDirDeg: rawWindDir0,
+      wind10mSpeedKmh: rawWind0,
+      wind850DirDeg: wind850Dir0,
+      wind850SpeedKmh: wind850Spd0,
+      wind700DirDeg: wind700Dir0,
+      wind700SpeedKmh: wind700Spd0,
+      temp850C: temp850Col0,
+      temp700C: temp700Col0,
+      landTempEstimateC: rawTemp0,
+      hasSnowpack: hasSnow0,
+      liveWaterTempsByIdC: cleanLiveWaterTempsByIdC,
+      liveWaterTempC: primaryLiveWaterTempC
+    };
+
+    const stepBarrier0 = applyDirectionalBarrierRules({
+      spec: provinceSpec,
+      target: resolvedNationalTargetMeta,
+      drivers: ambientDrivers0
+    });
+    const stepVenturi0 = applyVenturiCorridorRules({
+      corridors: provinceSpec.venturiCorridors,
+      targetLat: location.lat,
+      targetLon: location.lon,
+      windDirDeg: rawWindDir0,
+      windSpeedKmh: rawWind0
+    });
+    const stepMicro0 = computeProvinceMicroclimateOffsetC({
+      spec: provinceSpec,
+      target: resolvedNationalTargetMeta,
+      drivers: ambientDrivers0
+    });
+    const customHook0 = runProvinceCustomColumnPhysicsHook(provinceSpec, {
+      targetLat: location.lat,
+      targetLon: location.lon,
+      targetElevationM: cityElevationM,
+      subBasinId: resolvedNationalTargetMeta.subBasinId,
+      isCoastal: resolvedNationalTargetMeta.targetSeaMaritimityIndex >= 0.55,
+      coastalDistanceKm: resolvedNationalTargetMeta.coastalDistanceKm,
+      localHour: startLocalHour,
+      month: stepMonth0,
+      isNight: isNight0,
+      temp2mC: rawTemp0,
+      dewPoint2mC: rawDew0,
+      relHumidityPct: relativeHumidityFromDewPoint(rawTemp0, Math.min(rawTemp0, rawDew0)),
+      wind10mSpeedKmh: rawWind0,
+      wind10mDirDeg: rawWindDir0,
+      wind850SpeedKmh: upperSpd0,
+      wind850DirDeg: upperDir0,
+      temp850C: temp850Col0,
+      temp700C: temp700Col0,
+      cloudCoverPct: rawCloud0,
+      precipMmHr: rawPrecip0,
+      seaOrLakeTempC: primaryLiveWaterTempC,
+      hasSnowpack: hasSnow0
+    });
+
+    const venturiSpdMult0 = customHook0.hookApplied
+      ? mergeEnvelopeMultiplier(
+          Math.min(1.48, stepVenturi0.speedMultiplier),
+          customHook0.windSpeedMultiplier,
+          0.55,
+          1.65
+        )
+      : Math.min(1.48, stepVenturi0.speedMultiplier);
+
+    const clearFrac0 = Math.max(0, 1 - (rawCloud0 / 100) ** 2);
+    const calmFrac0 = 1 / (1 + (rawWind0 / 14) ** 2);
+    const radNight0 =
+      isNight0 && !stepVenturi0.suppressesNocturnalInversion
+        ? clearFrac0 * calmFrac0 * (hasSnow0 ? 1.25 : 1.0)
+        : 0;
+    const swEst0 = estimateShortwaveRadiationWm2(
+      typeof hourlyRaw.shortwave_radiation?.[startIdx] === "number"
+        ? Number(hourlyRaw.shortwave_radiation[startIdx])
+        : null,
+      solarElev0,
+      rawCloud0
+    );
+    const stratusLock0 =
+      provinceSpec.inversionAndWedgeSpec.persistentStratusLock.enabled &&
+      !isNight0 &&
+      rawCloud0 >= 85 &&
+      rawWind0 <= 11 &&
+      (stepMonth0 <= 2 || stepMonth0 >= 11);
+    const stratusPenalty0 = stratusLock0
+      ? -(1 - provinceSpec.inversionAndWedgeSpec.persistentStratusLock.daytimeSolarDampingFactor) *
+        1.4
+      : 0;
+    const baseMicro0 =
+      0.55 * stepBarrier0.foehnTempDeltaC + stepMicro0.seaBreezeOffsetC + stratusPenalty0;
+    const mergedMicro0 = customHook0.hookApplied
+      ? baseMicro0 * customHook0.tempDeltaC > 0
+        ? baseMicro0 > 0
+          ? Math.max(baseMicro0, customHook0.tempDeltaC)
+          : Math.min(baseMicro0, customHook0.tempDeltaC)
+        : Math.max(-6.5, Math.min(6.5, baseMicro0 + customHook0.tempDeltaC))
+      : baseMicro0;
+
+    const effWater0 =
+      primaryWaterBody !== null
+        ? (primaryLiveWaterTempC ??
+          primaryWaterBody.monthlyWaterTempNormalsC[Math.max(0, Math.min(11, stepMonth0 - 1))])
+        : null;
+    const subWaterW0 =
+      primaryWaterBody !== null
+        ? (primaryWaterBody.subBasinInfluenceWeights[resolvedNationalTargetMeta.subBasinId] ?? 0.25)
+        : 0;
+    const onshoreSst0 =
+      effWater0 !== null && subWaterW0 > 0.05 ? ((effWater0 - rawTemp0) * subWaterW0) / 6.0 : 0;
+
+    const rawAlaro0 = nationalMgmForecasts?.hourlyAlaro.get(uKey0) ?? null;
+    const alaroTrans0 = transportNationalAlaroToTarget({
+      spec: provinceSpec,
+      targetLat: location.lat,
+      targetLon: location.lon,
+      targetElevationM: cityElevationM,
+      alaroStep: rawAlaro0,
+      forecastBundle: nationalMgmForecasts,
+      meshSnapshot: nationalMgmMesh,
+      verticalProfile: nationalVerticalProfile,
+      lapseRateCPerKm: effectiveLapsePerKm,
+      leadHours: 0,
+      nwpReferenceTempC: kalmanFallback0
+    });
+    const alaroWet0 = evaluateLocalNationalAlaroWetGate({
+      spec: provinceSpec,
+      targetLat: location.lat,
+      targetLon: location.lon,
+      targetElevationM: cityElevationM,
+      targetZone: resolvedNationalTargetMeta.zone,
+      alaroStep: rawAlaro0,
+      forecastBundle: nationalMgmForecasts,
+      meshSnapshot: nationalMgmMesh
+    });
+
+    const prelimDew0 = Math.min(
+      kalmanFallback0,
+      blendKalmanCorrectedScalar({
+        snapshot: dewSnap0,
+        mos,
+        param: "dewPoint",
+        leadHour: 0,
+        localHour: startLocalHour,
+        fallback: rawDew0
+      })
+    );
+    const humidityPrelim0 = Math.round(
+      relativeHumidityFromDewPoint(kalmanFallback0, prelimDew0)
+    );
+    const fusedWindSpeed0 = Number(
+      (
+        blendKalmanCorrectedScalar({
+          snapshot: windSnap0,
+          mos,
+          param: "wind",
+          leadHour: 0,
+          localHour: startLocalHour,
+          fallback: rawWind0
+        }) * venturiSpdMult0
+      ).toFixed(1)
+    );
+
+    const synopticCtx0: TargetSynopticContext = {
+      temp850C: temp850Col0,
+      wind850DirDeg: upperDir0,
+      wind850SpeedKmh: upperSpd0,
+      wetBulbC: wetBulbStullC(rawTemp0, relativeHumidityFromDewPoint(rawTemp0, rawDew0)),
+      popPct: rawPop0
+    };
+
     const baseEval0 = evaluateProvinceCalibratedHour({
       leadHours: 0,
       localHour: startLocalHour,
-      month: uDate0.getUTCMonth() + 1,
+      month: stepMonth0,
       spec: provinceSpec,
       bundle: provinceCalibration ?? undefined,
       tempSnapshot: snap0,
+      dewSnapshot: dewSnap0,
+      precipSnapshot: precipSnap0,
+      windSnapshot: windSnap0,
+      pressureSnapshot: pressSnap0,
+      drivers: {
+        radiativeClearNight: radNight0,
+        solarHeating: Math.min(1.2, swEst0 / 750),
+        foehnProjection: stepBarrier0.foehnTempDeltaC / 4.0,
+        onshoreSstDeltaC: onshoreSst0,
+        windDirDeg: rawWindDir0,
+        windSpeedKmh: fusedWindSpeed0,
+        relHumidityPct: humidityPrelim0,
+        cloudCoverPct: rawCloud0,
+        solarElevationDeg: solarElev0
+      },
+      mgmAlaroHourly:
+        rawAlaro0 !== null && alaroTrans0.mosHookTempC !== null
+          ? {
+              tempC: alaroTrans0.mosHookTempC,
+              rhPct: rawAlaro0.rhPct,
+              windSpeedKmh: rawAlaro0.windSpeedKmh,
+              isWet: alaroWet0.isWet ?? false
+            }
+          : null,
+      targetMetadata: resolvedNationalTargetMeta ?? undefined,
+      targetPoint: {
+        lat: location.lat,
+        lon: location.lon,
+        elevationM: cityElevationM
+      },
+      centerElevationM: provinceSpec.primaryCenter.demVerifiedElevationM,
+      distFromCenterKm: resolvedNationalTargetMeta?.distFromPrimaryCenterKm,
+      externalFoehnDeltaC: Math.max(0, stepBarrier0.foehnTempDeltaC),
       targetElevationM: cityElevationM,
-      referenceElevationM: cityElevationM
+      referenceElevationM: cityElevationM,
+      microclimateOffsetC: mergedMicro0,
+      liveKalmanMos: mos,
+      targetSynopticContext: synopticCtx0
     });
     return Number((liveNationalSurface.tempC - baseEval0.temperatureC).toFixed(2));
   })();
@@ -2560,6 +3515,8 @@ export async function fetchWeatherBundle(
     string,
     { activeModels: number; ensMembers: number; confidencePct: number }
   >();
+  const hourCustomSnowLineDeltaByTime = new Map<string, number>();
+  const hourlyVirgaVetoFlags: boolean[] = [];
   const hourlySoundings: SoundingLevel[][] = [];
   const hourlyStormEvals: HourlyStormEvalResult[] = [];
   const hourlyPrecipTrack: number[] = [];
@@ -2585,7 +3542,7 @@ export async function fetchWeatherBundle(
     Math.hypot((location.lat - 40.375) * 111.3, (location.lon - 28.885) * 85.0),
     Math.hypot((location.lat - 40.431) * 111.3, (location.lon - 29.154) * 85.0)
   );
-  const bursaMicroclimateUncC = isBursaEmosActive
+  const bursaMicroclimateUncC = isBursaDomain
     ? Number(
         (
           Math.min(1.25, (bursaElevOffsetM / 380) * 0.9) +
@@ -2700,7 +3657,9 @@ export async function fetchWeatherBundle(
       month: stepMonth
     });
     const sameHour24hRes =
-      isBursaEmosActive && leadHour <= 24
+      (isCanonicalBursaCenter ||
+        (isBursaDistrictMode && bursaDistrictProfile?.ring === "INNER_EMOS")) &&
+      leadHour <= 24
         ? getSameHour24hResidualFromLedger({
             locKey: ledgerLocKey,
             targetUtcMs: utcDate.getTime(),
@@ -2713,7 +3672,21 @@ export async function fetchWeatherBundle(
       marmaraSstBundle?.hourlySstByUtc.get(utcKey) ?? marmaraSstBundle?.currentSstC ?? undefined;
     const stencilSlice = bursaStencilMap.get(utcKey) ?? null;
 
-    const bursaEmosElevTemp = isBursaEmosActive
+    const localDistrictMgmStep =
+      isBursaDistrictMode && activeDistrictMgmHourlyMap
+        ? (activeDistrictMgmHourlyMap.get(utcKey) ?? null)
+        : null;
+    const isLocalDistrictMgmWet =
+      isBursaDistrictMode && activeDistrictMgmHourlyMap
+        ? resolveLocalMgmWetForHour(activeDistrictMgmHourlyMap, utcKey, mgmDay)
+        : isBursaDistrictMode && mgmDay
+          ? mgmDay.isWet
+            ? null
+            : false
+          : null;
+
+    // 1A-Center: Canonical `bursa-tr` (`40.2308, 29.0133, 100 m`) — 100% BIT-IDENTICAL
+    const bursaEmosElevTemp = isCanonicalBursaCenter
       ? predictBursaTrainedTempC({
           leadHours: leadHour,
           utcDate,
@@ -2749,22 +3722,135 @@ export async function fetchWeatherBundle(
           }) * (1 - 0.855 ** Math.min(24, leadHour) * (liveBursaSurface !== null && leadHour <= 24 ? 1 : 0))
         : 0;
 
-    const baseKalmanTemp =
-      bursaEmosElevTemp !== null ? bursaEmosElevTemp + districtMicroOffsetC : kalmanFallbackTemp;
+    // 1A-Inner: Bursa `INNER_EMOS` District Wrapper (zero double-elevation cooling, UHI stripped)
+    const bursaInnerTempRes =
+      isBursaDistrictMode && bursaDistrictProfile?.ring === "INNER_EMOS"
+        ? evaluateBursaInnerRingHourlyTemp({
+            profile: bursaDistrictProfile,
+            leadHours: leadHour,
+            utcDate,
+            localHourTrt: localHour,
+            isNight: solarElevationDeg <= 0,
+            tempSnapshot: tempSnap,
+            precipSnapshot: precipSnap,
+            neighborMedians: getBursaNeighborMedians(utcKey, kalmanFallbackTemp),
+            physicalDrivers: stepDrivers,
+            localNwpConsensusC: kalmanFallbackTemp,
+            targetElevationM: cityElevationM,
+            inputsAlreadyAt100m: false,
+            liveOriginResidualC: bursaLiveOriginResidualC,
+            originLocalHourTrt: startLocalHour,
+            sameHour24hResidualC: sameHour24hRes,
+            lapseRateCPerKm: effectiveLapsePerKm,
+            verticalProfile: leadHour <= 18 ? (bursaMesh?.verticalProfile ?? null) : null,
+            mgmOfficialHourlyTempC: localDistrictMgmStep?.tempC ?? mgmStep?.tempC ?? null,
+            mgmHourlyReferenceElevationM: localDistrictMgmStep
+              ? bursaDistrictProfile.referenceElevationM
+              : 100,
+            marmaraSstC: sstHourC ?? null,
+            mgmDistrictDay: mgmDay
+          })
+        : null;
 
-    const columnLevels: PressureLevelSlice[] = ([1000, 925, 850, 700] as const).map((hpa) => ({
-      pressureHpa: hpa,
-      geopotentialHeightM: Number(
-        hourlyRaw[`geopotential_height_${hpa}hPa`]?.[i] ??
-          (hpa === 1000 ? 110 : hpa === 925 ? 780 : hpa === 850 ? 1500 : 3050)
-      ),
-      tempC: Number(
-        hourlyRaw[`temperature_${hpa}hPa`]?.[i] ?? (baseKalmanTemp - (1000 - hpa) * 0.06)
-      ),
-      relHumidityPct: Number(hourlyRaw[`relative_humidity_${hpa}hPa`]?.[i] ?? 65),
-      windSpeedKt: Number(hourlyRaw[`wind_speed_${hpa}hPa`]?.[i] ?? 15) * 0.539957,
-      windDirDeg: Number(hourlyRaw[`wind_direction_${hpa}hPa`]?.[i] ?? rawWindDir)
-    }));
+    const baseKalmanTemp =
+      bursaEmosElevTemp !== null
+        ? bursaEmosElevTemp + districtMicroOffsetC
+        : bursaInnerTempRes !== null
+          ? bursaInnerTempRes.temperatureC
+          : kalmanFallbackTemp;
+
+    const t700Snap = !isCanonicalBursaCenter
+      ? readExtendedModelSnapshot("temperature_700hPa", utcKey, true)
+      : null;
+    const w700Snap = !isCanonicalBursaCenter
+      ? readExtendedModelSnapshot("wind_speed_700hPa", utcKey, true)
+      : null;
+    const d700Snap = !isCanonicalBursaCenter
+      ? readExtendedModelSnapshot("wind_direction_700hPa", utcKey, true)
+      : null;
+    const hasHybridT700 = Boolean(
+      t700Snap && CORE_MODEL_KEYS.some((k) => t700Snap[k] !== null && t700Snap[k] !== undefined)
+    );
+    const hasHybridW700 = Boolean(
+      w700Snap && CORE_MODEL_KEYS.some((k) => w700Snap[k] !== null && w700Snap[k] !== undefined)
+    );
+    const hasHybridD700 = Boolean(
+      d700Snap && CORE_MODEL_KEYS.some((k) => d700Snap[k] !== null && d700Snap[k] !== undefined)
+    );
+    const fusedHybridTemp700C =
+      hasHybridT700 && t700Snap
+        ? blendHybridParameter(
+            t700Snap,
+            WMO_PRIOR_WEIGHTS.temperature,
+            Number(hourlyRaw["temperature_700hPa"]?.[i] ?? baseKalmanTemp - 18)
+          )
+        : null;
+    const fusedHybridWind700Kmh =
+      hasHybridW700 && w700Snap
+        ? blendHybridParameter(
+            w700Snap,
+            WMO_PRIOR_WEIGHTS.wind,
+            Number(hourlyRaw["wind_speed_700hPa"]?.[i] ?? 24)
+          )
+        : null;
+    const fusedHybridDir700Deg =
+      hasHybridD700 && d700Snap
+        ? blendWindDirectionDeg(
+            d700Snap,
+            WMO_PRIOR_WEIGHTS.wind,
+            Number(hourlyRaw["wind_direction_700hPa"]?.[i] ?? rawWindDir)
+          )
+        : null;
+
+    const columnLevels: PressureLevelSlice[] = ([1000, 925, 850, 700] as const).map((hpa) => {
+      if (isCanonicalBursaCenter) {
+        return {
+          pressureHpa: hpa,
+          geopotentialHeightM: Number(
+            hourlyRaw[`geopotential_height_${hpa}hPa`]?.[i] ??
+              (hpa === 1000 ? 110 : hpa === 925 ? 780 : hpa === 850 ? 1500 : 3050)
+          ),
+          tempC: Number(
+            hourlyRaw[`temperature_${hpa}hPa`]?.[i] ?? (baseKalmanTemp - (1000 - hpa) * 0.06)
+          ),
+          relHumidityPct: Number(hourlyRaw[`relative_humidity_${hpa}hPa`]?.[i] ?? 65),
+          windSpeedKt: Number(hourlyRaw[`wind_speed_${hpa}hPa`]?.[i] ?? 15) * 0.539957,
+          windDirDeg: Number(hourlyRaw[`wind_direction_${hpa}hPa`]?.[i] ?? rawWindDir)
+        };
+      }
+      const rawLvlT = hourlyRaw[`temperature_${hpa}hPa`]?.[i];
+      const rawLvlWs = hourlyRaw[`wind_speed_${hpa}hPa`]?.[i];
+      const rawLvlWd = hourlyRaw[`wind_direction_${hpa}hPa`]?.[i];
+      const effT =
+        hpa === 700
+          ? (typeof rawLvlT === "number" && Number.isFinite(rawLvlT)
+              ? rawLvlT
+              : (fusedHybridTemp700C ?? baseKalmanTemp - (1000 - hpa) * 0.06))
+          : Number(rawLvlT ?? (baseKalmanTemp - (1000 - hpa) * 0.06));
+      const effWsKmh =
+        hpa === 700
+          ? (typeof rawLvlWs === "number" && Number.isFinite(rawLvlWs)
+              ? rawLvlWs
+              : (fusedHybridWind700Kmh ?? 15))
+          : Number(rawLvlWs ?? 15);
+      const effWdDeg =
+        hpa === 700
+          ? (typeof rawLvlWd === "number" && Number.isFinite(rawLvlWd)
+              ? rawLvlWd
+              : (fusedHybridDir700Deg ?? rawWindDir))
+          : Number(rawLvlWd ?? rawWindDir);
+      return {
+        pressureHpa: hpa,
+        geopotentialHeightM: Number(
+          hourlyRaw[`geopotential_height_${hpa}hPa`]?.[i] ??
+            (hpa === 1000 ? 110 : hpa === 925 ? 760 : hpa === 850 ? 1460 : 3010)
+        ),
+        tempC: Number(effT),
+        relHumidityPct: Number(hourlyRaw[`relative_humidity_${hpa}hPa`]?.[i] ?? 65),
+        windSpeedKt: Number(effWsKmh) * 0.539957,
+        windDirDeg: Number(effWdDeg)
+      };
+    });
 
     const vertPhys = isBursaDomain
       ? solveVerticalColumnPhysics({
@@ -2780,7 +3866,10 @@ export async function fetchWeatherBundle(
               ? Number(hourlyRaw.shortwave_radiation[i])
               : Math.max(0, Math.sin((Math.max(0, solarElevationDeg) * Math.PI) / 180) * 780),
           isNight: solarElevationDeg <= 0,
-          marmaraSstC: sstHourC,
+          marmaraSstC:
+            isCanonicalBursaCenter || bursaDistrictProfile?.waterBodies.includes("MARMARA_SEA")
+              ? sstHourC
+              : undefined,
           windwardSouthRh850Pct: stencilSlice?.windwardSouthRh850Pct ?? undefined,
           marineUpwindPrecipMmHr: stencilSlice?.marineUpwindPrecipMmHr,
           uludagSlopePrecipMmHr: stencilSlice?.uludagSlopePrecipMmHr,
@@ -2788,259 +3877,6 @@ export async function fetchWeatherBundle(
         })
       : null;
     if (leadHour === 0) firstHourVertPhys = vertPhys;
-
-    // 1B. 80-PROVINCE BESPOKE PHYSICS + WMO/DONOR EMOS + MGM ALARO 4.5km + REGIME-GATED KALMAN
-    let nationalCalHour: ReturnType<typeof evaluateProvinceCalibratedHour> | null = null;
-    let nationalBarrierPrecipMult = 1.0;
-    let nationalVenturiSpeedMult = 1.0;
-    let nationalVenturiGustMult = 1.0;
-
-    if (
-      isNationalTrProvince &&
-      provinceSpec &&
-      resolvedNationalTargetMeta &&
-      !hybridStreamFailed
-    ) {
-      const colUpper = uses700UpperRef ? columnLevels[3] : columnLevels[2];
-      const upperDirDeg = colUpper?.windDirDeg ?? rawWindDir;
-      const upperSpeedKmh = (colUpper?.windSpeedKt ?? 14) * 1.852;
-      const isStepNight = solarElevationDeg <= 0;
-      const hasStepSnowpack =
-        (mgmLiveSnowpackCm ?? 0) >=
-        provinceSpec.inversionAndWedgeSpec.snowAlbedoFeedback.snowDepthTriggerCm;
-
-      const stepAmbientDrivers = {
-        localHour,
-        month: stepMonth,
-        isNight: isStepNight,
-        cloudCoverPct: rawCloud,
-        wind10mDirDeg: rawWindDir,
-        wind10mSpeedKmh: rawWind,
-        wind850DirDeg: upperDirDeg,
-        wind850SpeedKmh: upperSpeedKmh,
-        landTempEstimateC: rawTemp,
-        hasSnowpack: hasStepSnowpack,
-        liveWaterTempsByIdC: cleanLiveWaterTempsByIdC,
-        liveWaterTempC: primaryLiveWaterTempC
-      };
-
-      const stepBarrier = applyDirectionalBarrierRules({
-        spec: provinceSpec,
-        target: resolvedNationalTargetMeta,
-        drivers: stepAmbientDrivers
-      });
-      const stepVenturi = applyVenturiCorridorRules({
-        corridors: provinceSpec.venturiCorridors,
-        targetLat: location.lat,
-        targetLon: location.lon,
-        windDirDeg: rawWindDir,
-        windSpeedKmh: rawWind
-      });
-      const stepMicro = computeProvinceMicroclimateOffsetC({
-        spec: provinceSpec,
-        target: resolvedNationalTargetMeta,
-        drivers: stepAmbientDrivers
-      });
-
-      nationalBarrierPrecipMult = stepBarrier.precipMultiplier;
-      nationalVenturiSpeedMult = Math.min(1.48, stepVenturi.speedMultiplier);
-      nationalVenturiGustMult = Math.min(1.58, stepVenturi.gustMultiplier);
-
-      if (leadHour < 48) {
-        if (stepBarrier.activeRegime === "FOEHN_LEE") activeMicroclimateTagSet.add("FOEHN_LEE");
-        if (stepBarrier.activeRegime === "UPSLOPE_OROGRAPHIC")
-          activeMicroclimateTagSet.add("UPSLOPE_OROGRAPHIC");
-        if (stepBarrier.activeRegime === "RAIN_SHADOW")
-          activeMicroclimateTagSet.add("RAIN_SHADOW");
-        if (stepBarrier.foehnBlockedByColdWedge) activeMicroclimateTagSet.add("COLD_WEDGE_GUARD");
-        if (stepVenturi.activeCorridorIds.length > 0)
-          activeMicroclimateTagSet.add("VENTURI_CORRIDOR");
-        if (Math.abs(stepMicro.seaBreezeOffsetC) >= 0.45)
-          activeMicroclimateTagSet.add("SEA_LAKE_BREEZE");
-        if (hasStepSnowpack && isStepNight) activeMicroclimateTagSet.add("SNOW_ALBEDO_INVERSION");
-      }
-      if (leadHour === 0) {
-        firstHourNationalRegime =
-          stepBarrier.activeRegime !== "NEUTRAL"
-            ? stepBarrier.activeRegime
-            : stepVenturi.activeCorridorIds.length > 0
-              ? "VENTURI_CHANNEL"
-              : nationalVerticalProfile?.boundaryLayerState ?? "STANDARD_PROFILE";
-        firstHourNationalFroude = stepBarrier.froudeNumber;
-      }
-
-      const clearFrac = Math.max(0, 1 - (rawCloud / 100) ** 2);
-      const calmFrac = 1 / (1 + (rawWind / 14) ** 2);
-      const radNightSignal =
-        isStepNight && !stepVenturi.suppressesNocturnalInversion
-          ? clearFrac * calmFrac * (hasStepSnowpack ? 1.25 : 1.0)
-          : 0;
-      const swEst = estimateShortwaveRadiationWm2(
-        typeof hourlyRaw.shortwave_radiation?.[i] === "number"
-          ? Number(hourlyRaw.shortwave_radiation[i])
-          : null,
-        solarElevationDeg,
-        rawCloud
-      );
-      const stratusLockActive =
-        provinceSpec.inversionAndWedgeSpec.persistentStratusLock.enabled &&
-        !isStepNight &&
-        rawCloud >= 85 &&
-        rawWind <= 11 &&
-        (stepMonth <= 2 || stepMonth >= 11);
-      const stratusSolarPenalty = stratusLockActive
-        ? -(1 - provinceSpec.inversionAndWedgeSpec.persistentStratusLock.daytimeSolarDampingFactor) *
-          1.4
-        : 0;
-
-      const effWaterForHourC =
-        primaryWaterBody !== null
-          ? (primaryLiveWaterTempC ??
-            primaryWaterBody.monthlyWaterTempNormalsC[Math.max(0, Math.min(11, stepMonth - 1))])
-          : null;
-      const subWaterW =
-        primaryWaterBody !== null
-          ? (primaryWaterBody.subBasinInfluenceWeights[resolvedNationalTargetMeta.subBasinId] ??
-            0.25)
-          : 0;
-      const onshoreSstDelta =
-        effWaterForHourC !== null && subWaterW > 0.05
-          ? ((effWaterForHourC - rawTemp) * subWaterW) / 6.0
-          : 0;
-
-      const rawAlaroStep = nationalMgmForecasts?.hourlyAlaro.get(utcKey) ?? null;
-      const alaroElevAdjustedTempC =
-        rawAlaroStep !== null
-          ? rawAlaroStep.tempC +
-            (nationalVerticalProfile
-              ? integrateProvinceVerticalDeltaC(
-                  provinceSpec.primaryCenter.demVerifiedElevationM,
-                  cityElevationM,
-                  nationalVerticalProfile
-                )
-              : effectiveLapsePerKm *
-                ((cityElevationM - provinceSpec.primaryCenter.demVerifiedElevationM) / 1000))
-          : null;
-
-      const targetSynopticCtx: TargetSynopticContext = {
-        temp850C: columnLevels[2]?.tempC ?? (typeof rawT850 === "number" ? rawT850 : null),
-        wind850DirDeg: upperDirDeg,
-        wind850SpeedKmh: upperSpeedKmh,
-        wetBulbC: wetBulbStullC(rawTemp, relativeHumidityFromDewPoint(rawTemp, rawDew)),
-        popPct: rawPop
-      };
-
-      nationalCalHour = evaluateProvinceCalibratedHour({
-        leadHours: leadHour,
-        localHour,
-        month: stepMonth,
-        spec: provinceSpec,
-        bundle: provinceCalibration ?? undefined,
-        tempSnapshot: tempSnap,
-        dewSnapshot: dewSnap,
-        precipSnapshot: precipSnap,
-        windSnapshot: windSnap,
-        pressureSnapshot: pressSnap,
-        drivers: {
-          radiativeClearNight: radNightSignal,
-          solarHeating: Math.min(1.2, swEst / 750),
-          foehnProjection: stepBarrier.foehnTempDeltaC / 4.0,
-          onshoreSstDeltaC: onshoreSstDelta
-        },
-        mgmAlaroHourly:
-          rawAlaroStep !== null
-            ? {
-                tempC: alaroElevAdjustedTempC,
-                rhPct: rawAlaroStep.rhPct,
-                windSpeedKmh: rawAlaroStep.windSpeedKmh,
-                isWet: rawAlaroStep.isWet
-              }
-            : null,
-        targetElevationM: cityElevationM,
-        referenceElevationM: cityElevationM,
-        microclimateOffsetC:
-          0.55 * stepBarrier.foehnTempDeltaC +
-          stepMicro.seaBreezeOffsetC +
-          stratusSolarPenalty,
-        orographicPrecipMultiplier: stepBarrier.precipMultiplier,
-        liveKalmanMos: mos,
-        liveOriginResidualC: nationalLiveOriginResidualC,
-        targetSynopticContext: targetSynopticCtx,
-        ensembleTempMembersC: ensTempWeighted?.values ?? null,
-        ensembleTempWeights: ensTempWeighted?.weights ?? null
-      });
-
-      if (nationalCalHour.bimodal?.isBimodal) {
-        bimodalHoursResolved++;
-        hourBimodalByTime.set(timeStr, nationalCalHour.bimodal);
-      }
-    }
-
-    let physAdjustedTemp =
-      nationalCalHour !== null
-        ? nationalCalHour.temperatureC
-        : vertPhys
-          ? bursaEmosElevTemp !== null
-            ? vertPhys.activeMechanism === "LODOS_DRY_FOEHN"
-              ? baseKalmanTemp + 0.18 * vertPhys.tempDeltaC
-              : baseKalmanTemp
-            : baseKalmanTemp + 0.45 * vertPhys.tempDeltaC
-          : baseKalmanTemp;
-
-    if (!isNationalTrProvince && leadHour >= 54 && ensTempWeighted && ensTempStats) {
-      const bimodal = resolveBimodalEnsembleCluster({
-        leadHours: leadHour,
-        emosTempC: physAdjustedTemp,
-        ensembleMembersC: ensTempWeighted.values,
-        ensembleWeights: ensTempWeighted.weights,
-        dProgDtTrendC: 0
-      });
-      if (bimodal.isBimodal) {
-        physAdjustedTemp = bimodal.adjustedTempC;
-        bimodalHoursResolved++;
-        hourBimodalByTime.set(timeStr, bimodal);
-      } else if (bursaEmosElevTemp !== null) {
-        const detVals = CORE_MODEL_KEYS.map((k) => tempSnap[k]).filter(
-          (v): v is number => v !== null && v !== undefined && Number.isFinite(v)
-        );
-        if (detVals.length >= 3) {
-          const detMean = detVals.reduce((a, b) => a + b, 0) / detVals.length;
-          const ensAnomalyC = Math.max(-2.6, Math.min(2.6, ensTempStats.p50 - detMean));
-          const ensStabilizeW = Math.min(0.22, ((leadHour - 54) / 114) * 0.22);
-          physAdjustedTemp += ensStabilizeW * ensAnomalyC;
-        }
-      }
-    }
-
-    const dewPointPrelim = Math.min(
-      physAdjustedTemp,
-      nationalCalHour?.dewPointC ??
-        blendKalmanCorrectedScalar({
-          snapshot: dewSnap,
-          mos,
-          param: "dewPoint",
-          leadHour,
-          localHour,
-          fallback: rawDew
-        })
-    );
-    const humidityPrelim = Math.round(
-      relativeHumidityFromDewPoint(physAdjustedTemp, dewPointPrelim)
-    );
-
-    const pressure = Number(
-      (
-        nationalCalHour?.pressureMslHpa ??
-        blendKalmanCorrectedScalar({
-          snapshot: pressSnap,
-          mos,
-          param: "pressure",
-          leadHour,
-          localHour,
-          fallback: rawPress
-        })
-      ).toFixed(1)
-    );
 
     const leadWindW = getLeadTimeWeights(
       mos.shortRangeWeights.wind,
@@ -3051,35 +3887,12 @@ export async function fetchWeatherBundle(
       ...leadWindW,
       ecmwfAifs: 0
     };
-
-    const baseWindSpeed =
-      nationalCalHour?.windSpeedKmh ??
-      blendKalmanCorrectedScalar({
-        snapshot: windSnap,
-        mos,
-        param: "wind",
-        leadHour,
-        localHour,
-        fallback: rawWind
-      });
-    const windSpeed = Number((baseWindSpeed * nationalVenturiSpeedMult).toFixed(1));
-    const windGusts = Number(
-      Math.max(
-        windSpeed,
-        blendHybridParameter(gustSnap, leadGustW, rawGust) * nationalVenturiGustMult
-      ).toFixed(1)
-    );
-    const gustP90 = ensGustStats
-      ? Number(Math.max(windGusts, ensGustStats.p90 * nationalVenturiGustMult).toFixed(1))
-      : undefined;
-    const windDirection = blendWindDirectionDeg(dirSnap, leadWindW, rawWindDir);
-
-    // 2. PRECIPITATION FUSION
     const leadPrecipW = getLeadTimeWeights(
       mos.shortRangeWeights.precipitation,
       mos.mediumRangeWeights.precipitation,
       leadHour
     );
+
     const radarHourSlice =
       leadHour < 3 && radarNowcast.radarAvailable
         ? radarNowcast.steps5Min.filter(
@@ -3104,28 +3917,597 @@ export async function fetchWeatherBundle(
       liveMetarWx: leadHour <= 1 && mos.anchor.active ? mos.anchor.wxFlags : null
     });
 
-    const stepRegime = classifyBursaSynopticRegime({
-      windDir10mDeg: windDirection,
-      windSpeed10mKt: windSpeed * 0.539957,
-      pressureMslHpa: pressure,
-      cloudCoverPct: rawCloud,
-      localHour,
-      month: stepMonth
-    });
-
     const precipWin = getBursaPrecipWindow(utcKey);
-    const nationalAlaroStep = nationalMgmForecasts?.hourlyAlaro.get(utcKey) ?? null;
-    const nationalMgmDay = nationalMgmForecasts?.dailyDistrict.get(dateYmd) ?? null;
-    const mgmWetFlag = isBursaDomain
+
+    // 1A-Outer: Bursa `OUTER_SYNOPTIC` Engine (Uludag, Inegol, Yenisehir, Iznik, Orhangazi, Karacabey, MKP, Keles, Orhaneli, Buyukorhan, Harmancik)
+    const bursaOuterRes =
+      isBursaDistrictMode && bursaDistrictProfile?.ring === "OUTER_SYNOPTIC"
+        ? evaluateBursaOuterRingHourly({
+            profile: bursaDistrictProfile,
+            leadHours: leadHour,
+            localHourTrt: localHour,
+            month: stepMonth,
+            isNight: solarElevationDeg <= 0,
+            baseTemp2mC: kalmanFallbackTemp,
+            dewPoint2mC: blendKalmanCorrectedScalar({
+              snapshot: dewSnap,
+              mos,
+              param: "dewPoint",
+              leadHour,
+              localHour,
+              fallback: rawDew
+            }),
+            pressureMslHpa: blendKalmanCorrectedScalar({
+              snapshot: pressSnap,
+              mos,
+              param: "pressure",
+              leadHour,
+              localHour,
+              fallback: rawPress
+            }),
+            cloudCoverPct: rawCloud,
+            wind10mSpeedKmh: blendKalmanCorrectedScalar({
+              snapshot: windSnap,
+              mos,
+              param: "wind",
+              leadHour,
+              localHour,
+              fallback: rawWind
+            }),
+            wind10mGustKmh: blendHybridParameter(gustSnap, leadGustW, rawGust),
+            wind10mDirDeg: blendWindDirectionDeg(dirSnap, leadWindW, rawWindDir),
+            levels: columnLevels,
+            upstreamVertPhys: vertPhys,
+            precipSnapshot: precipSnap,
+            modelWeights: leadPrecipW,
+            basePrecipMmHr: baseFusedPrecip.precipitationMm,
+            ensemblePopPct: baseFusedPrecip.precipProbabilityPct,
+            ensembleP75Mm: baseFusedPrecip.consensus.p90Mm ?? null,
+            temporalWindowPopPct: Math.round(precipWin.windowMaxWetFrac * 100),
+            targetElevationM: cityElevationM,
+            liveOriginResidualC: bursaLiveOriginResidualC,
+            liveSnowpackCm: bursaDistrictLiveSnowpackCm,
+            marmaraSstC: sstHourC ?? null,
+            isLocalMgmWet: isLocalDistrictMgmWet,
+            localMgmHourlyStep: localDistrictMgmStep,
+            mgmHourlyReferenceElevationM:
+              bursaDistrictProfile.districtKey === "uludag"
+                ? 1877
+                : bursaDistrictProfile.referenceElevationM,
+            mgmDistrictDay: mgmDay
+          })
+        : null;
+
+    if (bursaOuterRes) {
+      if (leadHour < 48) {
+        for (const tag of bursaOuterRes.microclimateTags) {
+          activeMicroclimateTagSet.add(tag);
+        }
+        if (bursaOuterRes.activeMechanism !== "STANDARD_PROFILE") {
+          activeMicroclimateTagSet.add(bursaOuterRes.activeMechanism);
+        }
+      }
+      if (leadHour === 0) {
+        firstHourBursaDistrictMechanism = bursaOuterRes.activeMechanism;
+      }
+    }
+
+    // 1B. 80-PROVINCE BESPOKE PHYSICS + WMO/DONOR EMOS + LOCAL ALARO + 12 CUSTOM COLUMN HOOKS + REGIME-GATED KALMAN
+    let nationalCalHour: ReturnType<typeof evaluateProvinceCalibratedHour> | null = null;
+    let nationalBarrierPrecipMult = 1.0;
+    let nationalVenturiSpeedMult = 1.0;
+    let nationalVenturiGustMult = 1.0;
+    let nationalStepBarrier: ReturnType<typeof applyDirectionalBarrierRules> | null = null;
+    let nationalStepAmbientDrivers: {
+      wind850DirDeg: number;
+      wind850SpeedKmh: number;
+      temp850C: number | null;
+      temp700C: number | null;
+    } | null = null;
+    let nationalLocalAlaroWetFlag: boolean | null = null;
+    let nationalCustomHookPopDeltaPct = 0;
+    let nationalCustomHookSnowLineDeltaM = 0;
+    let nationalCustomHookDewDeltaC = 0;
+    let nationalStratusLockActive = false;
+    let nationalRadNightSignal = 0;
+
+    if (
+      isNationalTrProvince &&
+      provinceSpec &&
+      resolvedNationalTargetMeta &&
+      !hybridStreamFailed
+    ) {
+      const col850 = columnLevels.find((l) => l.pressureHpa === 850);
+      const col700 = columnLevels.find((l) => l.pressureHpa === 700);
+      const colUpper = uses700UpperRef ? (col700 ?? col850) : (col850 ?? col700);
+      const upperDirDeg = colUpper?.windDirDeg ?? rawWindDir;
+      const upperSpeedKmh = (colUpper?.windSpeedKt ?? 14) * 1.852;
+      const wind850DirDeg = col850?.windDirDeg ?? upperDirDeg;
+      const wind850SpeedKmh = col850 ? col850.windSpeedKt * 1.852 : upperSpeedKmh;
+      const wind700DirDeg = col700?.windDirDeg ?? null;
+      const wind700SpeedKmh = col700 ? Number((col700.windSpeedKt * 1.852).toFixed(2)) : null;
+      const temp850ColC = col850?.tempC ?? (typeof rawT850 === "number" ? rawT850 : null);
+      const temp700ColC = col700?.tempC ?? null;
+      const isStepNight = solarElevationDeg <= 0;
+      const hasStepSnowpack =
+        (mgmLiveSnowpackCm ?? 0) >=
+        provinceSpec.inversionAndWedgeSpec.snowAlbedoFeedback.snowDepthTriggerCm;
+
+      const stepAmbientDrivers = {
+        localHour,
+        month: stepMonth,
+        isNight: isStepNight,
+        cloudCoverPct: rawCloud,
+        wind10mDirDeg: rawWindDir,
+        wind10mSpeedKmh: rawWind,
+        wind850DirDeg,
+        wind850SpeedKmh,
+        wind700DirDeg,
+        wind700SpeedKmh,
+        temp850C: temp850ColC,
+        temp700C: temp700ColC,
+        landTempEstimateC: rawTemp,
+        hasSnowpack: hasStepSnowpack,
+        liveWaterTempsByIdC: cleanLiveWaterTempsByIdC,
+        liveWaterTempC: primaryLiveWaterTempC
+      };
+      nationalStepAmbientDrivers = {
+        wind850DirDeg,
+        wind850SpeedKmh,
+        temp850C: temp850ColC,
+        temp700C: temp700ColC
+      };
+
+      const stepBarrier = applyDirectionalBarrierRules({
+        spec: provinceSpec,
+        target: resolvedNationalTargetMeta,
+        drivers: stepAmbientDrivers
+      });
+      nationalStepBarrier = stepBarrier;
+
+      const stepVenturi = applyVenturiCorridorRules({
+        corridors: provinceSpec.venturiCorridors,
+        targetLat: location.lat,
+        targetLon: location.lon,
+        windDirDeg: rawWindDir,
+        windSpeedKmh: rawWind
+      });
+      const stepMicro = computeProvinceMicroclimateOffsetC({
+        spec: provinceSpec,
+        target: resolvedNationalTargetMeta,
+        drivers: stepAmbientDrivers
+      });
+
+      const customHook = runProvinceCustomColumnPhysicsHook(provinceSpec, {
+        targetLat: location.lat,
+        targetLon: location.lon,
+        targetElevationM: cityElevationM,
+        subBasinId: resolvedNationalTargetMeta.subBasinId,
+        isCoastal: resolvedNationalTargetMeta.targetSeaMaritimityIndex >= 0.55,
+        coastalDistanceKm: resolvedNationalTargetMeta.coastalDistanceKm,
+        localHour,
+        month: stepMonth,
+        isNight: isStepNight,
+        temp2mC: rawTemp,
+        dewPoint2mC: rawDew,
+        relHumidityPct: relativeHumidityFromDewPoint(rawTemp, Math.min(rawTemp, rawDew)),
+        wind10mSpeedKmh: rawWind,
+        wind10mDirDeg: rawWindDir,
+        wind850SpeedKmh: upperSpeedKmh,
+        wind850DirDeg: upperDirDeg,
+        temp850C: temp850ColC,
+        temp700C: temp700ColC,
+        cloudCoverPct: rawCloud,
+        precipMmHr: rawPrecip,
+        seaOrLakeTempC: primaryLiveWaterTempC,
+        hasSnowpack: hasStepSnowpack
+      });
+
+      nationalBarrierPrecipMult = customHook.hookApplied
+        ? mergeEnvelopeMultiplier(
+            stepBarrier.precipMultiplier,
+            customHook.precipMultiplier,
+            0.25,
+            2.4
+          )
+        : stepBarrier.precipMultiplier;
+      nationalVenturiSpeedMult = customHook.hookApplied
+        ? mergeEnvelopeMultiplier(
+            Math.min(1.48, stepVenturi.speedMultiplier),
+            customHook.windSpeedMultiplier,
+            0.55,
+            1.65
+          )
+        : Math.min(1.48, stepVenturi.speedMultiplier);
+      nationalVenturiGustMult = customHook.hookApplied
+        ? mergeEnvelopeMultiplier(
+            Math.min(1.58, stepVenturi.gustMultiplier),
+            customHook.windGustMultiplier,
+            0.55,
+            1.65
+          )
+        : Math.min(1.58, stepVenturi.gustMultiplier);
+
+      if (customHook.hookApplied) {
+        nationalCustomHookPopDeltaPct = customHook.popDeltaPct;
+        nationalCustomHookSnowLineDeltaM = customHook.snowLineDeltaM;
+        nationalCustomHookDewDeltaC = customHook.dewPointDeltaC;
+        if (nationalCustomHookSnowLineDeltaM !== 0) {
+          hourCustomSnowLineDeltaByTime.set(timeStr, nationalCustomHookSnowLineDeltaM);
+        }
+      }
+
+      if (leadHour < 48) {
+        if (stepBarrier.activeRegime === "FOEHN_LEE") activeMicroclimateTagSet.add("FOEHN_LEE");
+        if (stepBarrier.activeRegime === "UPSLOPE_OROGRAPHIC")
+          activeMicroclimateTagSet.add("UPSLOPE_OROGRAPHIC");
+        if (stepBarrier.activeRegime === "RAIN_SHADOW")
+          activeMicroclimateTagSet.add("RAIN_SHADOW");
+        if (stepBarrier.foehnBlockedByColdWedge) activeMicroclimateTagSet.add("COLD_WEDGE_GUARD");
+        if (stepVenturi.activeCorridorIds.length > 0)
+          activeMicroclimateTagSet.add("VENTURI_CORRIDOR");
+        if (Math.abs(stepMicro.seaBreezeOffsetC) >= 0.45)
+          activeMicroclimateTagSet.add("SEA_LAKE_BREEZE");
+        if (hasStepSnowpack && isStepNight) activeMicroclimateTagSet.add("SNOW_ALBEDO_INVERSION");
+        if (customHook.hookApplied && customHook.regimeTag) {
+          activeMicroclimateTagSet.add(customHook.regimeTag);
+        }
+      }
+      if (leadHour === 0) {
+        firstHourNationalRegime =
+          stepBarrier.activeRegime !== "NEUTRAL"
+            ? stepBarrier.activeRegime
+            : stepVenturi.activeCorridorIds.length > 0
+              ? "VENTURI_CHANNEL"
+              : nationalVerticalProfile?.boundaryLayerState ?? "STANDARD_PROFILE";
+        firstHourNationalFroude = stepBarrier.froudeNumber;
+      }
+
+      const clearFrac = Math.max(0, 1 - (rawCloud / 100) ** 2);
+      const calmFrac = 1 / (1 + (rawWind / 14) ** 2);
+      const radNightSignal =
+        isStepNight && !stepVenturi.suppressesNocturnalInversion
+          ? clearFrac * calmFrac * (hasStepSnowpack ? 1.25 : 1.0)
+          : 0;
+      nationalRadNightSignal = radNightSignal;
+      const swEst = estimateShortwaveRadiationWm2(
+        typeof hourlyRaw.shortwave_radiation?.[i] === "number"
+          ? Number(hourlyRaw.shortwave_radiation[i])
+          : null,
+        solarElevationDeg,
+        rawCloud
+      );
+      const stratusLockActive =
+        provinceSpec.inversionAndWedgeSpec.persistentStratusLock.enabled &&
+        !isStepNight &&
+        rawCloud >= 85 &&
+        rawWind <= 11 &&
+        (stepMonth <= 2 || stepMonth >= 11);
+      nationalStratusLockActive = stratusLockActive;
+      const stratusSolarPenalty = stratusLockActive
+        ? -(1 - provinceSpec.inversionAndWedgeSpec.persistentStratusLock.daytimeSolarDampingFactor) *
+          1.4
+        : 0;
+
+      const baseMicroTemp =
+        0.55 * stepBarrier.foehnTempDeltaC +
+        stepMicro.seaBreezeOffsetC +
+        stratusSolarPenalty;
+      const mergedMicroclimateOffsetC = customHook.hookApplied
+        ? baseMicroTemp * customHook.tempDeltaC > 0
+          ? baseMicroTemp > 0
+            ? Math.max(baseMicroTemp, customHook.tempDeltaC)
+            : Math.min(baseMicroTemp, customHook.tempDeltaC)
+          : Math.max(-6.5, Math.min(6.5, baseMicroTemp + customHook.tempDeltaC))
+        : baseMicroTemp;
+
+      const effWaterForHourC =
+        primaryWaterBody !== null
+          ? (primaryLiveWaterTempC ??
+            primaryWaterBody.monthlyWaterTempNormalsC[Math.max(0, Math.min(11, stepMonth - 1))])
+          : null;
+      const subWaterW =
+        primaryWaterBody !== null
+          ? (primaryWaterBody.subBasinInfluenceWeights[resolvedNationalTargetMeta.subBasinId] ??
+            0.25)
+          : 0;
+      const onshoreSstDelta =
+        effWaterForHourC !== null && subWaterW > 0.05
+          ? ((effWaterForHourC - rawTemp) * subWaterW) / 6.0
+          : 0;
+
+      const rawAlaroStep = nationalMgmForecasts?.hourlyAlaro.get(utcKey) ?? null;
+      const alaroTransported = transportNationalAlaroToTarget({
+        spec: provinceSpec,
+        targetLat: location.lat,
+        targetLon: location.lon,
+        targetElevationM: cityElevationM,
+        alaroStep: rawAlaroStep,
+        forecastBundle: nationalMgmForecasts,
+        meshSnapshot: nationalMgmMesh,
+        verticalProfile: nationalVerticalProfile,
+        lapseRateCPerKm: effectiveLapsePerKm,
+        leadHours: leadHour,
+        nwpReferenceTempC: kalmanFallbackTemp
+      });
+      const localAlaroWetGate = evaluateLocalNationalAlaroWetGate({
+        spec: provinceSpec,
+        targetLat: location.lat,
+        targetLon: location.lon,
+        targetElevationM: cityElevationM,
+        targetZone: resolvedNationalTargetMeta.zone,
+        alaroStep: rawAlaroStep,
+        forecastBundle: nationalMgmForecasts,
+        meshSnapshot: nationalMgmMesh
+      });
+      nationalLocalAlaroWetFlag = localAlaroWetGate.isWet;
+
+      const targetSynopticCtx: TargetSynopticContext = {
+        temp850C: temp850ColC,
+        wind850DirDeg: upperDirDeg,
+        wind850SpeedKmh: upperSpeedKmh,
+        wetBulbC: wetBulbStullC(rawTemp, relativeHumidityFromDewPoint(rawTemp, rawDew)),
+        popPct: rawPop
+      };
+
+      const prelimDewForMos = Math.min(
+        kalmanFallbackTemp,
+        blendKalmanCorrectedScalar({
+          snapshot: dewSnap,
+          mos,
+          param: "dewPoint",
+          leadHour,
+          localHour,
+          fallback: rawDew
+        })
+      );
+      const humidityPrelimForMos = Math.round(
+        relativeHumidityFromDewPoint(kalmanFallbackTemp, prelimDewForMos)
+      );
+      const fusedWindSpeed = Number(
+        (
+          blendKalmanCorrectedScalar({
+            snapshot: windSnap,
+            mos,
+            param: "wind",
+            leadHour,
+            localHour,
+            fallback: rawWind
+          }) * nationalVenturiSpeedMult
+        ).toFixed(1)
+      );
+
+      nationalCalHour = evaluateProvinceCalibratedHour({
+        leadHours: leadHour,
+        localHour,
+        month: stepMonth,
+        spec: provinceSpec,
+        bundle: provinceCalibration ?? undefined,
+        tempSnapshot: tempSnap,
+        dewSnapshot: dewSnap,
+        precipSnapshot: precipSnap,
+        windSnapshot: windSnap,
+        pressureSnapshot: pressSnap,
+        drivers: {
+          radiativeClearNight: radNightSignal,
+          solarHeating: Math.min(1.2, swEst / 750),
+          foehnProjection: stepBarrier.foehnTempDeltaC / 4.0,
+          onshoreSstDeltaC: onshoreSstDelta,
+          windDirDeg: rawWindDir,
+          windSpeedKmh: fusedWindSpeed,
+          relHumidityPct: humidityPrelimForMos,
+          cloudCoverPct: rawCloud,
+          solarElevationDeg
+        },
+        mgmAlaroHourly:
+          rawAlaroStep !== null && alaroTransported.mosHookTempC !== null
+            ? {
+                tempC: alaroTransported.mosHookTempC,
+                rhPct: rawAlaroStep.rhPct,
+                windSpeedKmh: rawAlaroStep.windSpeedKmh,
+                isWet: localAlaroWetGate.isWet ?? false
+              }
+            : null,
+        targetMetadata: resolvedNationalTargetMeta ?? undefined,
+        targetPoint: {
+          lat: location.lat,
+          lon: location.lon,
+          elevationM: cityElevationM
+        },
+        centerElevationM: provinceSpec.primaryCenter.demVerifiedElevationM,
+        distFromCenterKm: resolvedNationalTargetMeta?.distFromPrimaryCenterKm,
+        externalFoehnDeltaC: Math.max(0, stepBarrier.foehnTempDeltaC),
+        targetElevationM: cityElevationM,
+        referenceElevationM: cityElevationM,
+        microclimateOffsetC: mergedMicroclimateOffsetC,
+        orographicPrecipMultiplier: nationalBarrierPrecipMult,
+        liveKalmanMos: mos,
+        liveOriginResidualC: nationalLiveOriginResidualC,
+        targetSynopticContext: targetSynopticCtx,
+        ensembleTempMembersC: ensTempWeighted?.values ?? null,
+        ensembleTempWeights: ensTempWeighted?.weights ?? null,
+        ensemblePopPct: baseFusedPrecip.precipProbabilityPct
+      });
+
+      if (nationalCalHour.bimodal?.isBimodal) {
+        bimodalHoursResolved++;
+        hourBimodalByTime.set(timeStr, nationalCalHour.bimodal);
+      }
+    }
+
+    let physAdjustedTemp =
+      nationalCalHour !== null
+        ? nationalCalHour.temperatureC
+        : bursaOuterRes !== null
+          ? bursaOuterRes.temperatureC
+          : vertPhys
+            ? bursaEmosElevTemp !== null || bursaInnerTempRes !== null
+              ? vertPhys.activeMechanism === "LODOS_DRY_FOEHN"
+                ? baseKalmanTemp + 0.18 * vertPhys.tempDeltaC
+                : baseKalmanTemp
+              : baseKalmanTemp + 0.45 * vertPhys.tempDeltaC
+            : baseKalmanTemp;
+
+    if (!isNationalTrProvince && leadHour >= 54 && ensTempWeighted && ensTempStats) {
+      const bimodal = resolveBimodalEnsembleCluster({
+        leadHours: leadHour,
+        emosTempC: physAdjustedTemp,
+        ensembleMembersC: ensTempWeighted.values,
+        ensembleWeights: ensTempWeighted.weights,
+        dProgDtTrendC: 0
+      });
+      if (bimodal.isBimodal) {
+        physAdjustedTemp = bimodal.adjustedTempC;
+        bimodalHoursResolved++;
+        hourBimodalByTime.set(timeStr, bimodal);
+      } else if (bursaEmosElevTemp !== null || bursaInnerTempRes !== null) {
+        const detVals = CORE_MODEL_KEYS.map((k) => tempSnap[k]).filter(
+          (v): v is number => v !== null && v !== undefined && Number.isFinite(v)
+        );
+        if (detVals.length >= 3) {
+          const detMean = detVals.reduce((a, b) => a + b, 0) / detVals.length;
+          const ensAnomalyC = Math.max(-2.6, Math.min(2.6, ensTempStats.p50 - detMean));
+          const ensStabilizeW = Math.min(0.22, ((leadHour - 54) / 114) * 0.22);
+          physAdjustedTemp += ensStabilizeW * ensAnomalyC;
+        }
+      }
+    }
+
+    const dewPointPrelim = Math.min(
+      physAdjustedTemp,
+      bursaOuterRes !== null
+        ? bursaOuterRes.dewPointC
+        : nationalCalHour !== null && nationalCalHour.dewPointC !== null
+          ? nationalCalHour.dewPointC + 0.5 * nationalCustomHookDewDeltaC
+          : blendKalmanCorrectedScalar({
+              snapshot: dewSnap,
+              mos,
+              param: "dewPoint",
+              leadHour,
+              localHour,
+              fallback: rawDew
+            })
+    );
+    const humidityPrelim = Math.round(
+      relativeHumidityFromDewPoint(physAdjustedTemp, dewPointPrelim)
+    );
+
+    const pressure = Number(
+      (
+        nationalCalHour?.pressureMslHpa ??
+        blendKalmanCorrectedScalar({
+          snapshot: pressSnap,
+          mos,
+          param: "pressure",
+          leadHour,
+          localHour,
+          fallback: rawPress
+        })
+      ).toFixed(1)
+    );
+
+    const baseWindSpeed =
+      bursaOuterRes !== null
+        ? bursaOuterRes.windSpeedKmh
+        : (nationalCalHour?.windSpeedKmh ??
+          blendKalmanCorrectedScalar({
+            snapshot: windSnap,
+            mos,
+            param: "wind",
+            leadHour,
+            localHour,
+            fallback: rawWind
+          }));
+    const windSpeed =
+      bursaOuterRes !== null
+        ? bursaOuterRes.windSpeedKmh
+        : Number((baseWindSpeed * nationalVenturiSpeedMult).toFixed(1));
+    const windGusts =
+      bursaOuterRes !== null
+        ? bursaOuterRes.windGustKmh
+        : Number(
+            Math.max(
+              windSpeed,
+              blendHybridParameter(gustSnap, leadGustW, rawGust) * nationalVenturiGustMult
+            ).toFixed(1)
+          );
+    const gustP90 = ensGustStats
+      ? Number(
+          Math.max(
+            windGusts,
+            ensGustStats.p90 *
+              (bursaOuterRes !== null
+                ? Math.max(1, bursaOuterRes.windSpeedMultiplier)
+                : nationalVenturiGustMult)
+          ).toFixed(1)
+        )
+      : undefined;
+    const windDirection = blendWindDirectionDeg(dirSnap, leadWindW, rawWindDir);
+
+    // 2. PRECIPITATION FUSION & NATIONAL SYNOPTIC REGIME BRIDGE
+    const nationalSynopticRes =
+      isNationalTrProvince && provinceSpec && resolvedNationalTargetMeta && nationalStepBarrier
+        ? resolveNationalSynopticRegime({
+            spec: provinceSpec,
+            subBasinId: resolvedNationalTargetMeta.subBasinId,
+            barrierEffect: {
+              ...nationalStepBarrier,
+              precipMultiplier: nationalBarrierPrecipMult
+            },
+            verticalProfile: nationalVerticalProfile,
+            radiativeNightSignal: nationalRadNightSignal,
+            stratusLockActive: nationalStratusLockActive,
+            isNight: solarElevationDeg <= 0,
+            cloudCoverPct: rawCloud,
+            wind10mSpeedKmh: windSpeed,
+            wind10mDirDeg: windDirection,
+            wind850DirDeg: nationalStepAmbientDrivers?.wind850DirDeg ?? rawWindDir,
+            wind850SpeedKmh: nationalStepAmbientDrivers?.wind850SpeedKmh ?? windSpeed,
+            month: stepMonth,
+            surfaceTempC: physAdjustedTemp,
+            relHumidityPct: humidityPrelim,
+            temp850C: nationalStepAmbientDrivers?.temp850C ?? null,
+            temp700C: nationalStepAmbientDrivers?.temp700C ?? null,
+            precipMmHr: rawPrecip,
+            liveWaterTempC: primaryLiveWaterTempC,
+            liveWaterTempsByIdC: cleanLiveWaterTempsByIdC
+          })
+        : null;
+
+    if (nationalSynopticRes) {
+      if (leadHour < 48 && nationalSynopticRes.isUpslopeOrographic) {
+        activeMicroclimateTagSet.add("OROGRAPHIC_UPSLOPE");
+      }
+      if (leadHour === 0 && nationalSynopticRes.regime !== "NEUTRAL_SYNOPTIC") {
+        if (nationalSynopticRes.isUpslopeOrographic) {
+          firstHourNationalRegime = "OROGRAPHIC_UPSLOPE";
+        } else if (firstHourNationalRegime === "STANDARD_PROFILE") {
+          firstHourNationalRegime = nationalSynopticRes.regime;
+        }
+      }
+    }
+
+    const stepRegime = nationalSynopticRes
+      ? nationalSynopticRes.pmqmCompatibleRegime
+      : classifyBursaSynopticRegime({
+          windDir10mDeg: windDirection,
+          windSpeed10mKt: windSpeed * 0.539957,
+          pressureMslHpa: pressure,
+          cloudCoverPct: rawCloud,
+          localHour,
+          month: stepMonth
+        });
+
+    const mgmWetFlag = isCanonicalBursaCenter
       ? mgmStep
         ? mgmStep.isWet
         : mgmDay
           ? mgmDay.isWet
           : null
-      : nationalAlaroStep
-        ? nationalAlaroStep.isWet
-        : nationalMgmDay
-          ? nationalMgmDay.isWet
+      : isBursaDistrictMode
+        ? isLocalDistrictMgmWet
+        : isNationalTrProvince
+          ? nationalLocalAlaroWetFlag
           : null;
 
     const effOroPrecipMult = isNationalTrProvince
@@ -3150,7 +4532,45 @@ export async function fetchWeatherBundle(
       targetElevationM: cityElevationM
     });
 
-    const bursaTrainedPrecip = isBursaEmosActive
+    const virgaVetoed = Boolean(vertPhys && vertPhys.precipMultiplier === 0);
+    hourlyVirgaVetoFlags.push(
+      Boolean(virgaVetoed && !bursaOuterRes?.foehnCancelledOnSouthSlope)
+    );
+
+    const bursaInnerPrecipRes =
+      isBursaDistrictMode && bursaDistrictProfile?.ring === "INNER_EMOS"
+        ? evaluateBursaInnerRingHourlyPrecip({
+            profile: bursaDistrictProfile,
+            leadHours: leadHour,
+            precipSnapshot: precipSnap,
+            modelWeights: leadPrecipW,
+            ensemblePopPct: baseFusedPrecip.precipProbabilityPct,
+            ensembleP75Mm: baseFusedPrecip.consensus.p90Mm ?? null,
+            windowPrecipMediansMm: precipWin.windowMedians,
+            windowMaxWetFrac: precipWin.windowMaxWetFrac,
+            spatialNeighborhoodMm: stencilSlice?.spatialNeighborhoodMm,
+            physicalDrivers: stepDrivers,
+            temp2mC: physAdjustedTemp,
+            relHumidityPct: humidityPrelim,
+            targetElevationM: cityElevationM,
+            isLocalMgmWet: isLocalDistrictMgmWet,
+            marmaraSstC: sstHourC ?? null,
+            temp850C: columnLevels.find((l) => l.pressureHpa === 850)?.tempC ?? null,
+            baseFusedPrecipMm: baseFusedPrecip.precipitationMm,
+            virgaVetoed
+          })
+        : null;
+
+    if (bursaInnerPrecipRes) {
+      if (leadHour < 48 && bursaInnerPrecipRes.activeMechanism !== "STANDARD_PROFILE") {
+        activeMicroclimateTagSet.add(bursaInnerPrecipRes.activeMechanism);
+      }
+      if (leadHour === 0) {
+        firstHourBursaDistrictMechanism = bursaInnerPrecipRes.activeMechanism;
+      }
+    }
+
+    const bursaTrainedPrecip = isCanonicalBursaCenter
       ? predictBursaTrainedPrecip({
           leadHours: leadHour,
           precipSnapshot: precipSnap,
@@ -3162,31 +4582,40 @@ export async function fetchWeatherBundle(
         })
       : null;
 
-    const virgaVetoed = Boolean(vertPhys && vertPhys.precipMultiplier === 0);
     const prelimWetHour =
-      !virgaVetoed &&
-      (bursaTrainedPrecip
-        ? bursaTrainedPrecip.isWet
-        : nationalCalHour !== null
-          ? pmqmCheck.isWetHour || nationalCalHour.precipitationMm >= 0.14
-          : pmqmCheck.isWetHour);
+      bursaOuterRes !== null
+        ? bursaOuterRes.isWet
+        : bursaInnerPrecipRes !== null
+          ? bursaInnerPrecipRes.isWet
+          : !virgaVetoed &&
+            (bursaTrainedPrecip
+              ? bursaTrainedPrecip.isWet
+              : nationalCalHour !== null
+                ? pmqmCheck.isWetHour || nationalCalHour.precipitationMm >= 0.14
+                : pmqmCheck.isWetHour);
 
     const calibratedNwpPrecipMm = prelimWetHour
-      ? bursaTrainedPrecip
-        ? Number(
-            (
-              0.58 * bursaTrainedPrecip.qpfMmHr +
-              0.42 * Math.max(baseFusedPrecip.precipitationMm, pmqmCheck.qpfMmHr)
-            ).toFixed(2)
-          )
-        : nationalCalHour !== null
-          ? Number(
-              (
-                0.50 * nationalCalHour.precipitationMm +
-                0.50 * (0.5 * baseFusedPrecip.precipitationMm * effOroPrecipMult + 0.5 * pmqmCheck.qpfMmHr)
-              ).toFixed(2)
-            )
-          : Number((0.52 * baseFusedPrecip.precipitationMm + 0.48 * pmqmCheck.qpfMmHr).toFixed(2))
+      ? bursaOuterRes !== null
+        ? bursaOuterRes.qpfMmHr
+        : bursaInnerPrecipRes !== null
+          ? bursaInnerPrecipRes.qpfMmHr
+          : bursaTrainedPrecip
+            ? Number(
+                (
+                  0.58 * bursaTrainedPrecip.qpfMmHr +
+                  0.42 * Math.max(baseFusedPrecip.precipitationMm, pmqmCheck.qpfMmHr)
+                ).toFixed(2)
+              )
+            : nationalCalHour !== null
+              ? Number(
+                  (
+                    0.50 * nationalCalHour.precipitationMm +
+                    0.50 *
+                      (0.5 * baseFusedPrecip.precipitationMm * effOroPrecipMult +
+                        0.5 * pmqmCheck.qpfMmHr)
+                  ).toFixed(2)
+                )
+              : Number((0.52 * baseFusedPrecip.precipitationMm + 0.48 * pmqmCheck.qpfMmHr).toFixed(2))
       : 0;
 
     const prelimPrecipMm =
@@ -3199,14 +4628,24 @@ export async function fetchWeatherBundle(
           )[leadHour]
         : calibratedNwpPrecipMm;
 
+    const rawPrelimPopPct =
+      bursaOuterRes !== null
+        ? bursaOuterRes.popPct
+        : bursaInnerPrecipRes !== null
+          ? bursaInnerPrecipRes.popPct
+          : virgaVetoed || (pmqmCheck.drizzleSuppressed && !prelimWetHour)
+            ? Math.min(34, baseFusedPrecip.precipProbabilityPct)
+            : bursaTrainedPrecip
+              ? bursaTrainedPrecip.popPct
+              : nationalCalHour !== null
+                ? Math.round(
+                    0.5 * pmqmCheck.calibratedPopPct + 0.5 * nationalCalHour.precipProbabilityPct
+                  )
+                : pmqmCheck.calibratedPopPct;
     const prelimPopPct =
-      virgaVetoed || (pmqmCheck.drizzleSuppressed && !prelimWetHour)
-        ? Math.min(34, baseFusedPrecip.precipProbabilityPct)
-        : bursaTrainedPrecip
-          ? bursaTrainedPrecip.popPct
-          : nationalCalHour !== null
-            ? Math.round(0.5 * pmqmCheck.calibratedPopPct + 0.5 * nationalCalHour.precipProbabilityPct)
-            : pmqmCheck.calibratedPopPct;
+      nationalCustomHookPopDeltaPct !== 0
+        ? Math.max(0, Math.min(100, Math.round(rawPrelimPopPct + nationalCustomHookPopDeltaPct)))
+        : rawPrelimPopPct;
 
     // 3. UNIFIED CALIBRATED-VS-CALIBRATED HYSTERESIS & SPIN-UP VETO ACROSS ALL 168 HOURS!
     const preLockP3Prev =
@@ -3306,18 +4745,43 @@ export async function fetchWeatherBundle(
       : null;
 
     // 4. VERTICAL SOUNDING & CONVECTIVE PROFILE
-    const soundingLevels = buildSoundingAtIndex(i);
+    const soundingLevels = buildSoundingAtIndex(i, {
+      surfaceTempC: temperature,
+      surfaceHumidityPct: humidity,
+      surfaceDewPointC: dewPoint,
+      mslPressureHpa: pressure,
+      surfaceWindSpeedKmh: windSpeed,
+      surfaceWindDirectionDeg: windDirection,
+      temp700C: columnLevels.find((l) => l.pressureHpa === 700)?.tempC ?? null,
+      wind700SpeedKmh:
+        columnLevels.find((l) => l.pressureHpa === 700) !== undefined
+          ? columnLevels.find((l) => l.pressureHpa === 700)!.windSpeedKt * 1.852
+          : null,
+      wind700DirDeg: columnLevels.find((l) => l.pressureHpa === 700)?.windDirDeg ?? null
+    });
     if (leadHour < 168) {
       hourlySoundings.push(soundingLevels);
     }
     const soundingAnalysis =
       soundingLevels.length >= 2
-        ? analyzeConvectiveProfile({
-            surfaceTempC: temperature,
-            surfaceHumidity: humidity,
-            surfacePressureHpa: pressure,
-            levels: soundingLevels
-          })
+        ? analyzeConvectiveProfile(
+            isCanonicalBursaCenter
+              ? {
+                  surfaceTempC: temperature,
+                  surfaceHumidity: humidity,
+                  surfacePressureHpa: pressure,
+                  levels: soundingLevels
+                }
+              : {
+                  surfaceTempC: temperature,
+                  surfaceHumidity: humidity,
+                  surfacePressureHpa: pressure,
+                  elevationM: cityElevationM,
+                  surfaceWindSpeedKmh: windSpeed,
+                  surfaceWindDirection: windDirection,
+                  levels: soundingLevels
+                }
+          )
         : null;
 
     const hasLivePrecipVerify = leadHour <= 1 && liveMetarHasPrecip;
@@ -3333,8 +4797,17 @@ export async function fetchWeatherBundle(
         : 0;
 
     const wmo = Number(hourlyRaw.weather_code?.[i] ?? 0);
-    const freezingLevelM =
+    const rawFreezingLevelM =
       typeof rawFrz === "number" && Number.isFinite(rawFrz) ? Math.round(rawFrz) : null;
+    const freezingLevelM = isCanonicalBursaCenter
+      ? rawFreezingLevelM
+      : reconcileCanonicalFreezingLevelM({
+          surfaceTempC: temperature,
+          cityElevationM,
+          soundingAboveGround: soundingLevels,
+          rawFreezingLevelM,
+          lapseRateCPerKm: snowEngineLapseCPerKm
+        });
 
     const capeFused = Math.round(
       Math.max(
@@ -3348,13 +4821,24 @@ export async function fetchWeatherBundle(
     );
     const mucapeEff = Math.max(capeFused, soundingAnalysis?.mucape ?? 0);
 
+    const phaseUpperRefTempC =
+      !isCanonicalBursaCenter && cityElevationM >= 1450
+        ? (soundingLevels.find(
+            (lv) =>
+              !(lv as { isSurface?: boolean }).isSurface &&
+              lv.altitudeM >= cityElevationM + 150
+          )?.temperature ??
+          columnLevels.find((l) => l.pressureHpa === 700)?.tempC ??
+          null)
+        : temp850hPa;
+
     const phaseResult = classifyPrecipPhase({
       temperatureC: temperature,
       humidityPct: humidity,
       precipitationMm: fusedPrecip.precipitationMm,
       snowfallCm,
       weatherCode: wmo,
-      temp850hPa,
+      temp850hPa: phaseUpperRefTempC,
       freezingLevelM,
       elevationM: cityElevationM,
       mucape: mucapeEff,
@@ -3516,7 +5000,10 @@ export async function fetchWeatherBundle(
       precipConsensus: fusedPrecip.consensus,
       precipType: phaseResult.precipType,
       precipPhase: phaseResult.precipPhase,
-      snowLineElevationM: phaseResult.snowLineElevationM,
+      snowLineElevationM:
+        phaseResult.snowLineElevationM !== null && nationalCustomHookSnowLineDeltaM !== 0
+          ? Math.max(0, Math.round(phaseResult.snowLineElevationM + nationalCustomHookSnowLineDeltaM))
+          : phaseResult.snowLineElevationM,
       rainAccum: Number(rainAccum.toFixed(1)),
       snowAccum: Number(snowAccum.toFixed(1)),
       weatherCode: effectiveWmo,
@@ -3595,7 +5082,7 @@ export async function fetchWeatherBundle(
       nowcastKalmanGain: mos.anchor.tempKalmanGain,
       bestTempUbRmseC: bestVerifiedTempUbRmseC,
       isBursaEmosActive:
-        isBursaEmosActive ||
+        isBursaEmosSkillActive ||
         Boolean(isNationalTrProvince && provinceSpec?.calibrationTier === "TIER_A_WMO"),
       radarAvailable: radarNowcast.radarAvailable,
       calibratedTempSpreadC: stepCalibratedSpreadC,
@@ -3718,7 +5205,7 @@ export async function fetchWeatherBundle(
         }
       }
 
-      const bursaExtendedCandidate = isBursaEmosActive
+      const bursaExtendedCandidate = isCanonicalBursaCenter
         ? (() => {
             const stepDrv = getBursaPhysicalDriversAt(utcKey, i);
             const bBase = predictBursaTrainedTempC({
@@ -3748,7 +5235,25 @@ export async function fetchWeatherBundle(
             });
             return bBase + dOff;
           })()
-        : isNationalTrProvince && provinceSpec && !hybridStreamFailed
+        : isBursaDistrictMode && bursaDistrictProfile?.ring === "INNER_EMOS"
+          ? evaluateBursaInnerRingHourlyTemp({
+              profile: bursaDistrictProfile,
+              leadHours: leadHour,
+              utcDate,
+              localHourTrt: localHour,
+              isNight: solarElevationDeg <= 0,
+              tempSnapshot: tempSnap,
+              precipSnapshot: precipSnap,
+              neighborMedians: getBursaNeighborMedians(utcKey, rawTemp),
+              physicalDrivers: getBursaPhysicalDriversAt(utcKey, i),
+              localNwpConsensusC: rawTemp,
+              targetElevationM: cityElevationM,
+              inputsAlreadyAt100m: false,
+              lapseRateCPerKm: effectiveLapsePerKm,
+              marmaraSstC: marmaraSstBundle?.currentSstC ?? null,
+              mgmDistrictDay: null
+            }).temperatureC
+          : isNationalTrProvince && provinceSpec && !hybridStreamFailed
           ? evaluateProvinceCalibratedHour({
               leadHours: leadHour,
               localHour,
@@ -3756,6 +5261,14 @@ export async function fetchWeatherBundle(
               spec: provinceSpec,
               bundle: provinceCalibration ?? undefined,
               tempSnapshot: tempSnap,
+              targetMetadata: resolvedNationalTargetMeta ?? undefined,
+              targetPoint: {
+                lat: location.lat,
+                lon: location.lon,
+                elevationM: cityElevationM
+              },
+              centerElevationM: provinceSpec.primaryCenter.demVerifiedElevationM,
+              distFromCenterKm: resolvedNationalTargetMeta?.distFromPrimaryCenterKm,
               targetElevationM: cityElevationM,
               referenceElevationM: cityElevationM,
               liveKalmanMos: mos
@@ -3777,6 +5290,9 @@ export async function fetchWeatherBundle(
         lon: location.lon,
         elevationM: cityElevationM,
         provinceCode: resolvedProvinceCode,
+        id: location.id,
+        district: location.district,
+        name: location.name,
         tempSnapshot: tempSnap,
         dewSnapshot: dewSnap,
         pressSnapshot: pressSnap,
@@ -3849,8 +5365,17 @@ export async function fetchWeatherBundle(
             ? Number(Number(hourlyRaw["temperature_850hPa"][i]).toFixed(1))
             : null;
 
-      const extFrz =
+      const rawExtFrz =
         typeof rawFrz === "number" && Number.isFinite(rawFrz) ? Math.round(rawFrz) : null;
+      const extFrz = isCanonicalBursaCenter
+        ? rawExtFrz
+        : reconcileCanonicalFreezingLevelM({
+            surfaceTempC: extTemp,
+            cityElevationM,
+            soundingAboveGround: null,
+            rawFreezingLevelM: rawExtFrz,
+            lapseRateCPerKm: snowEngineLapseCPerKm
+          });
       const extSnowRaw = Number(
         Math.max(
           0,
@@ -3933,13 +5458,20 @@ export async function fetchWeatherBundle(
         liveMetarWx: null
       });
 
+      const extPhaseUpperTempC =
+        !isCanonicalBursaCenter && cityElevationM >= 1450
+          ? (typeof hourlyRaw["temperature_700hPa"]?.[i] === "number"
+              ? Number(hourlyRaw["temperature_700hPa"][i])
+              : null)
+          : extT850;
+
       const extPhase = classifyPrecipPhase({
         temperatureC: extTemp,
         humidityPct: extRh,
         precipitationMm: extConsistency.finalPrecipMmHr,
         snowfallCm: extSnowCm,
         weatherCode: rawWmo,
-        temp850hPa: extT850,
+        temp850hPa: extPhaseUpperTempC,
         freezingLevelM: extFrz,
         elevationM: cityElevationM,
         mucape: extCapeFused
@@ -4137,6 +5669,29 @@ export async function fetchWeatherBundle(
     }
   }
 
+  const customSnowBands = isBursaDistrictMode
+    ? resolveBursaDistrictHypsometricBands({
+        ...location,
+        elevation: cityElevationM
+      })
+    : isNationalTrProvince && nationalProvinceCode
+      ? resolveProvinceElevationBandSpecs({
+          provinceCode: nationalProvinceCode,
+          targetElevationM: cityElevationM,
+          locationName: location.name,
+          districtName: location.district,
+          targetSeaMaritimityIndex: resolvedNationalTargetMeta?.targetSeaMaritimityIndex
+        })
+      : undefined;
+  const snowSubBasinId = isNationalTrProvince
+    ? (resolvedNationalTargetMeta?.subBasinId ?? null)
+    : isBursaDistrictMode
+      ? (bursaDistrictProfile?.subBasin ?? null)
+      : undefined;
+  const snowCoastalDistKm = isNationalTrProvince
+    ? (resolvedNationalTargetMeta?.coastalDistanceKm ?? null)
+    : undefined;
+
   const all360Hours: HourlyPoint[] = [...hourly, ...extendedSynopticHours];
   const snowSimInputs: SnowSimulationHourInput[] = all360Hours.map((pt, idxAll) => {
     const srcIdx = startIdx + idxAll;
@@ -4146,7 +5701,24 @@ export async function fetchWeatherBundle(
         : tzResolver.localIsoToUtcDate(pt.time);
     const uK = utcD.toISOString().slice(0, 16);
     const eRowIdx = ensIndex.utcIndex.get(uK);
-    const ensTMembers = readEnsembleRow(ensIndex.tempCols, eRowIdx);
+    const rawEnsTMembers = readEnsembleRow(ensIndex.tempCols, eRowIdx);
+    let ensTMembers = rawEnsTMembers;
+    if (!isCanonicalBursaCenter && rawEnsTMembers && rawEnsTMembers.length > 0) {
+      const eRowWeighted = readEnsembleRowWithWeights(
+        ensIndex.tempCols,
+        ensIndex.tempColWeights,
+        eRowIdx
+      );
+      const ensStats = eRowWeighted
+        ? computeEnsembleDistStats(eRowWeighted.values, eRowWeighted.weights)
+        : computeEnsembleDistStats(rawEnsTMembers);
+      if (ensStats !== null) {
+        const calShiftC = pt.temperature - ensStats.p50;
+        if (Number.isFinite(calShiftC) && Math.abs(calShiftC) > 1e-6) {
+          ensTMembers = rawEnsTMembers.map((m) => Number((m + calShiftC).toFixed(2)));
+        }
+      }
+    }
     const hasLiveMetarPrecipAtHour = idxAll <= 1 && liveMetarHasPrecip;
     const isHourWet =
       isWetActiveSample(pt.precipitation) || hasLiveMetarPrecipAtHour;
@@ -4154,7 +5726,10 @@ export async function fetchWeatherBundle(
       isHourWet && srcIdx < times.length
         ? Math.max(0, Number(hourlyRaw.snowfall?.[srcIdx] ?? 0))
         : 0;
-    const sstAtHour = isBursaDomain
+    const hasBursaMarmaraWater =
+      isCanonicalBursaCenter ||
+      Boolean(isBursaDistrictMode && bursaDistrictProfile?.waterBodies.includes("MARMARA_SEA"));
+    const sstAtHour = hasBursaMarmaraWater
       ? (marmaraSstBundle?.hourlySstByUtc.get(uK) ?? marmaraSstBundle?.currentSstC ?? null)
       : isNationalTrProvince
         ? primaryLiveWaterTempC
@@ -4204,21 +5779,41 @@ export async function fetchWeatherBundle(
       waterBodies: isNationalTrProvince && provinceSpec ? provinceSpec.waterBodies : undefined,
       liveWaterTempC: sstAtHour,
       soundingLevels: sLevels,
-      lapseRateCPerKm: effectiveLapsePerKm,
-      ensembleTempMembersC: ensTMembers
+      lapseRateCPerKm: Number((-effectiveLapsePerKm).toFixed(2)),
+      ensembleTempMembersC: ensTMembers,
+      ...(snowSubBasinId !== undefined ? { subBasinId: snowSubBasinId } : {}),
+      ...(snowCoastalDistKm !== undefined ? { coastalDistanceKm: snowCoastalDistKm } : {})
     };
   });
 
   const snowSimOutputs = simulateCoupledSnowTimeline({
     hours: snowSimInputs,
     antecedentHours: antecedentThermalHours,
-    initialSnowpackCm: isNationalTrProvince ? (mgmLiveSnowpackCm ?? undefined) : undefined,
+    initialSnowpackCm: isNationalTrProvince
+      ? (mgmLiveSnowpackCm ?? undefined)
+      : isBursaDistrictMode
+        ? (bursaDistrictLiveSnowpackCm ?? undefined)
+        : undefined,
     provinceCode: resolvedProvinceCode,
     locationName: location.name,
-    waterBodies: isNationalTrProvince && provinceSpec ? provinceSpec.waterBodies : undefined,
+    ...(!isCanonicalBursaCenter && (location.district || bursaDistrictProfile?.districtNameTr)
+      ? { districtName: location.district ?? bursaDistrictProfile?.districtNameTr }
+      : {}),
+    ...(!isCanonicalBursaCenter && location.id ? { locationId: location.id } : {}),
+    ...(customSnowBands ? { customBands: customSnowBands } : {}),
+    ...(snowSubBasinId !== undefined ? { subBasinId: snowSubBasinId } : {}),
+    ...(snowCoastalDistKm !== undefined ? { coastalDistanceKm: snowCoastalDistKm } : {}),
+    waterBodies: isNationalTrProvince
+      ? provinceSpec?.waterBodies
+      : isBursaDistrictMode && bursaDistrictProfile && bursaDistrictProfile.waterBodies.length === 0
+        ? []
+        : undefined,
     liveWaterTempC: isNationalTrProvince
       ? primaryLiveWaterTempC
-      : (marmaraSstBundle?.currentSstC ?? null)
+      : isCanonicalBursaCenter ||
+          Boolean(isBursaDistrictMode && bursaDistrictProfile?.waterBodies.includes("MARMARA_SEA"))
+        ? (marmaraSstBundle?.currentSstC ?? null)
+        : null
   });
 
   const simByTimeMap = new Map<string, SimulatedSnowHourOutput>();
@@ -4298,8 +5893,33 @@ export async function fetchWeatherBundle(
       runningLiquidRainMm += liqPart;
     }
 
-    pt.snowLineElevationM = sim.snowLineElevationM;
-    pt.wetBulbZeroM = sim.wetBulbZeroM;
+    const customSnowDeltaM = hourCustomSnowLineDeltaByTime.get(pt.time) ?? 0;
+    const rawAdjustedSnowLineM =
+      customSnowDeltaM !== 0
+        ? Math.max(0, Math.round(sim.snowLineElevationM + customSnowDeltaM))
+        : sim.snowLineElevationM;
+
+    if (!isCanonicalBursaCenter) {
+      const candidateFrzM =
+        pt.freezingLevelM ??
+        (typeof sim.freezingLevelM === "number" && Number.isFinite(sim.freezingLevelM)
+          ? Math.round(sim.freezingLevelM)
+          : null);
+      const orderedLevels = enforceSnowAndFreezingOrder({
+        freezingLevelM: candidateFrzM,
+        snowLineM: rawAdjustedSnowLineM,
+        wetBulbZeroM: sim.wetBulbZeroM,
+        surfaceTempC: pt.temperature,
+        cityElevationM
+      });
+      pt.freezingLevelM = orderedLevels.freezingLevelM;
+      pt.snowLineElevationM = orderedLevels.snowLineM ?? rawAdjustedSnowLineM;
+      pt.wetBulbZeroM = orderedLevels.wetBulbZeroM ?? sim.wetBulbZeroM;
+    } else {
+      pt.snowLineElevationM = rawAdjustedSnowLineM;
+      pt.wetBulbZeroM = sim.wetBulbZeroM;
+    }
+
     pt.meltingEnergyJkg = sim.meltingEnergyJkg;
     pt.precipPhase = activePhase;
     pt.potentialPrecipPhase = sim.potentialPhase;
@@ -4320,7 +5940,12 @@ export async function fetchWeatherBundle(
     pt.icingRisk = sim.icingRisk;
     pt.blowingSnowRisk = sim.blowingSnowRisk;
     pt.dekStatus = sim.dekStatus;
-    pt.elevationSnowBands = sim.elevationBands;
+    pt.elevationSnowBands = sim.elevationBands.map((b, bIdx) => ({
+      ...b,
+      isReferenceBand: customSnowBands?.[bIdx]
+        ? customSnowBands[bIdx].isReferenceBand
+        : b.elevationM === cityElevationM
+    }));
 
     pt.lightningProbPct = ltEval.lightningProbPct;
     pt.lpiJkg = ltEval.lpiEffectiveJkg;
@@ -4456,7 +6081,7 @@ export async function fetchWeatherBundle(
     nowcastKalmanGain: mos.anchor.tempKalmanGain,
     bestTempUbRmseC: bestVerifiedTempUbRmseC,
     isBursaEmosActive:
-      isBursaEmosActive ||
+      isBursaEmosSkillActive ||
       Boolean(isNationalTrProvince && provinceSpec?.calibrationTier === "TIER_A_WMO"),
     radarAvailable: radarNowcast.radarAvailable,
     calibratedTempSpreadC: curCalibratedSpreadC,
@@ -4669,7 +6294,7 @@ export async function fetchWeatherBundle(
     }
   }
 
-  const nominalHour0: HourlyPoint | undefined = hourly[0]
+  let nominalHour0: HourlyPoint | undefined = hourly[0]
     ? { ...hourly[0] }
     : undefined;
   const sim0 = nominalHour0 ? simByTimeMap.get(nominalHour0.time) : undefined;
@@ -4702,6 +6327,30 @@ export async function fetchWeatherBundle(
     hour0StormCtx: rawStormContexts[0]
   });
 
+  if (!isCanonicalBursaCenter && canonicalNow.hour0) {
+    const h0RecFrzM = reconcileCanonicalFreezingLevelM({
+      surfaceTempC: canonicalNow.hour0.temperature,
+      cityElevationM,
+      soundingAboveGround: hourlySoundings[0] ?? initialSounding,
+      rawFreezingLevelM: canonicalNow.hour0.freezingLevelM,
+      snowLineM: canonicalNow.hour0.snowLineElevationM ?? null,
+      lapseRateCPerKm: snowEngineLapseCPerKm
+    });
+    const h0Ordered = enforceSnowAndFreezingOrder({
+      freezingLevelM: h0RecFrzM,
+      snowLineM: canonicalNow.hour0.snowLineElevationM,
+      wetBulbZeroM: canonicalNow.hour0.wetBulbZeroM,
+      surfaceTempC: canonicalNow.hour0.temperature,
+      cityElevationM
+    });
+    canonicalNow.hour0.freezingLevelM = h0Ordered.freezingLevelM;
+    canonicalNow.hour0.snowLineElevationM =
+      h0Ordered.snowLineM ?? canonicalNow.hour0.snowLineElevationM;
+    canonicalNow.hour0.wetBulbZeroM =
+      h0Ordered.wetBulbZeroM ?? canonicalNow.hour0.wetBulbZeroM;
+    canonicalNow.current.snowLineElevationM = canonicalNow.hour0.snowLineElevationM;
+  }
+
   if (canonicalNow.hour0 && hourly.length > 0) {
     hourly[0] = canonicalNow.hour0;
     hourlyStormEvals[0] = canonicalNow.nowStormEval;
@@ -4709,7 +6358,7 @@ export async function fetchWeatherBundle(
   }
 
   // 15-Minute High-Resolution Nowcast Series (+6h)
-  const minutely15: Minutely15Point[] = [];
+  let minutely15: Minutely15Point[] = [];
   if (min15Raw && Array.isArray(min15Raw.time)) {
     const mTimes: string[] = min15Raw.time;
     const baseHour0 = nominalHour0 ?? hourly[0];
@@ -4748,13 +6397,22 @@ export async function fetchWeatherBundle(
       const mCapeRaw = min15Raw.cape?.[j];
       const mLpiRaw = min15Raw.lightning_potential?.[j];
 
+      const min15UpperTempC =
+        !isCanonicalBursaCenter && cityElevationM >= 1450
+          ? (hourlySoundings[0]?.find(
+              (lv) =>
+                !(lv as { isSurface?: boolean }).isSurface &&
+                lv.altitudeM >= cityElevationM + 150
+            )?.temperature ?? null)
+          : (baseHour0?.temp850hPa ?? null);
+
       const pPhase = classifyPrecipPhase({
         temperatureC: mTemp,
         humidityPct: baseHour0?.humidity ?? 65,
         precipitationMm: is15Wet ? mPrecip * 4 : 0,
         snowfallCm: mSnow,
         weatherCode: mCode,
-        temp850hPa: baseHour0?.temp850hPa ?? null,
+        temp850hPa: min15UpperTempC,
         freezingLevelM: baseHour0?.freezingLevelM ?? null,
         elevationM: cityElevationM,
         mucape: typeof mCapeRaw === "number" ? mCapeRaw : baseHour0?.cape ?? 0
@@ -4779,6 +6437,101 @@ export async function fetchWeatherBundle(
     }
   }
 
+  const firstHourVirgaVeto = Boolean(
+    firstHourVertPhys &&
+      firstHourVertPhys.precipMultiplier === 0 &&
+      firstHourBursaDistrictMechanism !== "UPSLOPE_OROGRAPHIC"
+  );
+  const hasAnyVirgaVeto0To6 =
+    firstHourVirgaVeto || hourlyVirgaVetoFlags.slice(0, 7).some(Boolean);
+
+  const reconciledMin15Mass = reconcileMinutely15AndHourlyMass({
+    minutely15,
+    hourly,
+    subHourOffsetFrac: subHourFrac,
+    nominalHour0,
+    current: canonicalNow.current,
+    radarConfirmedWet: Boolean(
+      radarNowcast.radarAvailable && radarNowcast.currentRainRateMmHr >= 0.08
+    ),
+    virgaVetoed: hasAnyVirgaVeto0To6
+      ? hourlyVirgaVetoFlags.length >= 7
+        ? hourlyVirgaVetoFlags.slice(0, 7)
+        : firstHourVirgaVeto
+      : false,
+    elapsedHour0ObservedMm:
+      liveSurfacePrecipMmHr !== null
+        ? Number((subHourFrac * liveSurfacePrecipMmHr).toFixed(2))
+        : null
+  });
+
+  minutely15 = reconciledMin15Mass.minutely15;
+  const maxReconciledHourIdx = Math.min(6, hourly.length - 1);
+  for (let k = 0; k <= maxReconciledHourIdx; k++) {
+    const recH = reconciledMin15Mass.hourly[k];
+    const isRecWet = isWetActiveSample(recH.precipitation, recH.airSnowCm);
+    const syncedSnowProb =
+      !isRecWet && recH.precipProbability < 15 ? 0 : (recH.airSnowProbPct ?? 0);
+    recH.airSnowProbPct = syncedSnowProb;
+    if (recH.elevationSnowBands) {
+      recH.elevationSnowBands = recH.elevationSnowBands.map((b) =>
+        b.isReferenceBand
+          ? {
+              ...b,
+              tempMeanC: Number(recH.temperature.toFixed(1)),
+              wetBulbMeanC: Number(
+                (recH.wetBulbC ?? wetBulbStullC(recH.temperature, recH.humidity)).toFixed(1)
+              ),
+              precipPhase: recH.precipPhase ?? "none",
+              snowProbPct: syncedSnowProb,
+              airSnowCm: recH.airSnowCm ?? 0,
+              groundSnowCm: recH.groundSnowCm ?? 0,
+              roadSnowCm: recH.roadSnowCm ?? 0,
+              maxSnowpackCm: recH.snowpackDepthCm ?? b.maxSnowpackCm
+            }
+          : b
+      );
+    }
+    hourly[k] = recH;
+    hourlyPrecipTrack[k] = recH.precipitation;
+    if (!isRecWet) {
+      const prevSim = simByTimeMap.get(recH.time);
+      if (
+        prevSim &&
+        (k > 0 || !isWetActiveSample(reconciledMin15Mass.nominalHour0?.precipitation ?? 0))
+      ) {
+        simByTimeMap.set(recH.time, {
+          ...prevSim,
+          refinedPhase: "none",
+          airSnowProbPct: syncedSnowProb,
+          airSnowCm: 0,
+          airSnowP90Cm: 0,
+          groundSnowCm: 0,
+          groundSnowP90Cm: 0,
+          roadSnowCm: 0,
+          rawAirSnowCm: 0,
+          rawAirSnowP90Cm: 0,
+          rawGroundSnowCm: 0,
+          rawGroundSnowP90Cm: 0,
+          rawRoadSnowCm: 0,
+          airSnowCmRaw: 0,
+          airSnowP90CmRaw: 0,
+          groundSnowCmRaw: 0,
+          groundSnowP90CmRaw: 0,
+          roadSnowCmRaw: 0
+        });
+      }
+    }
+  }
+  nominalHour0 = reconciledMin15Mass.nominalHour0;
+  if (reconciledMin15Mass.current) {
+    canonicalNow.current = {
+      ...reconciledMin15Mass.current,
+      snowLineElevationM:
+        hourly[0]?.snowLineElevationM ?? reconciledMin15Mass.current.snowLineElevationM
+    };
+  }
+
   const stormAssessment = buildStormAssessment(
     hourlyStormEvals.slice(0, 48),
     hourlyPrecipTrack.slice(0, 48)
@@ -4798,25 +6551,43 @@ export async function fetchWeatherBundle(
     hourlyByTimeMap.set(pt.time, pt);
   }
   const todayLedgerExtremes = getTodayObservedExtremesFromLedger(ledgerLocKey, todayDateYmd);
-  const bursaGaugeTodayMm =
-    bursaMesh?.stations
-      .filter(
-        (s) =>
-          s.qcWeight > 0.3 &&
-          s.precipToday00Mm !== null &&
-          s.precipToday00Mm !== undefined
+  const originBursaLedgerRecorded =
+    liveBursaSurface !== null && Number.isFinite(liveBursaSurface.tempC);
+  const originBursaLedgerPrecipMm = originBursaLedgerRecorded
+    ? Math.max(0, liveBursaSurface.precipRateMmHr)
+    : 0;
+  const bursaDistrictLedgerHoursExclOrigin = Math.max(
+    0,
+    todayLedgerExtremes.observedHours - (originBursaLedgerRecorded ? 1 : 0)
+  );
+  const bursaDistrictLedgerPrecipExclOriginMm = originBursaLedgerRecorded
+    ? Math.max(
+        0,
+        Number((todayLedgerExtremes.precipSumMm - originBursaLedgerPrecipMm).toFixed(2))
       )
-      .sort((a, b) => b.qcWeight - a.qcWeight)[0]?.precipToday00Mm ?? null;
+    : todayLedgerExtremes.precipSumMm;
+
+  const bursaGaugeTodayMm = isBursaDistrictMode
+    ? computeBursaDistrictGaugeTodayMm(bursaMesh, location)
+    : (bursaMesh?.stations
+        .filter(
+          (s) =>
+            s.qcWeight > 0.3 &&
+            s.precipToday00Mm !== null &&
+            s.precipToday00Mm !== undefined
+        )
+        .sort((a, b) => b.qcWeight - a.qcWeight)[0]?.precipToday00Mm ?? null);
   const nationalGaugeTodayMm =
     nationalMgmMesh?.stations
       .filter((s) => s.qcWeight > 0.3 && s.precip24HrMm !== null && s.precip24HrMm !== undefined)
       .sort((a, b) => b.qcWeight - a.qcWeight)[0]?.precip24HrMm ?? null;
-  const hasLiveTodayRain = isBursaDomain
+  const hasLiveTodayRain = isCanonicalBursaCenter
     ? bursaGaugeTodayMm !== null ||
       (todayLedgerExtremes.observedHours > 0 && todayLedgerExtremes.precipSumMm > 0)
-    : isNationalTrProvince
-      ? nationalGaugeTodayMm !== null ||
-        (todayLedgerExtremes.observedHours > 0 && todayLedgerExtremes.precipSumMm > 0)
+    : isBursaDistrictMode
+      ? bursaGaugeTodayMm !== null ||
+        (bursaDistrictLedgerHoursExclOrigin > 0 &&
+          bursaDistrictLedgerPrecipExclOriginMm > 0)
       : false;
 
   const rawTimeToIndex = new Map<string, number>();
@@ -4841,6 +6612,9 @@ export async function fetchWeatherBundle(
     let maxP90 = -Infinity;
     let precipSum = 0;
     let precipP90Sum = 0;
+    let pastTodayModelMm = 0;
+    let remainingTodayFromNowMm = 0;
+    let remainingTodayFromNowP90Mm = 0;
     let maxPop = 0;
     let maxWind = 0;
     let maxGust = 0;
@@ -4862,8 +6636,35 @@ export async function fetchWeatherBundle(
         if (existingH.tempP90 !== undefined && existingH.tempP90 < minP90) minP90 = existingH.tempP90;
         if (existingH.tempP10 !== undefined && existingH.tempP10 > maxP10) maxP10 = existingH.tempP10;
         if (existingH.tempP90 !== undefined && existingH.tempP90 > maxP90) maxP90 = existingH.tempP90;
-        precipSum += existingH.precipitation;
-        precipP90Sum += existingH.precipConsensus.p90Mm ?? existingH.precipitation;
+        if (dIdx === 0 && isBursaDistrictMode && hasLiveTodayRain && hh === startLocalHour) {
+          const remH0Mm = reconciledMin15Mass.remainingHour0MassMm;
+          const fullH0P90 = existingH.precipConsensus.p90Mm ?? existingH.precipitation;
+          precipSum += remH0Mm;
+          precipP90Sum += Math.max(
+            remH0Mm,
+            Number((fullH0P90 * reconciledMin15Mass.remainingHour0Fraction).toFixed(2))
+          );
+        } else {
+          precipSum += existingH.precipitation;
+          precipP90Sum += existingH.precipConsensus.p90Mm ?? existingH.precipitation;
+        }
+        if (dIdx === 0 && isNationalTrProvince) {
+          if (hh === startLocalHour) {
+            pastTodayModelMm += reconciledMin15Mass.elapsedHour0MassMm;
+            remainingTodayFromNowMm += reconciledMin15Mass.remainingHour0MassMm;
+            const fullH0P90 = existingH.precipConsensus.p90Mm ?? existingH.precipitation;
+            remainingTodayFromNowP90Mm += Math.max(
+              reconciledMin15Mass.remainingHour0MassMm,
+              Number((fullH0P90 * reconciledMin15Mass.remainingHour0Fraction).toFixed(2))
+            );
+          } else if (hh > startLocalHour) {
+            remainingTodayFromNowMm += existingH.precipitation;
+            remainingTodayFromNowP90Mm +=
+              existingH.precipConsensus.p90Mm ?? existingH.precipitation;
+          } else {
+            pastTodayModelMm += existingH.precipitation;
+          }
+        }
         maxPop = Math.max(maxPop, existingH.precipProbability);
         maxWind = Math.max(maxWind, existingH.windSpeed);
         maxGust = Math.max(maxGust, existingH.windGusts);
@@ -4907,6 +6708,9 @@ export async function fetchWeatherBundle(
             precipSum += rP;
             precipP90Sum += rP;
           }
+          if (isNationalTrProvince) {
+            pastTodayModelMm += rP;
+          }
           maxPop = Math.max(
             maxPop,
             Number(hourlyRaw.precipitation_probability?.[rawPastIdx] ?? 0)
@@ -4938,7 +6742,7 @@ export async function fetchWeatherBundle(
         fallback: Number(dailyRaw.temperature_2m_max?.[dIdx] ?? 15),
         ensembleP50: eTStats?.p50 ?? null
       });
-      const tBursa = isBursaEmosActive
+      const tBursa = isCanonicalBursaCenter
         ? predictBursaTrainedTempC({
             leadHours: leadH,
             utcDate,
@@ -4971,7 +6775,24 @@ export async function fetchWeatherBundle(
               marmaraSstC: marmaraSstBundle?.currentSstC ?? null,
               mgmDistrictDay: mgmForecasts?.dailyDistrict.get(dateStr) ?? null
             })
-          : isNationalTrProvince && provinceSpec && !hybridStreamFailed
+          : isBursaDistrictMode && bursaDistrictProfile?.ring === "INNER_EMOS"
+            ? evaluateBursaInnerRingHourlyTemp({
+                profile: bursaDistrictProfile,
+                leadHours: leadH,
+                utcDate,
+                localHourTrt: hh,
+                isNight: pastHourSolarElev <= 0,
+                tempSnapshot: tSnap,
+                precipSnapshot: pSnap,
+                neighborMedians: getBursaNeighborMedians(uKey, tKalman),
+                localNwpConsensusC: tKalman,
+                targetElevationM: cityElevationM,
+                inputsAlreadyAt100m: false,
+                lapseRateCPerKm: effectiveLapsePerKm,
+                marmaraSstC: marmaraSstBundle?.currentSstC ?? null,
+                mgmDistrictDay: mgmForecasts?.dailyDistrict.get(dateStr) ?? null
+              }).temperatureC
+            : isNationalTrProvince && provinceSpec && !hybridStreamFailed
             ? evaluateProvinceCalibratedHour({
                 leadHours: leadH,
                 localHour: hh,
@@ -4979,6 +6800,14 @@ export async function fetchWeatherBundle(
                 spec: provinceSpec,
                 bundle: provinceCalibration ?? undefined,
                 tempSnapshot: tSnap,
+                targetMetadata: resolvedNationalTargetMeta ?? undefined,
+                targetPoint: {
+                  lat: location.lat,
+                  lon: location.lon,
+                  elevationM: cityElevationM
+                },
+                centerElevationM: provinceSpec.primaryCenter.demVerifiedElevationM,
+                distFromCenterKm: resolvedNationalTargetMeta?.distFromPrimaryCenterKm,
                 targetElevationM: cityElevationM,
                 referenceElevationM: cityElevationM,
                 liveKalmanMos: mos
@@ -5011,9 +6840,16 @@ export async function fetchWeatherBundle(
           precipSum += fpBase.precipitationMm;
           precipP90Sum += fpBase.consensus.p90Mm ?? fpBase.precipitationMm;
         }
+        if (isNationalTrProvince) {
+          pastTodayModelMm += fpBase.precipitationMm;
+        }
       } else {
         precipSum += fpBase.precipitationMm;
         precipP90Sum += fpBase.consensus.p90Mm ?? fpBase.precipitationMm;
+        if (dIdx === 0 && isNationalTrProvince && hh >= startLocalHour) {
+          remainingTodayFromNowMm += fpBase.precipitationMm;
+          remainingTodayFromNowP90Mm += fpBase.consensus.p90Mm ?? fpBase.precipitationMm;
+        }
       }
       maxPop = Math.max(maxPop, fpBase.precipProbabilityPct);
       const wCal = blendKalmanCorrectedScalar({
@@ -5035,37 +6871,89 @@ export async function fetchWeatherBundle(
 
     let finalMax = matchedDayHours >= 8 && Number.isFinite(maxT) ? maxT : rawMax;
     let finalMin = matchedDayHours >= 8 && Number.isFinite(minT) ? minT : rawMin;
+    let nationalDay0Rec: ReturnType<typeof reconcileNationalDay0PrecipAndHours> | null = null;
 
     if (dIdx === 0) {
-      finalMax = Math.max(finalMax, canonicalNow.current.temperature);
-      finalMin = Math.min(finalMin, canonicalNow.current.temperature);
       maxStormScore = Math.max(maxStormScore, canonicalNow.current.stormScore ?? 0);
-      if (todayLedgerExtremes.maxTempC !== null) {
-        finalMax = Math.max(finalMax, todayLedgerExtremes.maxTempC);
-      }
-      if (todayLedgerExtremes.minTempC !== null) {
-        finalMin = Math.min(finalMin, todayLedgerExtremes.minTempC);
-      }
-      if (
-        activeMgmTodayMaxC !== null &&
-        activeMgmTodayMaxC !== undefined &&
-        Math.abs(activeMgmTodayMaxC - finalMax) <= 3.5
-      ) {
-        finalMax = Math.max(finalMax, 0.5 * finalMax + 0.5 * activeMgmTodayMaxC);
-      }
-      if (
-        activeMgmTodayMinC !== null &&
-        activeMgmTodayMinC !== undefined &&
-        Math.abs(activeMgmTodayMinC - finalMin) <= 3.5
-      ) {
-        finalMin = Math.min(finalMin, 0.5 * finalMin + 0.5 * activeMgmTodayMinC);
-      }
-      if (hasLiveTodayRain) {
-        const obsTodayRain = isBursaDomain
-          ? (bursaGaugeTodayMm ?? todayLedgerExtremes.precipSumMm)
-          : (nationalGaugeTodayMm ?? todayLedgerExtremes.precipSumMm);
-        precipSum += Math.max(0, obsTodayRain ?? 0);
-        precipP90Sum += Math.max(0, obsTodayRain ?? 0);
+      if (isNationalTrProvince) {
+        nationalDay0Rec = reconcileNationalDay0PrecipAndHours({
+          targetLat: location.lat,
+          targetLon: location.lon,
+          targetElevationM: cityElevationM,
+          centerElevationM: provinceSpec?.primaryCenter.demVerifiedElevationM ?? null,
+          provinceCode: nationalProvinceCode ?? undefined,
+          matchedDayHours,
+          localHour: startLocalHour,
+          localMinute: Number.isFinite(parsedCurMinutes) ? parsedCurMinutes : 0,
+          sumTodayHourlyMm: precipSum,
+          sumTodayHourlyP90Mm: precipP90Sum,
+          pastTodayHourlyMm: Number(pastTodayModelMm.toFixed(2)),
+          remainingTodayFromNowMm: Number(remainingTodayFromNowMm.toFixed(2)),
+          remainingTodayFromNowP90Mm: Number(remainingTodayFromNowP90Mm.toFixed(2)),
+          stations: nationalMgmMesh?.stations ?? null,
+          ledgerTodayPrecipMm: todayLedgerExtremes.precipSumMm,
+          ledgerObservedHours: todayLedgerExtremes.observedHours,
+          hourlyMinTempC: Number.isFinite(minT) ? minT : null,
+          hourlyMaxTempC: Number.isFinite(maxT) ? maxT : null,
+          currentTempC: canonicalNow.current.temperature,
+          ledgerMinTempC: todayLedgerExtremes.minTempC,
+          ledgerMaxTempC: todayLedgerExtremes.maxTempC,
+          mgmTodayObservedMinC: activeMgmTodayMinC ?? null,
+          mgmTodayObservedMaxC: activeMgmTodayMaxC ?? null,
+          rawDailyMinTempC: rawMin,
+          rawDailyMaxTempC: rawMax,
+          rawDailyPrecipSumMm: rawPrecipSum,
+          hourlyMaxPopPct: maxPop,
+          rawDailyPopMaxPct: rawPopMax,
+          hourlyMaxWindKmh: maxWind,
+          hourlyMaxGustKmh: maxGust > 0 ? maxGust : null,
+          rawDailyWindMaxKmh: rawWindMax
+        });
+        if (nationalDay0Rec.reconciledMaxTempC !== null) {
+          finalMax = nationalDay0Rec.reconciledMaxTempC;
+        }
+        if (nationalDay0Rec.reconciledMinTempC !== null) {
+          finalMin = nationalDay0Rec.reconciledMinTempC;
+        }
+      } else {
+        finalMax = Math.max(finalMax, canonicalNow.current.temperature);
+        finalMin = Math.min(finalMin, canonicalNow.current.temperature);
+        if (todayLedgerExtremes.maxTempC !== null) {
+          finalMax = Math.max(finalMax, todayLedgerExtremes.maxTempC);
+        }
+        if (todayLedgerExtremes.minTempC !== null) {
+          finalMin = Math.min(finalMin, todayLedgerExtremes.minTempC);
+        }
+        if (
+          activeMgmTodayMaxC !== null &&
+          activeMgmTodayMaxC !== undefined &&
+          Math.abs(activeMgmTodayMaxC - finalMax) <= 3.5
+        ) {
+          finalMax = Math.max(finalMax, 0.5 * finalMax + 0.5 * activeMgmTodayMaxC);
+        }
+        if (
+          activeMgmTodayMinC !== null &&
+          activeMgmTodayMinC !== undefined &&
+          Math.abs(activeMgmTodayMinC - finalMin) <= 3.5
+        ) {
+          finalMin = Math.min(finalMin, 0.5 * finalMin + 0.5 * activeMgmTodayMinC);
+        }
+        if (hasLiveTodayRain) {
+          const obsTodayRain = isBursaDistrictMode
+            ? (bursaGaugeTodayMm !== null
+                ? bursaGaugeTodayMm
+                : Number(
+                    (
+                      bursaDistrictLedgerPrecipExclOriginMm +
+                      reconciledMin15Mass.elapsedHour0MassMm
+                    ).toFixed(2)
+                  ))
+            : isBursaDomain
+              ? (bursaGaugeTodayMm ?? todayLedgerExtremes.precipSumMm)
+              : (nationalGaugeTodayMm ?? todayLedgerExtremes.precipSumMm);
+          precipSum += Math.max(0, obsTodayRain ?? 0);
+          precipP90Sum += Math.max(0, obsTodayRain ?? 0);
+        }
       }
     }
 
@@ -5075,12 +6963,21 @@ export async function fetchWeatherBundle(
       finalMax = mid;
     }
 
-    const finalPrecip =
-      matchedDayHours >= 8 ? Number(precipSum.toFixed(1)) : Number(rawPrecipSum.toFixed(1));
-    const finalPop =
-      matchedDayHours >= 8 ? Math.round(maxPop) : Math.round(rawPopMax);
-    const finalWind =
-      matchedDayHours >= 8 ? Math.round(maxWind) : Math.round(rawWindMax);
+    const finalPrecip = nationalDay0Rec
+      ? nationalDay0Rec.reconciledPrecipMm
+      : matchedDayHours >= 8
+        ? Number(precipSum.toFixed(1))
+        : Number(rawPrecipSum.toFixed(1));
+    const finalPop = nationalDay0Rec
+      ? nationalDay0Rec.reconciledPopPct
+      : matchedDayHours >= 8
+        ? Math.round(maxPop)
+        : Math.round(rawPopMax);
+    const finalWind = nationalDay0Rec
+      ? nationalDay0Rec.reconciledWindMaxKmh
+      : matchedDayHours >= 8
+        ? Math.round(maxWind)
+        : Math.round(rawWindMax);
 
     let code = Number(dailyRaw.weather_code?.[dIdx] ?? 0);
     if (finalPrecip < 0.2 && finalPop < 42 && code >= 51) {
@@ -5102,13 +6999,20 @@ export async function fetchWeatherBundle(
           ? "CONVERGING"
           : "WATCH";
 
-    const dayClim = computeDailyClimatologyNormals({
-      lat: location.lat,
-      lon: location.lon,
-      elevationM: cityElevationM,
-      dateYmd: dateStr,
-      provinceCode: resolvedProvinceCode
-    });
+    const dayClim =
+      isBursaDistrictMode && bursaDistrictProfile
+        ? computeBursaDistrictDailyClimatology({
+            profile: bursaDistrictProfile,
+            dateYmdOrDoy: dateStr,
+            targetElevationM: cityElevationM
+          })
+        : computeDailyClimatologyNormals({
+            lat: location.lat,
+            lon: location.lon,
+            elevationM: cityElevationM,
+            dateYmd: dateStr,
+            provinceCode: resolvedProvinceCode
+          });
     const finalMaxRounded = Number(finalMax.toFixed(1));
     const finalMinRounded = Number(finalMin.toFixed(1));
     const tempAnomalyC = Number(
@@ -5380,7 +7284,11 @@ export async function fetchWeatherBundle(
       weatherCode: code,
       condition: mapWmoCodeToLabel(code),
       precipSum: finalPrecip,
-      precipP90: matchedDayHours >= 8 ? Number(precipP90Sum.toFixed(1)) : undefined,
+      precipP90: nationalDay0Rec
+        ? nationalDay0Rec.reconciledPrecipP90Mm
+        : matchedDayHours >= 8
+          ? Number(precipP90Sum.toFixed(1))
+          : undefined,
       precipProbabilityMax: finalPop,
       precipPhase: dominantPhase,
       snowProbMaxPct: daySnowProbMaxPct,
@@ -5405,7 +7313,11 @@ export async function fetchWeatherBundle(
       dekStatus: dayDekMax,
       elevationSnowBands: dayElevationBands.length > 0 ? dayElevationBands : undefined,
       windSpeedMax: finalWind,
-      windGustMax: matchedDayHours >= 8 ? Math.round(maxGust) : undefined,
+      windGustMax: nationalDay0Rec
+        ? nationalDay0Rec.reconciledWindGustMaxKmh
+        : matchedDayHours >= 8
+          ? Math.round(maxGust)
+          : undefined,
       dominantWindCompass: windDirectionToCompass(avgWindDeg),
       stormScoreMax: maxStormScore > 0 ? maxStormScore : undefined,
       lightningProbMaxPct: dayLightningProbMax,
@@ -5433,7 +7345,10 @@ export async function fetchWeatherBundle(
     lat: location.lat,
     lon: location.lon,
     elevationM: cityElevationM,
-    provinceCode: resolvedProvinceCode
+    provinceCode: resolvedProvinceCode,
+    id: location.id,
+    district: location.district,
+    name: location.name
   });
 
   // 6C. SNOW & LIGHTNING OBSERVATORY SUMMARY
@@ -5634,22 +7549,80 @@ export async function fetchWeatherBundle(
           reason:
             "Gece/cephe orajları için MUCAPE, dönen fırtınalar için 0–3 km SRH/SCP ve ani hamle için DCAPE birleşik 0–100 tehdit skoruna çevrilir."
         },
-        {
-          parameter: "Deniz Seviyesi Basıncı & Rüzgar",
-          primaryEngine: topModelLabel(mos.shortRangeWeights.pressure),
-          weightsLabel: formatWeightsLabel(mos.shortRangeWeights.pressure),
-          standardRef: "19-İlçe MGM QNH Kalman + Vektörel Rüzgar + P90 Hamle",
-          reason:
-            "Kalman sapma giderimli deniz seviyesi basıncı, 3s barometrik cephe eğilimi ve 212-üye P90 fırtına hamlesi."
-        },
-        {
-          parameter: "3-Katmanlı Dikey Sütun & Marmara SST",
-          primaryEngine: "Parçalı Hidrostatik + Froude/DEK Fiziği",
-          weightsLabel: `Γ_ova ${mos.summary.envLapseRateCPerKm}°C/km · SST ${marmaraSstBundle?.currentSstC ?? 14}°C`,
-          standardRef: "Ova/Yamaç/Zirve 3-Katman Lapse · Canlı Copernicus SST",
-          reason:
-            "Ova tabanı (0–550m), orta yamaç (550–1300m) ve Uludağ zirve (1300–2000m) ayrı gradyanlarla çözülür; Lodos fönü ve Marmara DEK canlı SST ile modellenir."
-        }
+        isBursaDistrictMode && bursaDistrictProfile
+          ? bursaDistrictProfile.subBasin === "SOUTH_ULUDAG_MOUNTAIN"
+            ? {
+                parameter: "Barometrik Basınç, Sırt Akışı & Rüzgar",
+                primaryEngine: topModelLabel(mos.shortRangeWeights.pressure),
+                weightsLabel: formatWeightsLabel(mos.shortRangeWeights.pressure),
+                standardRef: `${bursaDistrictProfile.nameTr} MGM#${bursaDistrictProfile.mgmSondurumIstNo} Barometrik Kalman + Sırt Rüzgarı + P90 Hamle`,
+                reason: `${bursaDistrictProfile.nameTr} (${cityElevationM} m) irtifa basıncı, orografik sırt hızlanması ve 212-üye P90 fırtına hamlesi.`
+              }
+            : !bursaDistrictProfile.waterBodies.includes("MARMARA_SEA")
+              ? {
+                  parameter: "İndirgenmiş Basınç, Havza Kanalı & Rüzgar",
+                  primaryEngine: topModelLabel(mos.shortRangeWeights.pressure),
+                  weightsLabel: formatWeightsLabel(mos.shortRangeWeights.pressure),
+                  standardRef: `${bursaDistrictProfile.nameTr} MGM#${bursaDistrictProfile.mgmSondurumIstNo} QNH Kalman + Vadi/Havza Rüzgarı + P90 Hamle`,
+                  reason: `${bursaDistrictProfile.nameTr} havza istasyonları ile kalibre edilmiş basınç eğilimi, soğuk hava kaması / geçit rüzgarı ve 212-üye P90 hamlesi.`
+                }
+              : {
+                  parameter: "Deniz Seviyesi Basıncı & Kıyı/Geçit Rüzgarı",
+                  primaryEngine: topModelLabel(mos.shortRangeWeights.pressure),
+                  weightsLabel: formatWeightsLabel(mos.shortRangeWeights.pressure),
+                  standardRef: `${bursaDistrictProfile.nameTr} MGM#${bursaDistrictProfile.mgmSondurumIstNo} QNH Kalman + Vektörel Rüzgar + P90 Hamle`,
+                  reason: `${bursaDistrictProfile.nameTr} yerel MGM istasyonu ile kalibre edilmiş deniz seviyesi basıncı, 3s barometrik eğilim ve 212-üye P90 fırtına hamlesi.`
+                }
+          : {
+              parameter: "Deniz Seviyesi Basıncı & Rüzgar",
+              primaryEngine: topModelLabel(mos.shortRangeWeights.pressure),
+              weightsLabel: formatWeightsLabel(mos.shortRangeWeights.pressure),
+              standardRef: "19-İlçe MGM QNH Kalman + Vektörel Rüzgar + P90 Hamle",
+              reason:
+                "Kalman sapma giderimli deniz seviyesi basıncı, 3s barometrik cephe eğilimi ve 212-üye P90 fırtına hamlesi."
+            },
+        isBursaDistrictMode && bursaDistrictProfile
+          ? bursaDistrictProfile.waterBodies.includes("MARMARA_SEA")
+            ? {
+                parameter: `3-Katmanlı Dikey Sütun & ${bursaDistrictProfile.waterBodyLabelTr ?? "Marmara Denizi"}`,
+                primaryEngine:
+                  bursaDistrictProfile.ring === "INNER_EMOS"
+                    ? "İç-Halka Yamaç/Kıyı EMOS + Deniz-Hava Fiziği"
+                    : "Bursa Dış-Halka Koridor + Deniz-Hava Fiziği",
+                weightsLabel: `Γ ${mos.summary.envLapseRateCPerKm}°C/km · SST ${marmaraSstBundle?.currentSstC ?? 14}°C`,
+                standardRef: `${bursaDistrictProfile.nameTr} 4-Bant Hipsometri · Canlı Copernicus SST`,
+                reason: `${bursaDistrictProfile.nameTr} (${cityElevationM} m) yerel dikey sıcaklık gradyanı ve ${bursaDistrictProfile.waterBodyLabelTr ?? "Marmara Denizi"} su kütlesi akısı birlikte çözülür.`
+              }
+            : bursaDistrictProfile.waterBodyLabelTr
+              ? {
+                  parameter: `3-Katmanlı Dikey Sütun & ${bursaDistrictProfile.waterBodyLabelTr}`,
+                  primaryEngine: "Graben Hidrostatik + Soğuk Kama Fiziği",
+                  weightsLabel: `Γ ${mos.summary.envLapseRateCPerKm}°C/km · Z_hedef ${cityElevationM} m`,
+                  standardRef: `${bursaDistrictProfile.nameTr} 4-Bant Hipsometri · ${bursaDistrictProfile.waterBodyLabelTr}`,
+                  reason: `${bursaDistrictProfile.nameTr} (${cityElevationM} m) graben soğuk havuz enversiyonu ve ${bursaDistrictProfile.waterBodyLabelTr} göl-vadi etkileşimi çözülür.`
+                }
+              : {
+                  parameter: `3-Katmanlı Dikey Sütun & ${
+                    bursaDistrictProfile.subBasin === "SOUTH_ULUDAG_MOUNTAIN"
+                      ? "Orografik Kütle Fiziği"
+                      : "Havza Enversiyon Fiziği"
+                  }`,
+                  primaryEngine:
+                    bursaDistrictProfile.subBasin === "SOUTH_ULUDAG_MOUNTAIN"
+                      ? "Yüksek Dağ Orografik Yükselim & Kar-Albedo Çözücüsü"
+                      : "Kapalı Havza Soğuk Kama & Enversiyon Çözücüsü",
+                  weightsLabel: `Γ ${mos.summary.envLapseRateCPerKm}°C/km · Z_hedef ${cityElevationM} m`,
+                  standardRef: `${bursaDistrictProfile.nameTr} 4-Bant Hipsometri · Karasal Sınır Katmanı`,
+                  reason: `${bursaDistrictProfile.nameTr} (${cityElevationM} m) yerel dikey sıcaklık gradyanı, orografik yamaç/yağış gölgesi ve soğuk hava kaması izole karasal sütunda çözülür.`
+                }
+          : {
+              parameter: "3-Katmanlı Dikey Sütun & Marmara SST",
+              primaryEngine: "Parçalı Hidrostatik + Froude/DEK Fiziği",
+              weightsLabel: `Γ_ova ${mos.summary.envLapseRateCPerKm}°C/km · SST ${marmaraSstBundle?.currentSstC ?? 14}°C`,
+              standardRef: "Ova/Yamaç/Zirve 3-Katman Lapse · Canlı Copernicus SST",
+              reason:
+                "Ova tabanı (0–550m), orta yamaç (550–1300m) ve Uludağ zirve (1300–2000m) ayrı gradyanlarla çözülür; Lodos fönü ve Marmara DEK canlı SST ile modellenir."
+            }
       ]
     : isNationalTrProvince && provinceSpec
       ? (() => {
@@ -5795,29 +7768,57 @@ export async function fetchWeatherBundle(
   };
   const nationalRegimeLabelMap: Record<string, string> = {
     FOEHN_LEE: `${provinceSpec?.nameTr ?? ""} Fön / Rüzgaraltı Isınması`.trim(),
+    LODOS_FOEHN: `${provinceSpec?.nameTr ?? ""} Fön / Rüzgaraltı Isınması`.trim(),
     UPSLOPE_OROGRAPHIC: `${provinceSpec?.nameTr ?? ""} Orografik Yamaç Yükselimi`.trim(),
+    OROGRAPHIC_UPSLOPE: `${provinceSpec?.nameTr ?? ""} Orografik Yamaç Yükselimi`.trim(),
     RAIN_SHADOW: `${provinceSpec?.nameTr ?? ""} Orografik Yağış Gölgesi`.trim(),
     VENTURI_CHANNEL: `${provinceSpec?.nameTr ?? ""} Geçit / Boğaz Venturi Akışı`.trim(),
     RADIATIVE_INVERSION: `${provinceSpec?.nameTr ?? ""} Radyasyonel Soğuk Havuz / Enversiyon`.trim(),
+    COLD_POOL_INVERSION: `${provinceSpec?.nameTr ?? ""} Radyasyonel Soğuk Havuz / Enversiyon`.trim(),
+    SEA_EFFECT_CONVECTIVE: `${provinceSpec?.nameTr ?? ""} Deniz / Göl Etkisi Konveksiyonu`.trim(),
     SNOW_ALBEDO_INVERSION: `${provinceSpec?.nameTr ?? ""} Kar-Albedo Derin Enversiyonu`.trim(),
     SHALLOW_COLD_WEDGE: `${provinceSpec?.nameTr ?? ""} Sığ Soğuk Hava Kaması`.trim(),
     FOEHN_MIXED: `${provinceSpec?.nameTr ?? ""} Fön Karışımlı Sınır Katmanı`.trim()
   };
 
-  const activeRegimeLabel = isBursaDomain
+  const activeRegimeLabel = isCanonicalBursaCenter
     ? (regimeTrMap[activeBursaRegime] ?? "Sinoptik Akış")
-    : isNationalTrProvince && provinceSpec
-      ? (nationalRegimeLabelMap[firstHourNationalRegime] ??
-        `${provinceSpec.nameTr} Sinoptik Akış Rejimi`)
-      : "Çoklu Model Sinoptik Rejim";
+    : isBursaDistrictMode && bursaDistrictProfile
+      ? formatBursaDistrictRegimeLabelTr(
+          bursaDistrictProfile,
+          firstHourBursaDistrictMechanism !== "STANDARD_PROFILE"
+            ? firstHourBursaDistrictMechanism
+            : (activeBursaRegime as BursaDistrictMechanismTag)
+        )
+      : isNationalTrProvince && provinceSpec
+        ? (nationalRegimeLabelMap[firstHourNationalRegime] ??
+          `${provinceSpec.nameTr} Sinoptik Akış Rejimi`)
+        : "Çoklu Model Sinoptik Rejim";
 
   const stabilitySummary = summarizeForecastStability(consistencyTrack, activeRegimeLabel);
 
-  if (isBursaDomain) {
+  if (isCanonicalBursaCenter) {
     if (firstHourVertPhys?.activeMechanism && firstHourVertPhys.activeMechanism !== "STANDARD_PROFILE") {
       activeMicroclimateTagSet.add(firstHourVertPhys.activeMechanism);
     }
     if (marmaraSstBundle?.currentSstC !== null && marmaraSstBundle?.currentSstC !== undefined) {
+      activeMicroclimateTagSet.add("MARMARA_SST_COUPLED");
+    }
+  } else if (isBursaDistrictMode && bursaDistrictProfile) {
+    if (firstHourBursaDistrictMechanism !== "STANDARD_PROFILE") {
+      activeMicroclimateTagSet.add(firstHourBursaDistrictMechanism);
+    } else if (
+      bursaDistrictProfile.ring === "INNER_EMOS" &&
+      firstHourVertPhys?.activeMechanism &&
+      firstHourVertPhys.activeMechanism !== "STANDARD_PROFILE"
+    ) {
+      activeMicroclimateTagSet.add(firstHourVertPhys.activeMechanism);
+    }
+    if (
+      bursaDistrictProfile.waterBodies.includes("MARMARA_SEA") &&
+      marmaraSstBundle?.currentSstC !== null &&
+      marmaraSstBundle?.currentSstC !== undefined
+    ) {
       activeMicroclimateTagSet.add("MARMARA_SST_COUPLED");
     }
   }
@@ -5844,8 +7845,12 @@ export async function fetchWeatherBundle(
         : location.country || "Global";
 
   const hybrid: HybridMeta = {
-    engineVersion: isBursaDomain
+    engineVersion: isCanonicalBursaCenter
       ? "ATMOS-Core v5.0 (Bursa Zero-Drift · 17472s EMOS · 212-Üye)"
+      : isBursaDistrictMode && bursaDistrictProfile
+        ? bursaDistrictProfile.ring === "INNER_EMOS"
+          ? `ATMOS-Core v5.0 (${bursaDistrictProfile.nameTr} İç-Halka EMOS · MGM ALARO · 212-Üye)`
+          : `ATMOS-Core v5.0 (${bursaDistrictProfile.nameTr} Sinoptik+Orografik · MGM ALARO · 212-Üye)`
       : isNationalTrProvince && provinceSpec
         ? provinceSpec.calibrationTier === "TIER_A_WMO"
           ? `ATMOS-Core v5.0 (${provinceSpec.nameTr} WMO EMOS · MGM ALARO · 212-Üye)`
@@ -5869,9 +7874,13 @@ export async function fetchWeatherBundle(
     engineMeta: {
       activeRegime: activeBursaRegime,
       activeRegimeLabel,
-      verticalMechanism: isBursaDomain
+      verticalMechanism: isCanonicalBursaCenter
         ? (firstHourVertPhys?.activeMechanism ?? "STANDARD_PROFILE")
-        : firstHourNationalRegime,
+        : isBursaDistrictMode
+          ? (firstHourBursaDistrictMechanism !== "STANDARD_PROFILE"
+              ? firstHourBursaDistrictMechanism
+              : (firstHourVertPhys?.activeMechanism ?? "STANDARD_PROFILE"))
+          : firstHourNationalRegime,
       froudeNumber: isBursaDomain
         ? (firstHourVertPhys?.froudeNumber ?? 0)
         : firstHourNationalFroude,
@@ -5914,19 +7923,29 @@ export async function fetchWeatherBundle(
         : undefined,
       bursaTier1Online: isBursaDomain ? (bursaMesh?.tier1OnlineCount ?? 0) : 0,
       ltbrIsolated: Boolean(isBursaDomain && (bursaMesh?.tier1OnlineCount ?? 0) > 0),
-      marmaraSstC: isBursaDomain ? (marmaraSstBundle?.currentSstC ?? null) : null,
+      marmaraSstC:
+        isCanonicalBursaCenter ||
+        Boolean(isBursaDistrictMode && bursaDistrictProfile?.waterBodies.includes("MARMARA_SEA"))
+          ? (marmaraSstBundle?.currentSstC ?? null)
+          : null,
       provinceCode: resolvedProvinceCode,
       provinceName: resolvedProvinceName,
       calibrationTier: engineCalibrationTier,
       tier1OnlineCount: isBursaDomain
         ? (bursaMesh?.tier1OnlineCount ?? 0)
         : nationalTier1OnlineCount,
-      seaOrLakeTempC: isBursaDomain
+      seaOrLakeTempC: isCanonicalBursaCenter
         ? (marmaraSstBundle?.currentSstC ?? null)
-        : primaryLiveWaterTempC,
-      waterBodyLabelTr: isBursaDomain
+        : isBursaDistrictMode
+          ? bursaDistrictProfile?.waterBodies.includes("MARMARA_SEA")
+            ? (marmaraSstBundle?.currentSstC ?? null)
+            : null
+          : primaryLiveWaterTempC,
+      waterBodyLabelTr: isCanonicalBursaCenter
         ? "Marmara Denizi (Mudanya – Gemlik Körfezi)"
-        : (primaryWaterBody?.labelTr ?? null),
+        : isBursaDistrictMode
+          ? (bursaDistrictProfile?.waterBodyLabelTr ?? null)
+          : (primaryWaterBody?.labelTr ?? null),
       activeMicroclimateTags: Array.from(activeMicroclimateTagSet),
       bimodalHoursResolved,
       mgmDistrictMatched: isBursaDomain
@@ -5950,7 +7969,14 @@ export async function fetchWeatherBundle(
     const memPrior = findMemoryWeatherEntry(resolvedProvinceCode, location, key, savedNowMs);
     const diskPrior = !memPrior
       ? getWeatherSnapshotFromDisk(location.lat, location.lon, savedNowMs, {
-          provinceCode: resolvedProvinceCode
+          provinceCode: resolvedProvinceCode,
+          elevationM: cityElevationM,
+          id: isCanonicalBursaCenter
+            ? (location.id || "bursa-tr")
+            : (location.id || undefined),
+          district: isCanonicalBursaCenter
+            ? undefined
+            : (location.district || undefined)
         })
       : null;
     const priorCandidate = memPrior
@@ -6062,7 +8088,13 @@ export async function fetchWeatherBundle(
   const provinceSummary: ProvinceClientSummary | null = isBursaDomain
     ? buildBursaProvinceSummary(
         bursaMesh?.acceptedCount ?? 19,
-        marmaraSstBundle?.currentSstC ?? null
+        isCanonicalBursaCenter ||
+          Boolean(
+            isBursaDistrictMode && bursaDistrictProfile?.waterBodies.includes("MARMARA_SEA")
+          )
+          ? (marmaraSstBundle?.currentSstC ?? null)
+          : null,
+        isBursaDistrictMode ? bursaDistrictProfile : null
       )
     : isNationalTrProvince && provinceSpec
       ? buildProvinceClientSummary(provinceSpec, {
@@ -6120,15 +8152,21 @@ export async function fetchWeatherBundle(
     provinceCode: resolvedProvinceCode
   });
 
+  const weatherDiskOpts = {
+    provinceCode: resolvedProvinceCode,
+    elevationM: cityElevationM,
+    id: isCanonicalBursaCenter
+      ? (location.id || "bursa-tr")
+      : (location.id || undefined),
+    district: isCanonicalBursaCenter
+      ? undefined
+      : (location.district || undefined)
+  };
   if (
     bundleStatus === "live" ||
-    !getWeatherSnapshotFromDisk(location.lat, location.lon, savedNowMs, {
-      provinceCode: resolvedProvinceCode
-    })
+    !getWeatherSnapshotFromDisk(location.lat, location.lon, savedNowMs, weatherDiskOpts)
   ) {
-    saveWeatherSnapshotToDisk(bundle, savedNowMs, false, {
-      provinceCode: resolvedProvinceCode
-    });
+    saveWeatherSnapshotToDisk(bundle, savedNowMs, false, weatherDiskOpts);
   }
 
   return cloneIsolatedValue(bundle);
@@ -6139,6 +8177,7 @@ export const getWeatherBundle = fetchWeatherBundle;
 
 export interface MultiModelFetchOptions {
   id?: string;
+  district?: string;
   name?: string;
   admin1?: string;
   country?: string;
@@ -6162,6 +8201,7 @@ export async function fetchMultiModelBundle(
     candidateBaseLoc = {
       ...latOrLocation,
       ...(options?.id !== undefined ? { id: options.id } : {}),
+      ...(options?.district !== undefined ? { district: options.district } : {}),
       ...(options?.name !== undefined ? { name: options.name } : {}),
       ...(options?.admin1 !== undefined ? { admin1: options.admin1 } : {}),
       ...(options?.country !== undefined ? { country: options.country } : {}),
@@ -6188,6 +8228,7 @@ export async function fetchMultiModelBundle(
       options !== undefined &&
       !options.name &&
       !options.id &&
+      !options.district &&
       (options.elevation === undefined ||
         options.elevation === 100 ||
         options.elevation === 155) &&
@@ -6202,6 +8243,7 @@ export async function fetchMultiModelBundle(
       id: options?.id ?? (isBareBursaCenter ? "bursa-tr" : ""),
       name: options?.name ?? (isBareBursaCenter ? "Bursa" : ""),
       admin1: options?.admin1,
+      ...(options?.district ? { district: options.district } : {}),
       country: options?.country ?? "",
       lat: rawInputLat,
       lon: rawInputLon,
@@ -6220,24 +8262,80 @@ export async function fetchMultiModelBundle(
   });
   const resolvedProvinceCode: ProvinceCode = adm1ModelRes.provinceCode;
 
-  const canonicalLoc: GeoLocation =
+  const rawCanonicalLoc: GeoLocation =
     resolvedProvinceCode === "TR-16" &&
     (typeof latOrLocation === "object" || options !== undefined)
       ? normalizeCanonicalBursaLocation(candidateBaseLoc)
       : candidateBaseLoc;
+
+  const sanitizeModelId = (rawId: string | undefined): string => {
+    const trimmed = (rawId ?? "").trim();
+    if (!trimmed) return "";
+    if (/^tr-\d+$/i.test(trimmed) && trimmed.toUpperCase() !== resolvedProvinceCode) {
+      return "";
+    }
+    const curatedMatch = trimmed.match(/^tr-(0[1-9]|[1-7][0-9]|8[01])(?:-|$)/i);
+    if (curatedMatch && `TR-${curatedMatch[1]}` !== resolvedProvinceCode) {
+      return "";
+    }
+    const lower = trimmed.toLowerCase();
+    if ((lower === "bursa-tr" || lower.startsWith("bursa-")) && resolvedProvinceCode !== "TR-16") {
+      return "";
+    }
+    return trimmed;
+  };
+
+  const canonicalLoc: GeoLocation = {
+    ...rawCanonicalLoc,
+    id: sanitizeModelId(rawCanonicalLoc.id)
+  };
 
   const lat = canonicalLoc.lat;
   const lon = canonicalLoc.lon;
   const hasExplicitElev =
     typeof canonicalLoc.elevation === "number" &&
     Number.isFinite(canonicalLoc.elevation);
-  const elevRounded = hasExplicitElev
+  const matchedModelCatalogEntry =
+    resolvedProvinceCode !== "GLOBAL" && canonicalLoc.id
+      ? (getTrCatalogEntryById(canonicalLoc.id) ??
+          resolveTrCatalogEntryById(canonicalLoc.id))
+      : undefined;
+  const validModelCatalogEntry =
+    matchedModelCatalogEntry &&
+    matchedModelCatalogEntry.provinceCode === resolvedProvinceCode
+      ? matchedModelCatalogEntry
+      : undefined;
+
+  let elevRounded = hasExplicitElev
     ? Math.round(canonicalLoc.elevation as number)
     : undefined;
+  if (
+    elevRounded === undefined &&
+    validModelCatalogEntry &&
+    Number.isFinite(validModelCatalogEntry.elevationM)
+  ) {
+    elevRounded = Math.round(validModelCatalogEntry.elevationM);
+  }
+
+  const isCanonBursaModel =
+    resolvedProvinceCode === "TR-16" &&
+    isWithinBursaDomain(lat, lon) &&
+    isCanonicalBursaWmoOrigin({
+      ...canonicalLoc,
+      elevation: elevRounded ?? canonicalLoc.elevation
+    });
+
+  const effectiveModelDistrict = isCanonBursaModel
+    ? undefined
+    : (canonicalLoc.district ??
+      (validModelCatalogEntry && validModelCatalogEntry.kind !== "province_center"
+        ? validModelCatalogEntry.name
+        : undefined));
 
   const key = makeStrictProvinceCacheKey({
     provinceCode: resolvedProvinceCode,
     locationId: canonicalLoc.id,
+    district: effectiveModelDistrict,
     lat,
     lon,
     elevationM: elevRounded
@@ -6245,6 +8343,16 @@ export async function fetchMultiModelBundle(
 
   const attachIdentityMeta = (base: MultiModelBundle): MultiModelBundle => ({
     ...base,
+    ...(canonicalLoc.id
+      ? { id: canonicalLoc.id }
+      : base.id
+        ? { id: base.id }
+        : {}),
+    ...(effectiveModelDistrict !== undefined
+      ? { district: effectiveModelDistrict }
+      : base.district !== undefined
+        ? { district: base.district }
+        : {}),
     ...(resolvedProvinceCode !== "GLOBAL" ? { provinceCode: resolvedProvinceCode } : {}),
     ...(elevRounded !== undefined
       ? { elevation: elevRounded }
@@ -6296,20 +8404,26 @@ export async function fetchMultiModelBundle(
         }
       );
     }
+    const modelsDiskLookupOpts = {
+      provinceCode: resolvedProvinceCode,
+      elevationM: elevRounded,
+      id: isCanonBursaModel
+        ? (canonicalLoc.id || "bursa-tr")
+        : (canonicalLoc.id || undefined),
+      district: isCanonBursaModel
+        ? undefined
+        : (effectiveModelDistrict || undefined)
+    };
     const diskHit =
-      getModelsSnapshotFromDisk(lat, lon, fallbackNow, {
-        provinceCode: resolvedProvinceCode
-      }) ??
+      getModelsSnapshotFromDisk(lat, lon, fallbackNow, modelsDiskLookupOpts) ??
       (rawInputLat !== lat || rawInputLon !== lon
-        ? getModelsSnapshotFromDisk(rawInputLat, rawInputLon, fallbackNow, {
-            provinceCode: resolvedProvinceCode
-          })
+        ? getModelsSnapshotFromDisk(rawInputLat, rawInputLon, fallbackNow, modelsDiskLookupOpts)
         : null);
     if (
       diskHit &&
       (elevRounded === undefined ||
         diskHit.models.elevation === undefined ||
-        Math.abs(diskHit.models.elevation - elevRounded) <= 150)
+        Math.abs(diskHit.models.elevation - elevRounded) <= 65)
     ) {
       return reanchorMultiModelBundleToNow(
         attachIdentityMeta(diskHit.models),
@@ -6488,6 +8602,8 @@ export async function fetchMultiModelBundle(
     fetchedAt: fetchedIso,
     lat,
     lon,
+    ...(canonicalLoc.id ? { id: canonicalLoc.id } : {}),
+    ...(effectiveModelDistrict ? { district: effectiveModelDistrict } : {}),
     ...(resolvedProvinceCode !== "GLOBAL" ? { provinceCode: resolvedProvinceCode } : {}),
     ...(resolvedElevation !== undefined ? { elevation: resolvedElevation } : {}),
     ...(canonicalLoc.name ? { name: canonicalLoc.name } : {}),
@@ -6521,15 +8637,21 @@ export async function fetchMultiModelBundle(
     cachedAtMs: savedMs,
     provinceCode: resolvedProvinceCode
   });
+  const modelsDiskWriteOpts = {
+    provinceCode: resolvedProvinceCode,
+    elevationM: resolvedElevation,
+    id: isCanonBursaModel
+      ? (canonicalLoc.id || "bursa-tr")
+      : (canonicalLoc.id || undefined),
+    district: isCanonBursaModel
+      ? undefined
+      : (effectiveModelDistrict || undefined)
+  };
   if (
     modelsRespondedCount >= 4 ||
-    !getModelsSnapshotFromDisk(lat, lon, savedMs, {
-      provinceCode: resolvedProvinceCode
-    })
+    !getModelsSnapshotFromDisk(lat, lon, savedMs, modelsDiskWriteOpts)
   ) {
-    saveModelsSnapshotToDisk(bundle, savedMs, false, {
-      provinceCode: resolvedProvinceCode
-    });
+    saveModelsSnapshotToDisk(bundle, savedMs, false, modelsDiskWriteOpts);
   }
   return cloneIsolatedValue(bundle);
 }

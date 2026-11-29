@@ -89,7 +89,7 @@ const SPEC_TR_05_ENGINE = Object.freeze({
       labelTr: "Yeşilırmak – Harşena – Taşova Ilıman Meyve Kanyonu (~240–495m)",
       polygonOrBbox: Object.freeze({
         minLat: 40.55,
-        maxLat: 40.84,
+        maxLat: 40.8,
         minLon: 35.62,
         maxLon: 36.58
       }),
@@ -99,7 +99,7 @@ const SPEC_TR_05_ENGINE = Object.freeze({
     }),
     Object.freeze({
       id: "merzifon_suluova_open_plain",
-      labelTr: "Merzifon (LTAP) – Suluova – Gümüşhacıköy Açık Rüzgârlı Ova",
+      labelTr: "Merzifon (LTAP) – Suluova – Gümüşhacıköy – Hamamözü Açık Rüzgârlı Ova",
       polygonOrBbox: Object.freeze({
         minLat: 40.7,
         maxLat: 40.94,
@@ -184,7 +184,8 @@ const SPEC_TR_05_ENGINE = Object.freeze({
       subBasinId: "yesilirmak_harsena_canyon",
       urbanFraction: 0.38,
       coldPoolSusceptibility: 0.32,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     }),
     "17655": Object.freeze({
       stationId: 17655,
@@ -195,7 +196,8 @@ const SPEC_TR_05_ENGINE = Object.freeze({
       subBasinId: "yesilirmak_harsena_canyon",
       urbanFraction: 0.16,
       coldPoolSusceptibility: 0.54,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     }),
     "17082": Object.freeze({
       stationId: 17082,
@@ -499,5 +501,6 @@ const SPEC_TR_05_ENGINE = Object.freeze({
   })
 } satisfies ProvinceEngineSpec);
 
-export const PROVINCE_SPEC_TR_05: ProvinceSpec = SPEC_TR_05_ENGINE;
+export const SPEC_TR_05: ProvinceSpec = SPEC_TR_05_ENGINE;
+export const PROVINCE_SPEC_TR_05: ProvinceSpec = SPEC_TR_05;
 export default PROVINCE_SPEC_TR_05;

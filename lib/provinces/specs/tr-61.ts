@@ -1,12 +1,30 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
-import type { ProvinceSpec } from "../types";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
+import type {
+  ProvinceCustomColumnPhysicsAdjustment,
+  ProvinceCustomColumnPhysicsContext,
+  ProvinceSpec
+} from "../types";
 
 const CLIM_TR_61 = TR81_CLIMATOLOGY_1991_2020["TR-61"];
 const HYPSO_TR_61 = TR81_HYPSOMETRIC_PROFILES["TR-61"];
 
+function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function isSectorMatch(deg: number, sector: { fromDeg: number; toDeg: number }): boolean {
+  const d = ((deg % 360) + 360) % 360;
+  if (sector.fromDeg <= sector.toDeg) {
+    return d >= sector.fromDeg && d <= sector.toDeg;
+  }
+  return d >= sector.fromDeg || d <= sector.toDeg;
+}
+
 /**
- * ATMOS v5.0 — Wave 3B (REG-12) Bespoke Microclimate Spec: TR-61 Trabzon
+ * ATMOS v5.0 — Wave 3B/3C (REG-12) Bespoke Microclimate Spec: TR-61 Trabzon
  *
  * Fiziksel ve Sinoptik Kilitler:
  *  1. Yoroz Burnu (`41.095N, 39.421E`) Mikro-Rüzgar ve Yağış Gölgesi:
@@ -32,6 +50,246 @@ export const TR_61_BESPOKE_META = Object.freeze({
   allowedMetarIcaos: Object.freeze(["LTCG"] as const),
   blockedCrossProvinceMgmIstNos: Object.freeze([18559] as const)
 });
+
+const MONTHLY_EAST_BLACK_SEA_SST_TR_61: readonly [
+  number, number, number, number, number, number,
+  number, number, number, number, number, number
+] = [10.0, 9.0, 9.4, 11.8, 16.1, 21.3, 24.9, 26.1, 23.8, 19.8, 15.4, 12.0];
+
+/**
+ * Canlı kolon fiziği kancası (`SPEC_TR_61.customColumnPhysicsHook`):
+ *  - Yoroz Burnu asimetrisi: Karayel (`265°–325°`) akışında `Akçaabat / Ortahisar / LTCG` körfez cebi
+ *    yağış ve rüzgâr gölgesinde (`precipMultiplier: 0.56..0.74`) kalırken `Of / Sürmene / Araklı / Çaykara`
+ *    doğu kıyı duvarı güçlü orografik yakınsama (`precipMultiplier: 1.28..1.76`) alır; Yıldız–Poyraz (`330°–55°`)
+ *    akışında ise körfez gölgeden çıkarak doğrudan denizel upslope alır ve doğu yakınsaması en üst düzeye ulaşır
+ *  - Güneyli (`155°–225°`) Zigana – Maçka – Değirmendere akışında şiddetli kuru Föhn ısınması ve kurutması
+ *  - `Çaykara / Uzungöl / Maçka / Tonya / Düzköy` iç yamaç vadilerinde ve `Zigana / Çakırgöl` alpin
+ *    kuşağında kar sınırı düşüşü (`snowLineDeltaM: -120..-300 m`)
+ */
+export function evaluateTrabzonCustomColumnPhysics(
+  ctx: ProvinceCustomColumnPhysicsContext
+): ProvinceCustomColumnPhysicsAdjustment | null {
+  const w850Safe = Number.isFinite(ctx.wind850SpeedKmh) ? ctx.wind850SpeedKmh : 0;
+  const w10Safe = Number.isFinite(ctx.wind10mSpeedKmh) ? ctx.wind10mSpeedKmh : 0;
+  const synopticDirDeg = w850Safe >= 8 ? ctx.wind850DirDeg : ctx.wind10mDirDeg;
+  const effWindKmh = Math.max(w850Safe, w10Safe * 1.35);
+  const monthIdx = clamp(Math.round(ctx.month) - 1, 0, 11);
+  const sstC = ctx.seaOrLakeTempC ?? MONTHLY_EAST_BLACK_SEA_SST_TR_61[monthIdx];
+
+  const isEastExposedBelt =
+    ctx.subBasinId === "surmene_of_hayrat_east_coast" ||
+    (!ctx.subBasinId && ctx.isCoastal && ctx.targetLon > 40.02);
+
+  const isYorozBayPocket =
+    ctx.subBasinId === "yoroz_lee_akcaabat_ortahisar_bay" ||
+    (!ctx.subBasinId &&
+      ctx.isCoastal &&
+      ctx.targetLon > 39.43 &&
+      ctx.targetLon <= 40.02);
+
+  const isWestYorozCoast =
+    ctx.subBasinId === "besikduzu_vakfikebir_west_yoroz" ||
+    (!ctx.subBasinId && ctx.isCoastal && ctx.targetLon <= 39.43);
+
+  const isInlandSlopeOrAlpine =
+    ctx.subBasinId === "macka_duzkoy_tonya_mid_valleys" ||
+    ctx.subBasinId === "uzungol_zigana_haldizen_alpine" ||
+    (!ctx.isCoastal && ctx.targetElevationM >= 250);
+
+  // 1) Batılı / Karayel (`265°–325°`): Yoroz Burnu Cep Gölgesi vs Doğu (Of/Sürmene/Araklı/Çaykara) Yakınsaması
+  const isKarayelSector =
+    isSectorMatch(synopticDirDeg, { fromDeg: 265, toDeg: 325 }) ||
+    isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 270, toDeg: 315 });
+
+  if (isKarayelSector && effWindKmh >= 14) {
+    const windRamp = clamp((effWindKmh - 14) / 40, 0.15, 1.0);
+    const dekDeltaT = ctx.temp850C !== null ? Math.max(0, sstC - ctx.temp850C) : 10.5;
+    const dekBoost = dekDeltaT >= 14.2 ? 0.16 : dekDeltaT >= 11.5 ? 0.08 : 0.0;
+
+    if (isYorozBayPocket) {
+      const precipMultiplier = clamp(0.74 - 0.16 * windRamp, 0.56, 0.74);
+      return {
+        tempDeltaC: Number(clamp(0.25 + 0.55 * windRamp, 0.25, 0.85).toFixed(3)),
+        rhDeltaPct: Number((-clamp(4 + 7 * windRamp, 4, 11)).toFixed(2)),
+        precipMultiplier: Number(precipMultiplier.toFixed(3)),
+        windSpeedMultiplier: Number(clamp(0.88 - 0.1 * windRamp, 0.76, 0.88).toFixed(3)),
+        regimeTag: "TRABZON_YOROZ_KARAYEL_LEE_SHADOW"
+      };
+    }
+
+    if (isEastExposedBelt || (isInlandSlopeOrAlpine && ctx.targetLon >= 40.02)) {
+      const precipMultiplier = clamp(1.28 + 0.38 * windRamp + dekBoost, 1.28, 1.76);
+      const elevRamp = clamp((ctx.targetElevationM - 150) / 1400, 0, 1.0);
+      const snowLineDeltaM = isInlandSlopeOrAlpine
+        ? -Math.round(clamp(130 + 160 * (0.5 * elevRamp + 0.5 * windRamp), 130, 290))
+        : 0;
+
+      return {
+        tempDeltaC: Number(
+          (-clamp(0.3 + 0.95 * (0.4 * windRamp + 0.6 * elevRamp), 0.3, 1.4)).toFixed(3)
+        ),
+        dewPointDeltaC: Number(clamp(0.25 + 0.6 * windRamp, 0.25, 0.85).toFixed(3)),
+        rhDeltaPct: Number(clamp(5 + 9 * windRamp, 5, 14).toFixed(2)),
+        precipMultiplier: Number(precipMultiplier.toFixed(3)),
+        windSpeedMultiplier: Number(clamp(1.08 + 0.18 * windRamp, 1.08, 1.26).toFixed(3)),
+        windGustMultiplier: Number(clamp(1.14 + 0.24 * windRamp, 1.14, 1.38).toFixed(3)),
+        ...(snowLineDeltaM !== 0 ? { snowLineDeltaM } : {}),
+        regimeTag: isInlandSlopeOrAlpine
+          ? "TRABZON_CAYKARA_UZUNGOL_OROG_SNOW"
+          : "TRABZON_OF_SURMENE_OROG_CONVERGENCE"
+      };
+    }
+
+    if (isInlandSlopeOrAlpine) {
+      const elevRamp = clamp((ctx.targetElevationM - 300) / 1700, 0.15, 1.0);
+      const isAlpine =
+        ctx.subBasinId === "uzungol_zigana_haldizen_alpine" ||
+        ctx.targetElevationM >= 1000;
+      const precipMultiplier = isAlpine
+        ? clamp(1.2 + 0.34 * windRamp, 1.2, 1.56)
+        : clamp(1.08 + 0.22 * windRamp, 1.08, 1.32);
+      const snowLineDeltaM = -Math.round(
+        clamp(120 + 170 * (0.55 * elevRamp + 0.45 * windRamp), 120, 290)
+      );
+
+      return {
+        tempDeltaC: Number(
+          (-clamp(0.45 + 1.15 * elevRamp * (0.5 + 0.5 * windRamp), 0.45, 1.65)).toFixed(3)
+        ),
+        rhDeltaPct: Number(clamp(4 + 8 * windRamp, 4, 12).toFixed(2)),
+        precipMultiplier: Number(precipMultiplier.toFixed(3)),
+        snowLineDeltaM,
+        regimeTag: "TRABZON_INLAND_VALLEY_SNOWLINE_DROP"
+      };
+    }
+
+    if (isWestYorozCoast) {
+      return {
+        tempDeltaC: Number((-clamp(0.25 + 0.5 * windRamp, 0.25, 0.75)).toFixed(3)),
+        rhDeltaPct: Number(clamp(4 + 8 * windRamp, 4, 12).toFixed(2)),
+        precipMultiplier: Number(clamp(1.18 + 0.32 * windRamp + dekBoost, 1.18, 1.6).toFixed(3)),
+        windSpeedMultiplier: Number(clamp(1.12 + 0.18 * windRamp, 1.12, 1.3).toFixed(3)),
+        windGustMultiplier: Number(clamp(1.18 + 0.24 * windRamp, 1.18, 1.42).toFixed(3)),
+        regimeTag: "TRABZON_WEST_YOROZ_KARAYEL_EXPOSED"
+      };
+    }
+  }
+
+  // 2) Kuzey / Kuzeydoğu Yıldız–Poyraz (`330°–55°`): Körfez Gölgeden Çıkar + Doğu Orografik Maksimum + İç Vadi Kar
+  const isNorthPoyrazSector =
+    isSectorMatch(synopticDirDeg, { fromDeg: 330, toDeg: 55 }) ||
+    isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 335, toDeg: 50 });
+
+  if (isNorthPoyrazSector && effWindKmh >= 14) {
+    const windRamp = clamp((effWindKmh - 14) / 40, 0.15, 1.0);
+    const dekDeltaT = ctx.temp850C !== null ? Math.max(0, sstC - ctx.temp850C) : 10.5;
+    const dekBoost = dekDeltaT >= 14.2 ? 0.18 : dekDeltaT >= 11.5 ? 0.1 : 0.0;
+
+    if (isEastExposedBelt) {
+      return {
+        tempDeltaC: Number((-clamp(0.3 + 0.55 * windRamp, 0.3, 0.9)).toFixed(3)),
+        dewPointDeltaC: Number(clamp(0.25 + 0.6 * windRamp, 0.25, 0.85).toFixed(3)),
+        rhDeltaPct: Number(clamp(5 + 9 * windRamp, 5, 14).toFixed(2)),
+        precipMultiplier: Number(clamp(1.3 + 0.38 * windRamp + dekBoost, 1.3, 1.78).toFixed(3)),
+        windSpeedMultiplier: Number(clamp(1.08 + 0.16 * windRamp, 1.08, 1.24).toFixed(3)),
+        regimeTag: "TRABZON_OF_SURMENE_OROG_CONVERGENCE"
+      };
+    }
+
+    if (isInlandSlopeOrAlpine) {
+      const elevRamp = clamp((ctx.targetElevationM - 250) / 1800, 0.15, 1.0);
+      const eastValleyBoost = ctx.targetLon >= 40.02 ? 0.1 : 0.0;
+      const precipMultiplier = clamp(
+        1.18 + 0.34 * windRamp + 0.5 * dekBoost + eastValleyBoost,
+        1.18,
+        1.68
+      );
+      const snowLineDeltaM = -Math.round(
+        clamp(130 + 170 * (0.55 * elevRamp + 0.45 * windRamp), 130, 300)
+      );
+
+      return {
+        tempDeltaC: Number(
+          (-clamp(0.5 + 1.25 * (0.55 * elevRamp + 0.45 * windRamp), 0.5, 1.85)).toFixed(3)
+        ),
+        rhDeltaPct: Number(clamp(5 + 9 * windRamp, 5, 14).toFixed(2)),
+        precipMultiplier: Number(precipMultiplier.toFixed(3)),
+        snowLineDeltaM,
+        regimeTag: "TRABZON_INLAND_VALLEY_SNOWLINE_DROP"
+      };
+    }
+
+    const westModeration = isWestYorozCoast ? -0.06 : 0;
+    return {
+      tempDeltaC: Number((-clamp(0.25 + 0.5 * windRamp, 0.25, 0.8)).toFixed(3)),
+      rhDeltaPct: Number(clamp(4 + 8 * windRamp, 4, 12).toFixed(2)),
+      precipMultiplier: Number(
+        clamp(1.16 + 0.26 * windRamp + dekBoost + westModeration, 1.12, 1.54).toFixed(3)
+      ),
+      regimeTag: "TRABZON_BAY_DIRECT_POYRAZ_UPSLOPE"
+    };
+  }
+
+  // 3) Güneyli (`155°–225°`) Zigana – Maçka – Değirmendere Föhn Isınması ve Kurutması
+  const isSoutherlyZiganaFoehn =
+    isSectorMatch(synopticDirDeg, { fromDeg: 155, toDeg: 225 }) ||
+    isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 160, toDeg: 215 });
+
+  if (isSoutherlyZiganaFoehn && (effWindKmh >= 16 || ctx.wind10mSpeedKmh >= 12)) {
+    const windRamp = clamp((effWindKmh - 16) / 40, 0.15, 1.0);
+
+    if (ctx.targetElevationM <= 850) {
+      const descentFactor = clamp((1050 - ctx.targetElevationM) / 1000, 0.32, 1.0);
+      const chuteBoost =
+        isYorozBayPocket || ctx.subBasinId === "macka_duzkoy_tonya_mid_valleys"
+          ? 1.0
+          : 0.88;
+      const foehnWarmC = clamp(
+        (1.8 + 3.8 * windRamp * descentFactor) * chuteBoost,
+        1.6,
+        5.6
+      );
+      const rhDropPct = -clamp(
+        (14 + 19 * windRamp * descentFactor) * chuteBoost,
+        12,
+        33
+      );
+      const dewDropC = -clamp(
+        (1.6 + 3.2 * windRamp * descentFactor) * chuteBoost,
+        1.4,
+        4.8
+      );
+      const precipMultiplier = clamp(0.54 - 0.22 * windRamp * descentFactor, 0.3, 0.55);
+
+      return {
+        tempDeltaC: Number(foehnWarmC.toFixed(3)),
+        dewPointDeltaC: Number(dewDropC.toFixed(3)),
+        rhDeltaPct: Number(rhDropPct.toFixed(2)),
+        precipMultiplier: Number(precipMultiplier.toFixed(3)),
+        windSpeedMultiplier: Number(clamp(1.14 + 0.22 * windRamp, 1.14, 1.36).toFixed(3)),
+        windGustMultiplier: Number(clamp(1.22 + 0.3 * windRamp, 1.22, 1.52).toFixed(3)),
+        snowLineDeltaM: 220,
+        regimeTag: "TRABZON_ZIGANA_DEGIRMENDERE_LEE_FOEHN"
+      };
+    }
+
+    const isHighCrest = ctx.targetElevationM >= 1650;
+    return {
+      tempDeltaC: Number((isHighCrest ? 0.4 : clamp(1.0 + 1.8 * windRamp, 1.0, 2.8)).toFixed(3)),
+      rhDeltaPct: Number((isHighCrest ? -5 : -clamp(8 + 12 * windRamp, 8, 20)).toFixed(2)),
+      precipMultiplier: Number(
+        (isHighCrest ? 0.85 : clamp(0.66 - 0.18 * windRamp, 0.48, 0.66)).toFixed(3)
+      ),
+      windSpeedMultiplier: Number(clamp(1.16 + 0.22 * windRamp, 1.16, 1.38).toFixed(3)),
+      windGustMultiplier: Number(clamp(1.26 + 0.28 * windRamp, 1.26, 1.54).toFixed(3)),
+      regimeTag: isHighCrest
+        ? "TRABZON_ZIGANA_CREST_SOUTH_GALE"
+        : "TRABZON_UZUNGOL_UPPER_FOEHN"
+    };
+  }
+
+  return null;
+}
 
 const RAW_PROVINCE_SPEC_TR_61: ProvinceSpec = {
   provinceCode: "TR-61",
@@ -125,7 +383,7 @@ const RAW_PROVINCE_SPEC_TR_61: ProvinceSpec = {
     {
       id: "yoroz_lee_akcaabat_ortahisar_bay",
       labelTr: "Akçaabat – Ortahisar (Trabzon Merkez / LTCG) – Yomra – Arsin (Yoroz Mikro-Gölge Körfezi)",
-      polygonOrBbox: { minLat: 40.90, maxLat: 41.08, minLon: 39.43, maxLon: 40.02 },
+      polygonOrBbox: { minLat: 40.9, maxLat: 41.08, minLon: 39.43, maxLon: 40.02 },
       elevationRangeM: [0, 260],
       defaultZone: "coastal_marine",
       defaultUrbanFraction: 0.72
@@ -140,16 +398,16 @@ const RAW_PROVINCE_SPEC_TR_61: ProvinceSpec = {
     },
     {
       id: "macka_duzkoy_tonya_mid_valleys",
-      labelTr: "Maçka (Değirmendere Fön Oluğu) – Düzköy – Tonya Orta Yamaç ve Vadiler",
-      polygonOrBbox: { minLat: 40.72, maxLat: 40.95, minLon: 39.20, maxLon: 40.18 },
-      elevationRangeM: [300, 1250],
+      labelTr: "Maçka (Değirmendere Fön Oluğu) – Düzköy – Tonya – Şalpazarı – Köprübaşı – Çaykara Alt Vadileri",
+      polygonOrBbox: { minLat: 40.72, maxLat: 40.95, minLon: 39.15, maxLon: 40.32 },
+      elevationRangeM: [180, 1050],
       defaultZone: "mountain_slope",
       defaultUrbanFraction: 0.24
     },
     {
       id: "uzungol_zigana_haldizen_alpine",
-      labelTr: "Uzungöl (1.090m) – Çaykara – Zigana Kuzey – Çakırgöl/Demirkapı (3.376m) Yüksek Kar Kuşağı",
-      polygonOrBbox: { minLat: 40.5135, maxLat: 40.76, minLon: 39.32, maxLon: 40.5075 },
+      labelTr: "Uzungöl (1.090m) – Haldizen – Zigana Kuzey – Çakırgöl/Demirkapı (3.376m) Yüksek Kar Kuşağı",
+      polygonOrBbox: { minLat: 40.5135, maxLat: 40.73, minLon: 39.32, maxLon: 40.5075 },
       elevationRangeM: [1000, 3376],
       defaultZone: "alpine_summit",
       defaultUrbanFraction: 0.06
@@ -198,10 +456,10 @@ const RAW_PROVINCE_SPEC_TR_61: ProvinceSpec = {
       nameTr: "Trabzon Bölge WMO (Ortahisar)",
       lat: 40.9985,
       lon: 39.7649,
-      demElevationM: 39,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17038],
       subBasinId: "yoroz_lee_akcaabat_ortahisar_bay",
       urbanFraction: 0.72,
-      coldPoolSusceptibility: 0.10,
+      coldPoolSusceptibility: 0.1,
       verticalStratumRole: "coastal_or_gap"
     },
     "17037": {
@@ -209,7 +467,7 @@ const RAW_PROVINCE_SPEC_TR_61: ProvinceSpec = {
       nameTr: "Trabzon Havalimanı MGM (LTCG)",
       lat: 40.9951,
       lon: 39.7897,
-      demElevationM: 32,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17037],
       subBasinId: "yoroz_lee_akcaabat_ortahisar_bay",
       urbanFraction: 0.64,
       coldPoolSusceptibility: 0.12,
@@ -222,9 +480,10 @@ const RAW_PROVINCE_SPEC_TR_61: ProvinceSpec = {
       lon: 39.7897,
       demElevationM: 32,
       subBasinId: "yoroz_lee_akcaabat_ortahisar_bay",
-      urbanFraction: 0.64,
-      coldPoolSusceptibility: 0.12,
-      verticalStratumRole: "coastal_or_gap"
+      urbanFraction: 0.56,
+      coldPoolSusceptibility: 0.16,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     ICAO_LTCG: {
       stationId: "ICAO_LTCG",
@@ -233,42 +492,20 @@ const RAW_PROVINCE_SPEC_TR_61: ProvinceSpec = {
       lon: 39.7897,
       demElevationM: 32,
       subBasinId: "yoroz_lee_akcaabat_ortahisar_bay",
-      urbanFraction: 0.64,
-      coldPoolSusceptibility: 0.12,
-      verticalStratumRole: "coastal_or_gap"
+      urbanFraction: 0.56,
+      coldPoolSusceptibility: 0.16,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17626": {
       stationId: 17626,
       nameTr: "Akçaabat",
       lat: 41.018,
       lon: 39.568,
-      demElevationM: 12,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17626],
       subBasinId: "yoroz_lee_akcaabat_ortahisar_bay",
-      urbanFraction: 0.60,
-      coldPoolSusceptibility: 0.10,
-      verticalStratumRole: "coastal_or_gap"
-    },
-    "17463": {
-      stationId: 17463,
-      nameTr: "Çarşıbaşı / Yoroz Burnu",
-      lat: 41.095,
-      lon: 39.4208,
-      demElevationM: 45,
-      subBasinId: "besikduzu_vakfikebir_west_yoroz",
-      urbanFraction: 0.30,
-      coldPoolSusceptibility: 0.05,
-      verticalStratumRole: "coastal_or_gap",
-      excludeFromCenterHeadline: true
-    },
-    "17775": {
-      stationId: 17775,
-      nameTr: "Of Kıyı (TR-61 Öz İstasyonu)",
-      lat: 40.9835,
-      lon: 40.3319,
-      demElevationM: 6,
-      subBasinId: "surmene_of_hayrat_east_coast",
-      urbanFraction: 0.46,
-      coldPoolSusceptibility: 0.10,
+      urbanFraction: 0.6,
+      coldPoolSusceptibility: 0.1,
       verticalStratumRole: "coastal_or_gap",
       excludeFromCenterHeadline: true
     },
@@ -277,34 +514,155 @@ const RAW_PROVINCE_SPEC_TR_61: ProvinceSpec = {
       nameTr: "Arsin (TR-61 Öz İstasyonu)",
       lat: 40.9486,
       lon: 39.9497,
-      demElevationM: 142,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18223],
       subBasinId: "yoroz_lee_akcaabat_ortahisar_bay",
       urbanFraction: 0.42,
       coldPoolSusceptibility: 0.16,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    "17463": {
+      stationId: 17463,
+      nameTr: "Çarşıbaşı / Yoroz Burnu",
+      lat: 41.095,
+      lon: 39.4208,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17463],
+      subBasinId: "besikduzu_vakfikebir_west_yoroz",
+      urbanFraction: 0.3,
+      coldPoolSusceptibility: 0.05,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    "18573": {
+      stationId: 18573,
+      nameTr: "Vakfıkebir Yamaç",
+      lat: 41.0469,
+      lon: 39.2756,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18573],
+      subBasinId: "besikduzu_vakfikebir_west_yoroz",
+      urbanFraction: 0.36,
+      coldPoolSusceptibility: 0.14,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    "19344": {
+      stationId: 19344,
+      nameTr: "Araklı Doğu Kıyı Yamacı",
+      lat: 40.9383,
+      lon: 40.0592,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[19344],
+      subBasinId: "surmene_of_hayrat_east_coast",
+      urbanFraction: 0.42,
+      coldPoolSusceptibility: 0.14,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    "18574": {
+      stationId: 18574,
+      nameTr: "Sürmene Kıyı",
+      lat: 40.9128,
+      lon: 40.1181,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18574],
+      subBasinId: "surmene_of_hayrat_east_coast",
+      urbanFraction: 0.46,
+      coldPoolSusceptibility: 0.08,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    "17775": {
+      stationId: 17775,
+      nameTr: "Of Kıyı (TR-61 Öz İstasyonu)",
+      lat: 40.9835,
+      lon: 40.3319,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17775],
+      subBasinId: "surmene_of_hayrat_east_coast",
+      urbanFraction: 0.46,
+      coldPoolSusceptibility: 0.1,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    "18232": {
+      stationId: 18232,
+      nameTr: "Hayrat Yamaç",
+      lat: 40.8888,
+      lon: 40.3679,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18232],
+      subBasinId: "surmene_of_hayrat_east_coast",
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.22,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     },
     "18572": {
       stationId: 18572,
       nameTr: "Maçka Değirmendere Vadisi",
       lat: 40.8137,
       lon: 39.612,
-      demElevationM: 363,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18572],
       subBasinId: "macka_duzkoy_tonya_mid_valleys",
       urbanFraction: 0.28,
       coldPoolSusceptibility: 0.34,
       verticalStratumRole: "mid_slope",
       excludeFromCenterHeadline: true
     },
+    "18229": {
+      stationId: 18229,
+      nameTr: "Düzköy İç Yamaç Vadisi",
+      lat: 40.8753,
+      lon: 39.4239,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18229],
+      subBasinId: "macka_duzkoy_tonya_mid_valleys",
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.38,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
+    "19350": {
+      stationId: 19350,
+      nameTr: "Tonya İç Yamaç Vadisi",
+      lat: 40.8861,
+      lon: 39.2912,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[19350],
+      subBasinId: "macka_duzkoy_tonya_mid_valleys",
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.4,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
+    "18571": {
+      stationId: 18571,
+      nameTr: "Köprübaşı Manahoz Yamaç Vadisi",
+      lat: 40.8085,
+      lon: 40.1237,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18571],
+      subBasinId: "macka_duzkoy_tonya_mid_valleys",
+      urbanFraction: 0.18,
+      coldPoolSusceptibility: 0.42,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
     "19246": {
       stationId: 19246,
-      nameTr: "Çaykara – Uzungöl Alt Vadisi",
+      nameTr: "Çaykara – Solaklı Alt Vadisi",
       lat: 40.7514,
       lon: 40.2432,
-      demElevationM: 475,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[19246],
       subBasinId: "macka_duzkoy_tonya_mid_valleys",
       urbanFraction: 0.22,
       coldPoolSusceptibility: 0.42,
       verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
+    "17714": {
+      stationId: 17714,
+      nameTr: "Uzungöl (Haldizen Yüksek Vadisi)",
+      lat: 40.6195,
+      lon: 40.2925,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17714],
+      subBasinId: "uzungol_zigana_haldizen_alpine",
+      urbanFraction: 0.08,
+      coldPoolSusceptibility: 0.52,
+      verticalStratumRole: "alpine_snow",
       excludeFromCenterHeadline: true
     }
   },
@@ -328,15 +686,12 @@ const RAW_PROVINCE_SPEC_TR_61: ProvinceSpec = {
       useOpenMeteoMarineApi: true,
       surfaceElevationM: 0,
       freezingPointC: -1.0,
-      monthlyWaterTempNormalsC: [
-        10.0, 9.0, 9.4, 11.8, 16.1, 21.3,
-        24.9, 26.1, 23.8, 19.8, 15.4, 12.0
-      ],
+      monthlyWaterTempNormalsC: MONTHLY_EAST_BLACK_SEA_SST_TR_61,
       subBasinInfluenceWeights: {
         besikduzu_vakfikebir_west_yoroz: 0.96,
-        yoroz_lee_akcaabat_ortahisar_bay: 0.90,
+        yoroz_lee_akcaabat_ortahisar_bay: 0.9,
         surmene_of_hayrat_east_coast: 0.97,
-        macka_duzkoy_tonya_mid_valleys: 0.50,
+        macka_duzkoy_tonya_mid_valleys: 0.5,
         uzungol_zigana_haldizen_alpine: 0.34
       },
       onshoreWindSectorDeg: { fromDeg: 335, toDeg: 50 },
@@ -399,7 +754,7 @@ const RAW_PROVINCE_SPEC_TR_61: ProvinceSpec = {
         enabled: true,
         windFromSectorDeg: { fromDeg: 160, toDeg: 215 },
         minCrossCrestSpeedMs: 7.5,
-        minFroudeNumber: 0.80,
+        minFroudeNumber: 0.8,
         sourcePlateauElevationM: 1900,
         maxTargetElevationM: 400,
         maxWarmingCapC: 8.4,
@@ -436,7 +791,7 @@ const RAW_PROVINCE_SPEC_TR_61: ProvinceSpec = {
       channelAxisFromDeg: 295,
       bidirectional: false,
       sectorHalfWidthDeg: 32,
-      speedMultiplier: 1.30,
+      speedMultiplier: 1.3,
       gustMultiplier: 1.42,
       suppressesNocturnalInversion: true
     }
@@ -444,7 +799,7 @@ const RAW_PROVINCE_SPEC_TR_61: ProvinceSpec = {
   inversionAndWedgeSpec: {
     basinFloorElevationM: 25,
     coldPoolMaxDepthM: 140,
-    topographicEnclosureIndex: 0.40,
+    topographicEnclosureIndex: 0.4,
     deltaPressureTopHpa: 20,
     snowAlbedoFeedback: {
       snowDepthTriggerCm: 4,
@@ -481,7 +836,7 @@ const RAW_PROVINCE_SPEC_TR_61: ProvinceSpec = {
       key: "marine_nw_yoroz_upwind",
       labelTr: "Yoroz Batısı Kuzeybatı Karadeniz Açığı (Karayel Girişi)",
       lat: 41.22,
-      lon: 39.20,
+      lon: 39.2,
       elevationM: 0,
       role: "marine_upwind"
     },
@@ -540,18 +895,17 @@ const RAW_PROVINCE_SPEC_TR_61: ProvinceSpec = {
     minPlausibleMslpHpa: 980,
     maxPlausibleMslpHpa: 1044,
     kalmanTempBiasCapC: 6.5
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.5,
+    referenceUrbanFraction: 0.72,
+    coldBasinAirportIcaos: TR_61_BESPOKE_META.allowedMetarIcaos
+  }),
+  customColumnPhysicsHook: evaluateTrabzonCustomColumnPhysics
 };
 
-export const PROVINCE_SPEC_TR_61: ProvinceSpec = Object.freeze(RAW_PROVINCE_SPEC_TR_61);
-
-function isSectorMatch(deg: number, sector: { fromDeg: number; toDeg: number }): boolean {
-  const d = ((deg % 360) + 360) % 360;
-  if (sector.fromDeg <= sector.toDeg) {
-    return d >= sector.fromDeg && d <= sector.toDeg;
-  }
-  return d >= sector.fromDeg || d <= sector.toDeg;
-}
+export const SPEC_TR_61: ProvinceSpec = Object.freeze<ProvinceSpec>(RAW_PROVINCE_SPEC_TR_61);
+export const PROVINCE_SPEC_TR_61: ProvinceSpec = SPEC_TR_61;
 
 /**
  * Trabzon'un üç karakteristik sinoptik rejimini `PROVINCE_SPEC_TR_61` ile hesaplar:
@@ -616,7 +970,7 @@ export function evaluateTrabzonYorozAndFoehnResponse(params: {
   ) {
     exposedMult = exposedBarrier.upslopeSpec.maxPrecipMultiplierCap;
   } else if (trabzonFoehnWarmingC > 0) {
-    exposedMult = 0.30;
+    exposedMult = 0.3;
   }
 
   return {

@@ -18,8 +18,9 @@ const HYPSO_TR_28 = TR81_HYPSOMETRIC_PROFILES["TR-28"];
  *  3. Sharp Eğribel Pass (2,200 m) Continental Decoupling:
  *     Şebinkarahisar (1,364 m), Alucra (1,477 m), and Çamoluk (1,037 m) sit in the rain-shadowed
  *     Kelkit trough (`0.06` barrier coupling vs Giresun coast; `0.48` NW precipitation shadow).
- *  4. Strict METAR Whitelist: `icaoWhitelist: []` (aligned with `lib/metar-verify.ts` — Ordu-Giresun
- *     `LTCB` runway physically sits in Gülyalı/Ordu `TR-52`, and `LTCG` sits in Trabzon `TR-61`).
+ *  4. Strict METAR Whitelist & Coastal Urban Canopy (`urbanHeatIsland`):
+ *     `icaoWhitelist: []` (aligned with `lib/metar-verify.ts` — Ordu-Giresun `LTCB` runway physically
+ *     sits in Gülyalı/Ordu `TR-52`, and `LTCG` sits in Trabzon `TR-61`).
  */
 export const PROVINCE_SPEC_TR_28: ProvinceSpec = Object.freeze({
   provinceCode: "TR-28",
@@ -88,27 +89,29 @@ export const PROVINCE_SPEC_TR_28: ProvinceSpec = Object.freeze({
   subBasins: Object.freeze([
     Object.freeze({
       id: "TR28_GIRESUN_COASTAL_STRIP",
-      labelTr: "Piraziz – Giresun Merkez – Tirebolu – Görele Dar Karadeniz Kıyısı",
+      labelTr:
+        "Piraziz – Bulancak – Giresun Merkez – Keşap – Espiye – Tirebolu – Görele – Eynesil Dar Karadeniz Kıyısı",
       polygonOrBbox: Object.freeze({
-        minLat: 40.89,
+        minLat: 40.905,
         maxLat: 41.12,
         minLon: 38.08,
         maxLon: 39.18
       }),
-      elevationRangeM: Object.freeze([0, 180] as const),
+      elevationRangeM: Object.freeze([0, 95] as const),
       defaultZone: "coastal_marine",
       defaultUrbanFraction: 0.56
     }),
     Object.freeze({
       id: "TR28_AKSU_HARSIT_WINDWARD_SLOPE",
-      labelTr: "Dereli – Yağlıdere – Doğankent Kuzey Orografik Yamaç Vadileri",
+      labelTr:
+        "Dereli – Yağlıdere – Güce – Doğankent – Çanakçı Kuzey Orografik Yamaç Vadileri",
       polygonOrBbox: Object.freeze({
         minLat: 40.64,
-        maxLat: 40.96,
+        maxLat: 41.07,
         minLon: 38.18,
         maxLon: 39.18
       }),
-      elevationRangeM: Object.freeze([180, 1350] as const),
+      elevationRangeM: Object.freeze([80, 1350] as const),
       defaultZone: "mountain_slope",
       defaultUrbanFraction: 0.2
     }),
@@ -198,6 +201,30 @@ export const PROVINCE_SPEC_TR_28: ProvinceSpec = Object.freeze({
       urbanFraction: 0.44,
       coldPoolSusceptibility: 0.05,
       verticalStratumRole: "coastal_or_gap"
+    }),
+    "18558": Object.freeze({
+      stationId: 18558,
+      nameTr: "Bulancak (Yamaç İstasyonu)",
+      lat: 40.902,
+      lon: 38.218,
+      demElevationM: 279,
+      subBasinId: "TR28_AKSU_HARSIT_WINDWARD_SLOPE",
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.16,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    }),
+    "18561": Object.freeze({
+      stationId: 18561,
+      nameTr: "Güce (Gelevera Yamaç)",
+      lat: 40.8931,
+      lon: 38.8078,
+      demElevationM: 390,
+      subBasinId: "TR28_AKSU_HARSIT_WINDWARD_SLOPE",
+      urbanFraction: 0.2,
+      coldPoolSusceptibility: 0.2,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     }),
     "19377": Object.freeze({
       stationId: 19377,
@@ -497,7 +524,13 @@ export const PROVINCE_SPEC_TR_28: ProvinceSpec = Object.freeze({
     minPlausibleMslpHpa: 974,
     maxPlausibleMslpHpa: 1054,
     kalmanTempBiasCapC: 5.8
+  }),
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 1.9,
+    referenceUrbanFraction: 0.68,
+    coldBasinAirportIcaos: Object.freeze([] as const)
   })
 });
 
+export const SPEC_TR_28: ProvinceSpec = PROVINCE_SPEC_TR_28;
 export default PROVINCE_SPEC_TR_28;

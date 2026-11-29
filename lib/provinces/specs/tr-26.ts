@@ -1,6 +1,11 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
-import type { ProvinceSpec } from "../types";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
+import type {
+  ProvinceCustomColumnPhysicsAdjustment,
+  ProvinceCustomColumnPhysicsContext,
+  ProvinceSpec
+} from "../types";
 
 const CLIM_TR_26 = TR81_CLIMATOLOGY_1991_2020["TR-26"];
 const HYPSO_TR_26 = TR81_HYPSOMETRIC_PROFILES["TR-26"];
@@ -12,20 +17,248 @@ export const TR_26_BESPOKE_MODIFIERS = Object.freeze({
   porsukSnowFloorTempC: -26.0
 });
 
+function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function normalizeDeg360(deg: number): number {
+  if (!Number.isFinite(deg)) return 0;
+  return ((deg % 360) + 360) % 360;
+}
+
+function isWindInSector(
+  dirDeg: number,
+  sector: { readonly fromDeg: number; readonly toDeg: number }
+): boolean {
+  const d = normalizeDeg360(dirDeg);
+  const f = normalizeDeg360(sector.fromDeg);
+  const t = normalizeDeg360(sector.toDeg);
+  return f <= t ? d >= f && d <= t : d >= f || d <= t;
+}
+
 /**
- * ATMOS v5.0 — Wave 3B (REG-13) Bespoke Microclimate Spec: TR-26 Eskişehir
+ * ATMOS v5.0 — 12. Özel İl Kolon Fiziği Kancası: TR-26 Eskişehir
  *
- * Key Physical & Synoptic Mechanisms:
- *  1. Porsuk Ovası Enclosed Frost & Freezing-Fog Basin (`~788 m`, WMO `17124` / MGM `17126`, `LTBY`, `LTBI`):
- *     Strong winter stratus/fog trapping (`persistentStratusLock.enabled: true`) and snowpack-albedo
- *     radiative feedback plunging temperatures below `-22°C` on clear post-frontal snow nights.
- *  2. Sarıcakaya – Mihalgazi Middle Sakarya Deep Micro-Mediterranean Canyon (`~220 m`):
- *     Sheltered behind the `1,826 m` Sündiken (Bozdağ) massif; strictly decoupled (`0.06`) in
- *     `barrierCouplingMatrix` so warm `220 m` valley readings never contaminate Porsuk Plain frosts.
- *  3. Sündiken & Türkmenbaba (`~1,800–1,826 m`) Alpine Ridges vs Sivrihisar – Çifteler Steppe.
- *  4. Strictly Continental (`waterBodies: []` — ZERO sea-effect DEK).
+ * Üç katmanlı keskin mezo-ölçek dikey ve havza ayrışmasını saf (pure) kolon fiziğiyle modeller:
+ *  1. `SAKARYA_SARICAKAYA_MICRO_MED` (`Sarıcakaya 18091: 220 m`, `Mihalgazi 19372: 236 m`, `targetElevationM <= 420 m`):
+ *     - Yaz / sıcak dönem gündüzlerinde derin Orta Sakarya kireçtaşı kanyonunda adyabatik sıkışma
+ *       (`~568 m` plato farkı) + kanyon duvarı duyulur ısı kapanı ile süper-ısınma (`+49.5 °C` Türkiye rekoru).
+ *     - Kışın `1,826 m` Sündiken (Bozdağ) kuzey kalkanı sayesinde Porsuk ayaz/kar çanağına kıyasla
+ *       ılıman yağmur ve yükseltilmiş kar sınırı (`snowLineDeltaM > 0`).
+ *  2. `PORSUK_BASIN_FROST_LOCK` (`Porsuk – Odunpazarı – Tepebaşı – Alpu – Çifteler`, `~765–960 m`):
+ *     - Sakin kış gecelerinde kapalı çanak radyatif soğuması + kar örtüsü albedo geri beslemesi (`<-22 °C`),
+ *       gündüzleri ise kalıcı stratus / donan sis (`persistentStratusLock`) güneş sönümlemesi.
+ *  3. `SUNDIKEN_TURKMEN_OROGRAPHIC_SNOW` (`Sündiken Dağları, Mihalıççık 1,388 m, Türkmenbaba ~1,720 m, Han 1,234 m`):
+ *     - Nemli kuzeyli/güneybatılı akışta orografik adyabatik/ıslak-termometre soğuması, yağış çarpanı artışı
+ *       ve alçalan kar tutma sınırı (`snowLineDeltaM < 0`).
  */
-const SPEC_TR_26: ProvinceSpec = {
+export function evaluateEskisehirSakaryaPorsukColumnPhysics(
+  ctx: ProvinceCustomColumnPhysicsContext
+): ProvinceCustomColumnPhysicsAdjustment | null {
+  const w850Safe = Number.isFinite(ctx.wind850SpeedKmh) ? ctx.wind850SpeedKmh : 0;
+  const w10Safe = Number.isFinite(ctx.wind10mSpeedKmh) ? ctx.wind10mSpeedKmh : 0;
+  const synopticDirDeg =
+    w850Safe >= 8 ? ctx.wind850DirDeg : ctx.wind10mDirDeg;
+  const effWindKmh = Math.max(w850Safe, w10Safe * 1.25);
+
+  const isMicroMedSakaryaCanyon =
+    ctx.subBasinId === "saricakaya_sakarya_microvalley" ||
+    ctx.targetElevationM <= 420;
+
+  // 1) Orta Sakarya Derin Mikro-Akdeniz Kanyonu (Sarıcakaya 220 m – Mihalgazi 236 m)
+  if (isMicroMedSakaryaCanyon) {
+    const canyonDepthFactor = clamp((440 - ctx.targetElevationM) / 220, 0.35, 1.0);
+    const isSoutherlySundikenFoehn =
+      (isWindInSector(synopticDirDeg, { fromDeg: 165, toDeg: 235 }) ||
+        isWindInSector(ctx.wind10mDirDeg, { fromDeg: 170, toDeg: 230 })) &&
+      effWindKmh >= 16;
+
+    // 1A) Gündüz kanyon adyabatik süper-ısınması (+49.5 °C Sarıcakaya rekor rejimi & Sündiken güneyli fön çöküşü)
+    if (
+      !ctx.isNight &&
+      ctx.localHour >= 9 &&
+      ctx.localHour <= 19 &&
+      ctx.precipMmHr < 0.15 &&
+      ctx.cloudCoverPct <= 70
+    ) {
+      const diurnalPhase = Math.sin(
+        clamp((ctx.localHour - 8) / 12, 0.15, 0.95) * Math.PI
+      );
+      const clearSkyFactor = clamp(1 - (ctx.cloudCoverPct / 100) * 0.65, 0.45, 1.0);
+      const warmSeasonFactor =
+        ctx.month >= 6 && ctx.month <= 9
+          ? 1.28
+          : ctx.month === 5 || ctx.month === 10
+            ? 1.05
+            : 0.72;
+      const foehnDescentBonusC = isSoutherlySundikenFoehn
+        ? clamp((effWindKmh - 14) / 26, 0.25, 1.15)
+        : 0;
+
+      const superHeatDeltaC = clamp(
+        (1.45 + 2.35 * diurnalPhase * clearSkyFactor * canyonDepthFactor) *
+          warmSeasonFactor +
+          foehnDescentBonusC,
+        1.15,
+        5.1
+      );
+      const dewDropC = -clamp(0.35 + superHeatDeltaC * 0.32, 0.35, 1.85);
+      const rhDropPct = -clamp(6.0 + superHeatDeltaC * 3.8, 6.0, 23.0);
+
+      return {
+        tempDeltaC: Number(superHeatDeltaC.toFixed(3)),
+        dewPointDeltaC: Number(dewDropC.toFixed(3)),
+        rhDeltaPct: Number(rhDropPct.toFixed(2)),
+        precipMultiplier: isSoutherlySundikenFoehn ? 0.76 : 1.0,
+        snowLineDeltaM: Math.round(240 + 110 * canyonDepthFactor),
+        regimeTag: "SAKARYA_SARICAKAYA_MICRO_MED"
+      };
+    }
+
+    // 1B) Kış / serin dönem Sündiken (1826 m) kuzey kalkanı: Porsuk donarken Sarıcakaya'da ılıman yağmur & yüksek kar sınırı
+    const isCoolOrWinterSeason =
+      ctx.month <= 4 ||
+      ctx.month >= 11 ||
+      ctx.temp2mC <= 9.0 ||
+      (ctx.temp850C !== null && ctx.temp850C <= 3.0);
+
+    if (isCoolOrWinterSeason) {
+      const shieldBonusC = isWindInSector(synopticDirDeg, { fromDeg: 330, toDeg: 55 })
+        ? 0.65
+        : isSoutherlySundikenFoehn
+          ? 0.95
+          : 0.35;
+      const mildCanyonWarmthC = clamp(
+        1.35 + 1.45 * canyonDepthFactor + shieldBonusC,
+        1.35,
+        3.65
+      );
+      const snowLineLiftM = Math.round(
+        clamp(230 + 130 * canyonDepthFactor + (ctx.precipMmHr >= 0.1 ? 35 : 0), 220, 390)
+      );
+
+      return {
+        tempDeltaC: Number(mildCanyonWarmthC.toFixed(3)),
+        rhDeltaPct: Number(
+          (isSoutherlySundikenFoehn ? -7.5 : ctx.precipMmHr >= 0.1 ? 3.0 : -3.5).toFixed(2)
+        ),
+        precipMultiplier: isSoutherlySundikenFoehn
+          ? 0.78
+          : ctx.precipMmHr >= 0.1
+            ? 1.06
+            : 1.0,
+        snowLineDeltaM: snowLineLiftM,
+        regimeTag: "SAKARYA_SARICAKAYA_MICRO_MED"
+      };
+    }
+  }
+
+  // 2) Sündiken Dağları (1826 m), Mihalıççık (1388 m), Türkmenbaba (~1720 m) & Han (1234 m) Yüksek Orografik Kar Kuşağı
+  const isHighOrographicSnowBelt =
+    ctx.subBasinId === "sundiken_turkmen_ridges" || ctx.targetElevationM >= 1180;
+
+  if (isHighOrographicSnowBelt) {
+    const isCoolSynoptic =
+      ctx.month <= 4 ||
+      ctx.month >= 10 ||
+      ctx.temp2mC <= 6.5 ||
+      (ctx.temp850C !== null && ctx.temp850C <= 2.5);
+    const isMoistUpslopeColumn =
+      ctx.precipMmHr >= 0.1 || (ctx.cloudCoverPct >= 75 && ctx.relHumidityPct >= 74);
+    const isUpslopeFlow =
+      isWindInSector(synopticDirDeg, { fromDeg: 290, toDeg: 55 }) ||
+      isWindInSector(synopticDirDeg, { fromDeg: 195, toDeg: 255 });
+
+    if (isCoolSynoptic && isMoistUpslopeColumn && isUpslopeFlow && effWindKmh >= 14) {
+      const windRamp = clamp((effWindKmh - 14) / 32, 0.25, 1.0);
+      const elevRamp = clamp((ctx.targetElevationM - 1150) / 650, 0.25, 1.0);
+      const orogCoolC = -clamp(0.85 + 1.45 * (0.55 * elevRamp + 0.45 * windRamp), 0.85, 2.45);
+      const precipBoost = clamp(1.16 + 0.26 * windRamp * (0.6 + 0.4 * elevRamp), 1.16, 1.42);
+      const snowDropM = -Math.round(clamp(140 + 140 * (0.6 * elevRamp + 0.4 * windRamp), 140, 280));
+
+      return {
+        tempDeltaC: Number(orogCoolC.toFixed(3)),
+        rhDeltaPct: Number(clamp(5.0 + Math.abs(orogCoolC) * 2.8, 5.0, 12.5).toFixed(2)),
+        precipMultiplier: Number(precipBoost.toFixed(3)),
+        snowLineDeltaM: snowDropM,
+        windSpeedMultiplier: Number(clamp(1.1 + 0.14 * windRamp, 1.1, 1.24).toFixed(3)),
+        windGustMultiplier: Number(clamp(1.16 + 0.16 * windRamp, 1.16, 1.32).toFixed(3)),
+        regimeTag: "SUNDIKEN_TURKMEN_OROGRAPHIC_SNOW"
+      };
+    }
+  }
+
+  // 3) Porsuk – Alpu – Çifteler Kapalı Ayaz ve Donan Sis Çanağı (~755–960 m)
+  const isClosedPorsukOrCiftelerPlain =
+    ctx.subBasinId === "porsuk_frost_fog_basin" ||
+    (ctx.subBasinId === "cifteler_sivrihisar_steppe" && ctx.targetElevationM <= 960);
+
+  if (isClosedPorsukOrCiftelerPlain) {
+    const isWinterFrostSeason =
+      ctx.month <= 3 ||
+      ctx.month >= 11 ||
+      ctx.hasSnowpack === true ||
+      ctx.temp2mC <= 4.0;
+    const isWeakMixing =
+      ctx.wind10mSpeedKmh <= 14 && ctx.wind850SpeedKmh <= 28 && ctx.precipMmHr < 0.2;
+
+    if (isWinterFrostSeason && isWeakMixing) {
+      const calmFactor = clamp(1 - ctx.wind10mSpeedKmh / 16, 0.25, 1.0);
+      const porsukCoreFactor = ctx.subBasinId === "porsuk_frost_fog_basin" ? 1.0 : 0.84;
+
+      // 3A) Açık/az bulutlu sakin kış gecesi radyatif soğuma + kar örtüsü albedo çöküşü (<-22 °C ayazı)
+      if (ctx.isNight && ctx.cloudCoverPct <= 45) {
+        const clearFactor = clamp(1 - ctx.cloudCoverPct / 55, 0.3, 1.0);
+        const snowAlbedoExtraC = ctx.hasSnowpack ? 1.85 : 0;
+        const frostCoolingC = -clamp(
+          (1.35 + 1.55 * clearFactor * calmFactor + snowAlbedoExtraC) * porsukCoreFactor,
+          1.15,
+          4.65
+        );
+
+        return {
+          tempDeltaC: Number(frostCoolingC.toFixed(3)),
+          rhDeltaPct: Number(clamp(6.0 + Math.abs(frostCoolingC) * 2.6, 6.0, 18.0).toFixed(2)),
+          windSpeedMultiplier: 0.82,
+          windGustMultiplier: 0.86,
+          regimeTag: "PORSUK_BASIN_FROST_LOCK"
+        };
+      }
+
+      // 3B) Gündüz kalıcı stratus / donan sis güneş sönümlemesi (persistentStratusLock)
+      if (
+        !ctx.isNight &&
+        (ctx.cloudCoverPct >= 75 || ctx.relHumidityPct >= 86) &&
+        ctx.temp2mC <= 4.5
+      ) {
+        const stratusSolarDampingC = -clamp(
+          (1.15 + 1.15 * calmFactor + (ctx.hasSnowpack ? 0.55 : 0)) * porsukCoreFactor,
+          1.05,
+          2.85
+        );
+
+        return {
+          tempDeltaC: Number(stratusSolarDampingC.toFixed(3)),
+          rhDeltaPct: Number(clamp(5.0 + Math.abs(stratusSolarDampingC) * 2.8, 5.0, 14.0).toFixed(2)),
+          windSpeedMultiplier: 0.85,
+          windGustMultiplier: 0.88,
+          regimeTag: "PORSUK_BASIN_FROST_LOCK"
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * ATMOS v5.0 — Wave 3B / 3C (REG-13) Bespoke Microclimate Spec: TR-26 Eskişehir
+ *  - 12. Özel İl Kolon Fiziği Kancası (`customColumnPhysicsHook: evaluateEskisehirSakaryaPorsukColumnPhysics`)
+ *  - `AUD02-DEF-01` Sarıcakaya (`18091`, 220 m, `+49.5 °C` Türkiye resmi rekoru) için `maxPlausibleTempC: 50.5`
+ *  - `AUD02-DEF-05 / DEF-06` `urbanHeatIsland` (`["LTBY", "LTBI"]`) + sayısal havalimanı ikizleri (`17123`, `17124`) merkez yalıtımı (`17126` Odunpazarı merkezde açık!)
+ */
+export const SPEC_TR_26: ProvinceSpec = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-26",
   plateCode: 26,
   slug: "eskisehir",
@@ -100,7 +333,7 @@ const SPEC_TR_26: ProvinceSpec = {
   subBasins: [
     {
       id: "porsuk_frost_fog_basin",
-      labelTr: "Porsuk Ovası Kapalı Ayaz ve Donan Sis Çanağı (Tepebaşı – Odunpazarı – Alpu)",
+      labelTr: "Porsuk Ovası Kapalı Ayaz ve Donan Sis Çanağı (Tepebaşı – Odunpazarı – Alpu – Beylikova)",
       polygonOrBbox: {
         minLat: 39.68,
         maxLat: 39.88,
@@ -113,7 +346,7 @@ const SPEC_TR_26: ProvinceSpec = {
     },
     {
       id: "saricakaya_sakarya_microvalley",
-      labelTr: "Sarıcakaya – Mihalgazi Orta Sakarya Derin Vadi Mikrokliması (~220 m)",
+      labelTr: "Sarıcakaya – Mihalgazi Orta Sakarya Derin Vadi Mikrokliması (~207–420 m)",
       polygonOrBbox: {
         minLat: 39.98,
         maxLat: 40.16,
@@ -139,22 +372,22 @@ const SPEC_TR_26: ProvinceSpec = {
     },
     {
       id: "cifteler_sivrihisar_steppe",
-      labelTr: "Çifteler – Mahmudiye – Sivrihisar Yukarı Sakarya Bozkırı",
+      labelTr: "Çifteler – Mahmudiye – Seyitgazi – Sivrihisar – Günyüzü Yukarı Sakarya Bozkırı",
       polygonOrBbox: {
-        minLat: 39.12,
+        minLat: 39.2,
         maxLat: 39.66,
         minLon: 30.62,
         maxLon: 31.98
       },
-      elevationRangeM: [840, 1220],
+      elevationRangeM: [840, 1180],
       defaultZone: "arid_steppe",
       defaultUrbanFraction: 0.24
     },
     {
       id: "sundiken_turkmen_ridges",
-      labelTr: "Sündiken Dağları & Türkmenbaba (~1800–1826 m) Alpin Sırtları",
+      labelTr: "Sündiken Dağları, Türkmenbaba & Yazılıkaya/Han (~1200–1826 m) Yüksek Kar Kuşağı",
       polygonOrBbox: {
-        minLat: 39.42,
+        minLat: 39.12,
         maxLat: 39.96,
         minLon: 30.22,
         maxLon: 31.65
@@ -202,27 +435,40 @@ const SPEC_TR_26: ProvinceSpec = {
     }
   },
   stationOverrides: {
-    "17124": {
-      stationId: 17124,
-      nameTr: "Eskişehir Meydan (WMO 17124)",
-      lat: 39.7833,
-      lon: 30.5667,
-      demElevationM: 785,
-      subBasinId: "porsuk_frost_fog_basin",
-      urbanFraction: 0.58,
-      coldPoolSusceptibility: 0.78,
-      verticalStratumRole: "basin_floor"
-    },
     "17126": {
       stationId: 17126,
-      nameTr: "Eskişehir Bölge – Odunpazarı",
+      nameTr: "Eskişehir Bölge – Odunpazarı (Birincil Merkez)",
       lat: 39.7656,
       lon: 30.5502,
-      demElevationM: 788,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17126],
       subBasinId: "porsuk_frost_fog_basin",
       urbanFraction: 0.7,
       coldPoolSusceptibility: 0.68,
       verticalStratumRole: "basin_floor"
+    },
+    "17123": {
+      stationId: 17123,
+      nameTr: "Eskişehir Hasan Polatkan Havalimanı (MGM 17123 / LTBY)",
+      lat: 39.8119,
+      lon: 30.5287,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17123],
+      subBasinId: "porsuk_frost_fog_basin",
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.86,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "17124": {
+      stationId: 17124,
+      nameTr: "Eskişehir Hava Meydanı (WMO 17124 / LTBI)",
+      lat: 39.7833,
+      lon: 30.5667,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17124],
+      subBasinId: "porsuk_frost_fog_basin",
+      urbanFraction: 0.28,
+      coldPoolSusceptibility: 0.84,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     LTBY: {
       stationId: "LTBY",
@@ -250,10 +496,10 @@ const SPEC_TR_26: ProvinceSpec = {
     },
     "18091": {
       stationId: 18091,
-      nameTr: "Sarıcakaya (Orta Sakarya Mikro-Akdeniz Vadisi)",
+      nameTr: "Sarıcakaya (Orta Sakarya Mikro-Akdeniz Vadisi — +49.5°C Rekor İstasyonu)",
       lat: 40.0422,
       lon: 30.6136,
-      demElevationM: 220,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18091],
       subBasinId: "saricakaya_sakarya_microvalley",
       urbanFraction: 0.28,
       coldPoolSusceptibility: 0.2,
@@ -265,7 +511,7 @@ const SPEC_TR_26: ProvinceSpec = {
       nameTr: "Mihalgazi (Orta Sakarya Vadisi)",
       lat: 40.0263,
       lon: 30.5771,
-      demElevationM: 236,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[19372],
       subBasinId: "saricakaya_sakarya_microvalley",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.22,
@@ -277,7 +523,7 @@ const SPEC_TR_26: ProvinceSpec = {
       nameTr: "Mihalıççık (Sündiken Sırtı)",
       lat: 39.8733,
       lon: 31.4889,
-      demElevationM: 1388,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18092],
       subBasinId: "sundiken_turkmen_ridges",
       urbanFraction: 0.14,
       coldPoolSusceptibility: 0.26,
@@ -503,12 +749,18 @@ const SPEC_TR_26: ProvinceSpec = {
   ],
   qcAndMosBounds: {
     minPlausibleTempC: -30,
-    maxPlausibleTempC: 50,
+    maxPlausibleTempC: 50.5,
     minPlausibleMslpHpa: 978,
     maxPlausibleMslpHpa: 1048,
     kalmanTempBiasCapC: 6.5
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.6,
+    referenceUrbanFraction: 0.7,
+    coldBasinAirportIcaos: Object.freeze(["LTBY", "LTBI"] as const)
+  }),
+  customColumnPhysicsHook: evaluateEskisehirSakaryaPorsukColumnPhysics
+});
 
-export const PROVINCE_SPEC_TR_26: ProvinceSpec = Object.freeze(SPEC_TR_26);
+export const PROVINCE_SPEC_TR_26: ProvinceSpec = SPEC_TR_26;
 export default PROVINCE_SPEC_TR_26;

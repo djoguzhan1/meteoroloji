@@ -1,5 +1,6 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
 import type { ProvinceSpec } from "../types";
 
 const SIIRT_CLIM = TR81_CLIMATOLOGY_1991_2020["TR-56"];
@@ -8,12 +9,12 @@ const SIIRT_HYPSO = TR81_HYPSOMETRIC_PROFILES["TR-56"];
 /**
  * Bespoke Botan–Tigris confluence & SE Taurus southern escarpment contract for `TR-56` Siirt:
  * 1) Empirical `TIER_A_WMO` anchor (`WMO 17210`, `895 m` Siirt Merkez terrace, `17,083` verified WMO hours),
- * 2) Scorching dry summer heat (`+44°C`) under the Basra thermal low paired with intense
+ * 2) Scorching dry summer heat (`+44°C`, `maxPlausibleTempC: 47`) under the Basra thermal low paired with intense
  *    Syrian/Iraqi dust transport (`dustTransportSusceptibility: 0.88`) and inverted-V dry microbursts,
  * 3) Strong winter/spring frontal upslope precipitation along the SE Taurus southern wall
- *    (Şirvan `1025 m` – Tillo/Aydınlar `1193 m` – Pervari `1440 m` – Herekol/Yazlıca `2838 m`),
- * 4) Lower Garzan/Botan corridor (`LTCL` Siirt Airport `634 m`, Kurtalan `730 m`, Baykan `791 m`)
- *    isolated from center headline bias via `excludeFromCenterHeadline: true`.
+ *    (Şirvan `1025 m` – Tillo/Aydınlar `1180–1193 m` – Pervari `1440 m` – Herekol/Yazlıca `1838–2838 m`),
+ * 4) Lower Garzan/Botan corridor (`LTCL` + `17209` Siirt Airport `634 m`, Kurtalan `730 m`, Baykan `791 m`)
+ *    isolated from center headline bias via `excludeFromCenterHeadline: true` and `coldBasinAirportIcaos: ["LTCL"]`.
  */
 export const TR_56_BOTAN_TIGRIS_THRESHOLD_CONTRACT = Object.freeze({
   wmoStationId: "17210",
@@ -26,7 +27,7 @@ export const TR_56_BOTAN_TIGRIS_THRESHOLD_CONTRACT = Object.freeze({
   allowedMetarIcaos: Object.freeze(["LTCL"] as const)
 });
 
-const specTr56: ProvinceSpec = {
+export const SPEC_TR_56 = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-56",
   plateCode: 56,
   slug: "siirt",
@@ -52,7 +53,7 @@ const specTr56: ProvinceSpec = {
     lon: 41.9354,
     demVerifiedElevationM: 895,
     subBasinId: "siirt_botan_threshold_terrace",
-    urbanFraction: 0.72,
+    urbanFraction: 0.65,
     monthlyTmaxNormalsC: SIIRT_CLIM.tmaxC,
     monthlyTminNormalsC: SIIRT_CLIM.tminC
   },
@@ -60,7 +61,7 @@ const specTr56: ProvinceSpec = {
     {
       id: "kurtalan-garzan-ova-tr",
       name: "Kurtalan – Garzan Alt Ovası (730m)",
-      role: "coast",
+      role: "plain",
       lat: 37.9186,
       lon: 41.7064,
       elevationM: 730
@@ -115,7 +116,7 @@ const specTr56: ProvinceSpec = {
       },
       elevationRangeM: [830, 1050],
       defaultZone: "urban_foothill",
-      defaultUrbanFraction: 0.68
+      defaultUrbanFraction: 0.65
     },
     {
       id: "sirvan_tillo_eruh_mid_escarpment",
@@ -176,9 +177,9 @@ const specTr56: ProvinceSpec = {
       nameTr: "Siirt Merkez (WMO 17210 · Botan Eşiği 895m)",
       lat: 37.9319,
       lon: 41.9354,
-      demElevationM: 895,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17210],
       subBasinId: "siirt_botan_threshold_terrace",
-      urbanFraction: 0.74,
+      urbanFraction: 0.65,
       coldPoolSusceptibility: 0.3,
       verticalStratumRole: "mid_slope"
     },
@@ -187,7 +188,7 @@ const specTr56: ProvinceSpec = {
       nameTr: "Siirt Havalimanı (LTCL · Kezer/Garzan Çanağı 634m)",
       lat: 37.9789,
       lon: 41.8404,
-      demElevationM: 634,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17209],
       subBasinId: "kurtalan_baykan_low_corridor",
       urbanFraction: 0.22,
       coldPoolSusceptibility: 0.48,
@@ -199,7 +200,7 @@ const specTr56: ProvinceSpec = {
       nameTr: "Siirt Havalimanı METAR (LTCL · 634m Alt Vadi)",
       lat: 37.9789,
       lon: 41.8404,
-      demElevationM: 634,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17209],
       subBasinId: "kurtalan_baykan_low_corridor",
       urbanFraction: 0.22,
       coldPoolSusceptibility: 0.48,
@@ -211,7 +212,7 @@ const specTr56: ProvinceSpec = {
       nameTr: "Siirt Kurtalan (Garzan Sıcak Ova Tabanı)",
       lat: 37.9186,
       lon: 41.7064,
-      demElevationM: 730,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18338],
       subBasinId: "kurtalan_baykan_low_corridor",
       urbanFraction: 0.46,
       coldPoolSusceptibility: 0.46,
@@ -223,7 +224,7 @@ const specTr56: ProvinceSpec = {
       nameTr: "Siirt Baykan (Bitlis Çayı Boğaz Girişi)",
       lat: 38.1664,
       lon: 41.7917,
-      demElevationM: 791,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18169],
       subBasinId: "kurtalan_baykan_low_corridor",
       urbanFraction: 0.34,
       coldPoolSusceptibility: 0.34,
@@ -235,7 +236,7 @@ const specTr56: ProvinceSpec = {
       nameTr: "Siirt Tillo / Aydınlar (DEM Onarımlı 1180–1193m Sırt)",
       lat: 37.9502,
       lon: 42.0127,
-      demElevationM: 1180,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[19269],
       subBasinId: "sirvan_tillo_eruh_mid_escarpment",
       urbanFraction: 0.22,
       coldPoolSusceptibility: 0.26,
@@ -247,7 +248,7 @@ const specTr56: ProvinceSpec = {
       nameTr: "Siirt Şirvan (Güneydoğu Toros Güney Yamacı)",
       lat: 38.0558,
       lon: 42.0356,
-      demElevationM: 1025,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18340],
       subBasinId: "sirvan_tillo_eruh_mid_escarpment",
       urbanFraction: 0.26,
       coldPoolSusceptibility: 0.32,
@@ -259,7 +260,7 @@ const specTr56: ProvinceSpec = {
       nameTr: "Siirt Eruh (Çırav Dağı Kuzey Yamacı)",
       lat: 37.7522,
       lon: 42.1878,
-      demElevationM: 1130,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18337],
       subBasinId: "sirvan_tillo_eruh_mid_escarpment",
       urbanFraction: 0.25,
       coldPoolSusceptibility: 0.35,
@@ -271,10 +272,22 @@ const specTr56: ProvinceSpec = {
       nameTr: "Siirt Pervari (Herekol – Botan Yüksek Yamaç)",
       lat: 37.9286,
       lon: 42.5464,
-      demElevationM: 1440,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18339],
       subBasinId: "pervari_herekol_alpine_wall",
       urbanFraction: 0.2,
       coldPoolSusceptibility: 0.44,
+      verticalStratumRole: "alpine_snow",
+      excludeFromCenterHeadline: true
+    },
+    "18787": {
+      stationId: 18787,
+      nameTr: "Siirt Pervari / Herekol Yüksek Alpin OMGİ (1838m)",
+      lat: 37.885,
+      lon: 42.52,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18787],
+      subBasinId: "pervari_herekol_alpine_wall",
+      urbanFraction: 0.06,
+      coldPoolSusceptibility: 0.36,
       verticalStratumRole: "alpine_snow",
       excludeFromCenterHeadline: true
     }
@@ -445,13 +458,18 @@ const specTr56: ProvinceSpec = {
     }
   ],
   qcAndMosBounds: {
-    minPlausibleTempC: -22,
+    minPlausibleTempC: -28,
     maxPlausibleTempC: 47,
     minPlausibleMslpHpa: 980,
-    maxPlausibleMslpHpa: 1048,
+    maxPlausibleMslpHpa: 1056,
     kalmanTempBiasCapC: 6.5
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.1,
+    referenceUrbanFraction: 0.65,
+    coldBasinAirportIcaos: Object.freeze(["LTCL"] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_56: ProvinceSpec = Object.freeze(specTr56);
+export const PROVINCE_SPEC_TR_56: ProvinceSpec = SPEC_TR_56;
 export default PROVINCE_SPEC_TR_56;

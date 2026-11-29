@@ -7,15 +7,16 @@ const HYPSO_TR_54 = TR81_HYPSOMETRIC_PROFILES["TR-54"];
 
 /**
  * Wave 3A (REG-03) — `TR-54` Sakarya Bespoke Physical & Microclimatic Specification:
- *  - North (Karasu / Kocaali): 380 km open Black Sea fetch generating intense winter DEK snow/rain bands.
- *  - Center (Adapazarı / Erenler / Akyazı / Hendek): 31 m alluvial plain with persistent nocturnal
- *    radiation fog, stratus trapping, and sharp Samanlı/Keremali Lodos Foehn warming.
- *  - South-West (Sapanca / Arifiye): Freshwater lake thermal moderation buffering frost extremes.
+ *  - North (Karasu / Kocaali / Kaynarca): 380 km open Black Sea fetch generating intense winter DEK snow/rain bands.
+ *  - Center (Adapazarı / Erenler / Söğütlü / Ferizli / Akyazı / Hendek / Karapürçek): 31 m alluvial plain
+ *    with nocturnal radiation fog, stratus trapping, urban canopy (`urbanHeatIsland`), and sharp Samanlı/Keremali Lodos Foehn warming.
+ *  - South-West (Sapanca / Arifiye / Serdivan): Freshwater Sapanca Lake (`fresh_lake`, `useOpenMeteoMarineApi: false`,
+ *    zero false DEK) & Esentepe (`198 m`) thermal slope moderation buffering frost extremes.
  *  - South (Geyve / Pamukova / Taraklı): Narrow Geyve Strait Venturi channel & rain-shadowed transition
  *    toward Bilecik / Central Anatolia.
  *  - Strict Zero-Leakage METAR Policy: `icaoWhitelist: []` (blocks Kocaeli `LTBQ` from leaking in).
  */
-export const PROVINCE_SPEC_TR_54: ProvinceSpec = Object.freeze({
+export const SPEC_TR_54: ProvinceSpec = Object.freeze({
   provinceCode: "TR-54",
   plateCode: 54,
   slug: "sakarya",
@@ -95,11 +96,11 @@ export const PROVINCE_SPEC_TR_54: ProvinceSpec = Object.freeze({
     }),
     Object.freeze({
       id: "TR54_ADAPAZARI_ALLUVIAL_PLAIN",
-      labelTr: "Adapazarı – Akyazı – Hendek Alüvyal Ova Çanağı",
+      labelTr: "Adapazarı – Erenler – Akyazı – Hendek Alüvyal Ova Çanağı",
       polygonOrBbox: Object.freeze({
         minLat: 40.62,
         maxLat: 40.98,
-        minLon: 30.28,
+        minLon: 30.378,
         maxLon: 30.82
       }),
       elevationRangeM: Object.freeze([20, 240] as const),
@@ -108,16 +109,16 @@ export const PROVINCE_SPEC_TR_54: ProvinceSpec = Object.freeze({
     }),
     Object.freeze({
       id: "TR54_SAPANCA_LACUSTRINE_CORRIDOR",
-      labelTr: "Sapanca Gölü – Arifiye Ilıman Göl Koridoru",
+      labelTr: "Sapanca Gölü – Arifiye – Serdivan Ilıman Göl & Yamaç Koridoru",
       polygonOrBbox: Object.freeze({
         minLat: 40.66,
-        maxLat: 40.76,
+        maxLat: 40.79,
         minLon: 30.12,
-        maxLon: 30.34
+        maxLon: 30.372
       }),
       elevationRangeM: Object.freeze([30, 280] as const),
       defaultZone: "strait_corridor",
-      defaultUrbanFraction: 0.52
+      defaultUrbanFraction: 0.54
     }),
     Object.freeze({
       id: "TR54_GEYVE_PAMUKOVA_GORGE",
@@ -195,6 +196,29 @@ export const PROVINCE_SPEC_TR_54: ProvinceSpec = Object.freeze({
       coldPoolSusceptibility: 0.56,
       verticalStratumRole: "basin_floor"
     }),
+    "19380": Object.freeze({
+      stationId: 19380,
+      nameTr: "Erenler (Adapazarı Ovası)",
+      lat: 40.7558,
+      lon: 30.4085,
+      demElevationM: 35,
+      subBasinId: "TR54_ADAPAZARI_ALLUVIAL_PLAIN",
+      urbanFraction: 0.72,
+      coldPoolSusceptibility: 0.58,
+      verticalStratumRole: "basin_floor"
+    }),
+    "19120": Object.freeze({
+      stationId: 19120,
+      nameTr: "Serdivan (Esentepe Termal Sırtı)",
+      lat: 40.7422,
+      lon: 30.3318,
+      demElevationM: 198,
+      subBasinId: "TR54_SAPANCA_LACUSTRINE_CORRIDOR",
+      urbanFraction: 0.56,
+      coldPoolSusceptibility: 0.14,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    }),
     "17644": Object.freeze({
       stationId: 17644,
       nameTr: "Karasu Karadeniz Kıyı",
@@ -227,6 +251,28 @@ export const PROVINCE_SPEC_TR_54: ProvinceSpec = Object.freeze({
       urbanFraction: 0.48,
       coldPoolSusceptibility: 0.18,
       verticalStratumRole: "coastal_or_gap"
+    }),
+    "18415": Object.freeze({
+      stationId: 18415,
+      nameTr: "Akyazı Doğu Ovası",
+      lat: 40.685,
+      lon: 30.625,
+      demElevationM: 55,
+      subBasinId: "TR54_ADAPAZARI_ALLUVIAL_PLAIN",
+      urbanFraction: 0.44,
+      coldPoolSusceptibility: 0.62,
+      verticalStratumRole: "basin_floor"
+    }),
+    "18105": Object.freeze({
+      stationId: 18105,
+      nameTr: "Hendek Ovası",
+      lat: 40.7955,
+      lon: 30.7453,
+      demElevationM: 65,
+      subBasinId: "TR54_ADAPAZARI_ALLUVIAL_PLAIN",
+      urbanFraction: 0.46,
+      coldPoolSusceptibility: 0.52,
+      verticalStratumRole: "basin_floor"
     }),
     "17662": Object.freeze({
       stationId: 17662,
@@ -261,7 +307,8 @@ export const PROVINCE_SPEC_TR_54: ProvinceSpec = Object.freeze({
       subBasinId: "TR54_GEYVE_PAMUKOVA_GORGE",
       urbanFraction: 0.2,
       coldPoolSusceptibility: 0.42,
-      verticalStratumRole: "mid_slope"
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     })
   }),
   verticalProfileSpec: Object.freeze({
@@ -515,7 +562,14 @@ export const PROVINCE_SPEC_TR_54: ProvinceSpec = Object.freeze({
     minPlausibleMslpHpa: 975,
     maxPlausibleMslpHpa: 1048,
     kalmanTempBiasCapC: 5.2
+  }),
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.1,
+    referenceUrbanFraction: 0.76,
+    coldBasinAirportIcaos: Object.freeze([])
   })
 });
+
+export const PROVINCE_SPEC_TR_54: ProvinceSpec = SPEC_TR_54;
 
 export default PROVINCE_SPEC_TR_54;

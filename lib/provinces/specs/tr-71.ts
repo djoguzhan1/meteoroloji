@@ -1,5 +1,6 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
 import type { ProvinceSpec } from "../types";
 
 const CLIM_TR_71 = TR81_CLIMATOLOGY_1991_2020["TR-71"];
@@ -14,10 +15,10 @@ export const TR_71_BESPOKE_MODIFIERS = Object.freeze({
 });
 
 /**
- * ATMOS v5.0 — Wave 3B (REG-13) Bespoke Microclimate Spec: TR-71 Kırıkkale
+ * ATMOS v5.0 — Wave 3B / 3C (REG-13) Bespoke Microclimate Spec: TR-71 Kırıkkale
  *
  * Key Physical & Synoptic Mechanisms:
- *  1. `TIER_B_DONOR_KALMAN` Calibration with Strict Zero-METAR Firewall (`icaoWhitelist: []`):
+ *  1. `TIER_B_DONOR_KALMAN` Calibration with Strict Zero-METAR Firewall (`icaoWhitelist: []`) & `urbanHeatIsland`:
  *     Blocks cross-ridge Ankara Esenboğa (`LTAC`) frost-basin observations from leaking across
  *     Elmadağ / İdris Dağı into the `715–751 m` Kızılırmak valley.
  *  2. Sharp 3-Tier Hypsometric Contrast:
@@ -25,9 +26,9 @@ export const TR_71_BESPOKE_MODIFIERS = Object.freeze({
  *     - Kırıkkale – Yahşihan – Bahşili Kızılırmak Trough (`~715–751 m`): main urban valley corridor.
  *     - Keskin (`~1,120–1,140 m`) & Çelebi (`~1,299 m`) High Granite Plateau + Dinek Dağı (`1,744 m`):
  *       2.5–3.5°C cooler than Kırıkkale valley floor with much earlier snow accumulation.
- *  3. Strictly Continental (`waterBodies: []` — ZERO sea-effect DEK).
+ *  3. Strictly Continental (`waterBodies: []` — ZERO false reservoir/sea-effect DEK).
  */
-const SPEC_TR_71: ProvinceSpec = {
+export const SPEC_TR_71: ProvinceSpec = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-71",
   plateCode: 71,
   slug: "kirikkale",
@@ -200,7 +201,7 @@ const SPEC_TR_71: ProvinceSpec = {
       nameTr: "Kırıkkale Merkez (MGM 17135)",
       lat: 39.8433,
       lon: 33.5181,
-      demElevationM: 751,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17135],
       subBasinId: "kizilirmak_yahsihan_trough",
       urbanFraction: 0.64,
       coldPoolSusceptibility: 0.62,
@@ -211,7 +212,7 @@ const SPEC_TR_71: ProvinceSpec = {
       nameTr: "Yahşihan (Kızılırmak Vadi Oluğu)",
       lat: 39.851,
       lon: 33.4527,
-      demElevationM: 720,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[19216],
       subBasinId: "kizilirmak_yahsihan_trough",
       urbanFraction: 0.48,
       coldPoolSusceptibility: 0.68,
@@ -222,7 +223,7 @@ const SPEC_TR_71: ProvinceSpec = {
       nameTr: "Delice (Alçak Tuzlu Vadi Tabanı)",
       lat: 39.9406,
       lon: 34.0328,
-      demElevationM: 680,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18081],
       subBasinId: "delice_low_saline_valley",
       urbanFraction: 0.22,
       coldPoolSusceptibility: 0.78,
@@ -234,7 +235,7 @@ const SPEC_TR_71: ProvinceSpec = {
       nameTr: "Keskin (Yüksek Granit Platosu)",
       lat: 39.6682,
       lon: 33.6118,
-      demElevationM: 1120,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17730],
       subBasinId: "keskin_celebi_high_plateau",
       urbanFraction: 0.28,
       coldPoolSusceptibility: 0.44,
@@ -246,7 +247,7 @@ const SPEC_TR_71: ProvinceSpec = {
       nameTr: "Çelebi",
       lat: 39.4642,
       lon: 33.5178,
-      demElevationM: 1299,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18254],
       subBasinId: "keskin_celebi_high_plateau",
       urbanFraction: 0.14,
       coldPoolSusceptibility: 0.36,
@@ -452,8 +453,13 @@ const SPEC_TR_71: ProvinceSpec = {
     minPlausibleMslpHpa: 978,
     maxPlausibleMslpHpa: 1048,
     kalmanTempBiasCapC: 6.2
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.2,
+    referenceUrbanFraction: 0.64,
+    coldBasinAirportIcaos: Object.freeze([] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_71: ProvinceSpec = Object.freeze(SPEC_TR_71);
+export const PROVINCE_SPEC_TR_71: ProvinceSpec = SPEC_TR_71;
 export default PROVINCE_SPEC_TR_71;

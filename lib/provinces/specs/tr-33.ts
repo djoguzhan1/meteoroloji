@@ -1,6 +1,11 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
-import type { ProvinceSpec } from "../types";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
+import type {
+  ProvinceCustomColumnPhysicsAdjustment,
+  ProvinceCustomColumnPhysicsContext,
+  ProvinceSpec
+} from "../types";
 
 export const TR_33_BESPOKE_LIMITS = Object.freeze({
   upslopePrecipMultiplier: 1.54,
@@ -9,10 +14,12 @@ export const TR_33_BESPOKE_LIMITS = Object.freeze({
   mutDepressionElevationM: 290,
   sertavulPassElevationM: 1650,
   allowedMetarIcaos: Object.freeze(["LTDB"] as const),
+  coldBasinAirportIcaos: Object.freeze(["LTDB"] as const),
   forbiddenNeighborIcaos: Object.freeze(["LTAF", "LTAG"] as const)
 });
 
 function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
   return Math.max(lo, Math.min(hi, v));
 }
 
@@ -29,6 +36,252 @@ function isWindInSector(
 function angularDiffDeg(a: number, b: number): number {
   const diff = Math.abs((((a - b) % 360) + 540) % 360 - 180);
   return diff;
+}
+
+function approxDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * toRad;
+  const dLon = (lon2 - lon1) * toRad;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLon / 2) ** 2;
+  return 12742 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/**
+ * Live column-physics hook (`SPEC_TR_33.customColumnPhysicsHook`) invoked by
+ * `runProvinceCustomColumnPhysicsHook` across all Mersin sub-basins:
+ *  1) Sertavul Geçidi (`1650 m`) Poyraz / NW–NE channeling (`windSpeedMultiplier > 1.0`) & pass snow.
+ *  2) Mut–Göksu inland graben depression (`~160–340 m`): strong leeward rain shadow on Mediterranean
+ *     fronts + summer / northerly adiabatic Foehn super-heating.
+ *  3) Çamlıyayla / Arslanköy / Bolkar high southern slope (`1000+ m`): steep moist upslope precipitation
+ *     amplification and winter wet-snow belt (`snowLineDeltaM < 0`) vs coastal rain.
+ *  4) Coastal Anamur–Silifke–Erdemli–Mersin–Tarsus strip: southerly Bolkar/Central Taurus orographic
+ *     rainfall boost (`precipMultiplier > 1.20`, zero false Lodos Foehn drying), northerly coastal
+ *     Foehn warming/drying, and winter subtropical frost shield.
+ */
+function evaluateMersinCustomColumnPhysics(
+  ctx: ProvinceCustomColumnPhysicsContext
+): ProvinceCustomColumnPhysicsAdjustment | null {
+  const w850Safe = Number.isFinite(ctx.wind850SpeedKmh) ? ctx.wind850SpeedKmh : 0;
+  const w10Safe = Number.isFinite(ctx.wind10mSpeedKmh) ? ctx.wind10mSpeedKmh : 0;
+  const synopticDirDeg = w850Safe >= 8 ? ctx.wind850DirDeg : ctx.wind10mDirDeg;
+  const effWindKmh = Math.max(w850Safe, w10Safe * 1.28);
+  const monthIdx = clamp(Math.round(ctx.month) - 1, 0, 11);
+  const defaultSstC = [
+    18.6, 17.9, 18.2, 19.8, 23.0, 26.5,
+    29.0, 29.8, 28.6, 25.8, 22.4, 19.8
+  ][monthIdx];
+  const sstC = ctx.seaOrLakeTempC ?? defaultSstC;
+
+  const distToSertavulKm = approxDistanceKm(ctx.targetLat, ctx.targetLon, 36.895, 33.2694);
+  const isNearSertavulPass =
+    distToSertavulKm <= 34 &&
+    (ctx.subBasinId === "sertavul_bolkar_crest" || ctx.targetElevationM >= 1350);
+
+  const isNortherlyPoyrazSector =
+    isWindInSector(synopticDirDeg, { fromDeg: 295, toDeg: 55 }) ||
+    isWindInSector(ctx.wind10mDirDeg, { fromDeg: 295, toDeg: 55 });
+  const isSoutherlyMedSector =
+    isWindInSector(synopticDirDeg, { fromDeg: 135, toDeg: 235 }) ||
+    isWindInSector(ctx.wind10mDirDeg, { fromDeg: 135, toDeg: 235 });
+  const hasMoistForcing =
+    ctx.precipMmHr >= 0.05 || ctx.cloudCoverPct >= 55 || ctx.relHumidityPct >= 62;
+
+  // 1) Sertavul Geçidi (1650 m) Poyraz / Karayel fırtına kanalizasyonu
+  if (isNearSertavulPass && isNortherlyPoyrazSector && (effWindKmh >= 18 || ctx.wind10mSpeedKmh >= 14)) {
+    const jetRamp = clamp((effWindKmh - 16) / 40, 0.25, 1.0);
+    const speedMult = clamp(1.24 + 0.28 * jetRamp, 1.22, 1.52);
+    const gustMult = clamp(1.34 + 0.32 * jetRamp, 1.32, 1.66);
+    const isCoolForPassSnow =
+      ctx.month <= 4 ||
+      ctx.month >= 11 ||
+      (ctx.temp850C !== null && ctx.temp850C <= 3.0) ||
+      ctx.temp2mC <= 4.5;
+
+    return {
+      tempDeltaC: Number((isCoolForPassSnow ? -(0.95 + 1.15 * jetRamp) : -0.35).toFixed(3)),
+      rhDeltaPct: isCoolForPassSnow ? Number((5 + 7 * jetRamp).toFixed(2)) : -4.0,
+      precipMultiplier:
+        isCoolForPassSnow && ctx.precipMmHr >= 0.05
+          ? Number(clamp(1.14 + 0.16 * jetRamp, 1.12, 1.3).toFixed(3))
+          : 1.0,
+      windSpeedMultiplier: Number(speedMult.toFixed(3)),
+      windGustMultiplier: Number(gustMult.toFixed(3)),
+      ...(isCoolForPassSnow
+        ? { snowLineDeltaM: -Math.round(clamp(175 + 115 * jetRamp, 170, 295)) }
+        : {}),
+      regimeTag: "MERSIN_SERTAVUL_POYRAZ_CHANNEL"
+    };
+  }
+
+  // 2) Mut – Göksu İç Çöküntüsü (~160–340 m): kuvvetli yağış gölgesi & yaz/fön süper-ısınması
+  const isMutGoksuDepression =
+    ctx.subBasinId === "mut_goksu_depression" ||
+    (!ctx.subBasinId &&
+      !ctx.isCoastal &&
+      ctx.targetElevationM <= 560 &&
+      ctx.targetLat >= 36.42 &&
+      ctx.targetLat <= 36.88 &&
+      ctx.targetLon >= 33.15 &&
+      ctx.targetLon <= 33.78);
+
+  if (isMutGoksuDepression) {
+    const isWarmSeason = ctx.month >= 5 && ctx.month <= 10;
+    const inNorthSubsidenceFoehn = isNortherlyPoyrazSector && effWindKmh >= 16;
+    const inSouthTaşeliShadow =
+      (isWindInSector(synopticDirDeg, { fromDeg: 145, toDeg: 265 }) ||
+        isWindInSector(ctx.wind10mDirDeg, { fromDeg: 145, toDeg: 265 })) &&
+      effWindKmh >= 15;
+
+    if (inNorthSubsidenceFoehn || (isWarmSeason && !ctx.isNight && ctx.cloudCoverPct <= 55)) {
+      const windRamp = clamp((effWindKmh - 14) / 38, 0.2, 1.0);
+      const descentFrac = clamp((1035 - ctx.targetElevationM) / 900, 0.45, 1.0);
+      const foehnHeatC = inNorthSubsidenceFoehn
+        ? clamp(1.6 + 2.8 * descentFrac * windRamp + (isWarmSeason && !ctx.isNight ? 0.6 : 0), 1.6, 4.4)
+        : clamp(1.8 + 1.6 * (1 - ctx.cloudCoverPct / 70), 1.6, 3.4);
+      const rhDropPct = -clamp(10 + 18 * (inNorthSubsidenceFoehn ? windRamp : 0.6), 10, 28);
+      const dewDropC = -clamp(1.2 + 2.2 * (inNorthSubsidenceFoehn ? windRamp : 0.5), 1.1, 3.6);
+      const chWindMult = inNorthSubsidenceFoehn ? clamp(1.16 + 0.24 * windRamp, 1.15, 1.4) : 1.04;
+      const chGustMult = inNorthSubsidenceFoehn ? clamp(1.26 + 0.28 * windRamp, 1.24, 1.54) : 1.08;
+
+      return {
+        tempDeltaC: Number(foehnHeatC.toFixed(3)),
+        dewPointDeltaC: Number(dewDropC.toFixed(3)),
+        rhDeltaPct: Number(rhDropPct.toFixed(2)),
+        precipMultiplier: Number((inNorthSubsidenceFoehn ? 0.48 : 0.68).toFixed(3)),
+        windSpeedMultiplier: Number(chWindMult.toFixed(3)),
+        windGustMultiplier: Number(chGustMult.toFixed(3)),
+        regimeTag: "MERSIN_MUT_GOKSU_FOEHN_SUPERHEAT"
+      };
+    }
+
+    if (inSouthTaşeliShadow) {
+      const windRamp = clamp((effWindKmh - 14) / 40, 0.2, 1.0);
+      const shadowMult = clamp(0.6 - 0.16 * windRamp, 0.44, 0.62);
+      const leeWarmC = clamp(0.85 + 1.45 * windRamp, 0.8, 2.3);
+      return {
+        tempDeltaC: Number(leeWarmC.toFixed(3)),
+        rhDeltaPct: Number((-clamp(7 + 10 * windRamp, 7, 18)).toFixed(2)),
+        precipMultiplier: Number(shadowMult.toFixed(3)),
+        windSpeedMultiplier: Number(clamp(1.06 + 0.14 * windRamp, 1.06, 1.2).toFixed(3)),
+        regimeTag: "MERSIN_MUT_GOKSU_RAIN_SHADOW"
+      };
+    }
+
+    return null;
+  }
+
+  // 3) Çamlıyayla / Arslanköy / Gözne / Karboğazı Orta Toros Güney Yamacı & Kar Kuşağı
+  const isBolkarHighSlopeOrCrest =
+    ctx.subBasinId === "bolkar_central_taurus_slope" ||
+    ctx.subBasinId === "sertavul_bolkar_crest" ||
+    ctx.targetElevationM >= 950;
+  const isCoolForTaurusSnow =
+    ctx.month <= 4 ||
+    ctx.month >= 11 ||
+    (ctx.temp850C !== null && ctx.temp850C <= 4.5) ||
+    ctx.temp2mC <= 5.5;
+
+  if (isBolkarHighSlopeOrCrest && isSoutherlyMedSector && effWindKmh >= 15 && hasMoistForcing) {
+    const windRamp = clamp((effWindKmh - 14) / 44, 0.2, 1.0);
+    const elevFactor = clamp((ctx.targetElevationM - 600) / 1400, 0.25, 1.0);
+    const sstInstab =
+      ctx.temp850C !== null ? clamp(Math.max(0, sstC - ctx.temp850C) / 16, 0.35, 1.0) : 0.65;
+    const precipMultiplier = clamp(
+      1.26 + 0.46 * (0.35 * windRamp + 0.4 * elevFactor + 0.25 * sstInstab),
+      1.25,
+      1.72
+    );
+    const upslopeCoolC = -clamp(0.55 + 1.25 * elevFactor, 0.5, 1.85);
+    const snowDropM = isCoolForTaurusSnow
+      ? -Math.round(clamp(155 + 125 * elevFactor + Math.min(35, ctx.precipMmHr * 3.5), 150, 295))
+      : 0;
+
+    return {
+      tempDeltaC: Number(upslopeCoolC.toFixed(3)),
+      dewPointDeltaC: Number(clamp(0.25 + 0.65 * windRamp, 0.25, 0.95).toFixed(3)),
+      rhDeltaPct: Number(clamp(6 + 9 * windRamp, 6, 15).toFixed(2)),
+      precipMultiplier: Number(precipMultiplier.toFixed(3)),
+      windSpeedMultiplier: Number(clamp(1.1 + 0.18 * windRamp, 1.1, 1.28).toFixed(3)),
+      windGustMultiplier: Number(clamp(1.16 + 0.24 * windRamp, 1.16, 1.4).toFixed(3)),
+      ...(snowDropM !== 0 ? { snowLineDeltaM: snowDropM } : {}),
+      regimeTag: isCoolForTaurusSnow
+        ? "MERSIN_CAMLIYAYLA_ARSLANKOY_SNOW_UPSLOPE"
+        : "MERSIN_BOLKAR_TAURUS_UPSLOPE"
+    };
+  }
+
+  if (isBolkarHighSlopeOrCrest && ctx.targetElevationM >= 980 && isCoolForTaurusSnow) {
+    const elevFactor = clamp((ctx.targetElevationM - 950) / 1350, 0.2, 1.0);
+    return {
+      tempDeltaC: Number((-clamp(0.75 + 1.05 * elevFactor, 0.7, 1.85)).toFixed(3)),
+      precipMultiplier: ctx.precipMmHr >= 0.05 ? Number((1.12 + 0.14 * elevFactor).toFixed(3)) : 1.0,
+      snowLineDeltaM: -Math.round(clamp(140 + 110 * elevFactor, 135, 255)),
+      regimeTag: "MERSIN_CAMLIYAYLA_ARSLANKOY_SNOW_BELT"
+    };
+  }
+
+  // 4) Kıyı-Ova Şeridi (Anamur–Silifke–Erdemli–Mersin–Tarsus): Güneyli Bolkar/Toros upslope vs Kuzeyli Föhn
+  if (isSoutherlyMedSector && effWindKmh >= 15 && hasMoistForcing) {
+    const windRamp = clamp((effWindKmh - 14) / 44, 0.18, 1.0);
+    const sstInstab =
+      ctx.temp850C !== null ? clamp(Math.max(0, sstC - ctx.temp850C) / 16, 0.35, 1.0) : 0.65;
+    const precipMultiplier = clamp(
+      1.2 + 0.38 * (0.62 * windRamp + 0.38 * sstInstab),
+      1.2,
+      1.58
+    );
+
+    return {
+      tempDeltaC: Number((-clamp(0.2 + 0.45 * windRamp, 0.2, 0.7)).toFixed(3)),
+      dewPointDeltaC: Number(clamp(0.3 + 0.75 * windRamp, 0.3, 1.05).toFixed(3)),
+      rhDeltaPct: Number(clamp(5 + 9 * windRamp, 5, 14).toFixed(2)),
+      precipMultiplier: Number(precipMultiplier.toFixed(3)),
+      windSpeedMultiplier: Number(clamp(1.08 + 0.16 * windRamp, 1.08, 1.24).toFixed(3)),
+      windGustMultiplier: Number(clamp(1.14 + 0.2 * windRamp, 1.14, 1.34).toFixed(3)),
+      regimeTag: "MERSIN_BOLKAR_TAURUS_UPSLOPE"
+    };
+  }
+
+  const isCoastalNorthFoehn =
+    (isWindInSector(synopticDirDeg, { fromDeg: 325, toDeg: 45 }) ||
+      isWindInSector(ctx.wind10mDirDeg, { fromDeg: 330, toDeg: 45 })) &&
+    ctx.targetElevationM <= 320 &&
+    (effWindKmh >= 22 || ctx.wind10mSpeedKmh >= 16);
+
+  if (isCoastalNorthFoehn) {
+    const descentFrac = clamp((1050 - ctx.targetElevationM) / 1050, 0.35, 1.0);
+    const windRamp = clamp((effWindKmh - 20) / 42, 0.25, 1.0);
+    const foehnWarmC = clamp(1.15 + 3.05 * descentFrac * windRamp, 1.1, 4.2);
+    const rhDropPct = -clamp(9 + 18 * descentFrac * windRamp, 9, 28);
+
+    return {
+      tempDeltaC: Number(foehnWarmC.toFixed(3)),
+      dewPointDeltaC: Number((-clamp(1.1 + 2.6 * windRamp, 1.1, 3.8)).toFixed(3)),
+      rhDeltaPct: Number(rhDropPct.toFixed(2)),
+      precipMultiplier: Number(clamp(0.54 - 0.14 * windRamp, 0.38, 0.54).toFixed(3)),
+      windSpeedMultiplier: Number(clamp(1.1 + 0.18 * windRamp, 1.1, 1.28).toFixed(3)),
+      windGustMultiplier: Number(clamp(1.18 + 0.22 * windRamp, 1.18, 1.4).toFixed(3)),
+      regimeTag: "MERSIN_COASTAL_POYRAZ_FOEHN"
+    };
+  }
+
+  // Anamur–Silifke–Mersin subtropikal don-görmez kıyı denizel ılımanlaştırma
+  if (
+    (ctx.subBasinId === "anamur_silifke_subtropical_coast" ||
+      ctx.subBasinId === "mersin_tarsus_coastal_plain") &&
+    ctx.targetElevationM <= 65 &&
+    ctx.temp2mC <= 2.5
+  ) {
+    const shieldWarmC = clamp((sstC - ctx.temp2mC) * 0.13, 0.85, 2.4);
+    return {
+      tempDeltaC: Number(shieldWarmC.toFixed(3)),
+      regimeTag: "MERSIN_SUBTROPICAL_FROST_SHIELD"
+    };
+  }
+
+  return null;
 }
 
 const specTr33: ProvinceSpec = {
@@ -180,14 +433,14 @@ const specTr33: ProvinceSpec = {
     },
     {
       id: "mut_goksu_depression",
-      labelTr: "Mut – Göksu İç Çöküntü Vadisi (290m Mikro-Havza & Sertavul Çıkışı)",
+      labelTr: "Mut – Göksu İç Çöküntü Vadisi (160–340m Mikro-Havza & Sertavul Çıkışı)",
       polygonOrBbox: {
         minLat: 36.42,
         maxLat: 36.88,
         minLon: 33.15,
         maxLon: 33.78
       },
-      elevationRangeM: [180, 560],
+      elevationRangeM: [130, 560],
       defaultZone: "graben_valley",
       defaultUrbanFraction: 0.24
     },
@@ -261,7 +514,7 @@ const specTr33: ProvinceSpec = {
       nameTr: "Mersin Merkez (WMO 17340)",
       lat: 36.7808,
       lon: 34.6031,
-      demElevationM: 11,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17340],
       subBasinId: "mersin_tarsus_coastal_plain",
       urbanFraction: 0.86,
       coldPoolSusceptibility: 0.08,
@@ -272,7 +525,7 @@ const specTr33: ProvinceSpec = {
       nameTr: "Anamur",
       lat: 36.0686,
       lon: 32.8649,
-      demElevationM: 6,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17320],
       subBasinId: "anamur_silifke_subtropical_coast",
       urbanFraction: 0.44,
       coldPoolSusceptibility: 0.04,
@@ -284,7 +537,7 @@ const specTr33: ProvinceSpec = {
       nameTr: "Silifke",
       lat: 36.3824,
       lon: 33.9373,
-      demElevationM: 10,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17330],
       subBasinId: "anamur_silifke_subtropical_coast",
       urbanFraction: 0.48,
       coldPoolSusceptibility: 0.08,
@@ -296,40 +549,79 @@ const specTr33: ProvinceSpec = {
       nameTr: "Erdemli",
       lat: 36.6268,
       lon: 34.338,
-      demElevationM: 7,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17958],
       subBasinId: "mersin_tarsus_coastal_plain",
       urbanFraction: 0.56,
       coldPoolSusceptibility: 0.08,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "19180": {
       stationId: 19180,
       nameTr: "Mezitli",
       lat: 36.7454,
       lon: 34.5226,
-      demElevationM: 213,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[19180],
       subBasinId: "mersin_tarsus_coastal_plain",
       urbanFraction: 0.62,
       coldPoolSusceptibility: 0.1,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17978": {
       stationId: 17978,
-      nameTr: "Tarsus",
+      nameTr: "Tarsus (Çukurova Batı Ovası)",
       lat: 36.8942,
       lon: 34.9597,
-      demElevationM: 12,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17978],
       subBasinId: "mersin_tarsus_coastal_plain",
-      urbanFraction: 0.64,
-      coldPoolSusceptibility: 0.18,
-      verticalStratumRole: "basin_floor"
+      urbanFraction: 0.54,
+      coldPoolSusceptibility: 0.38,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "17345": {
+      stationId: 17345,
+      nameTr: "Çukurova Uluslararası Havalimanı (Tarsus/Yenice Ovası MGM İkizi)",
+      lat: 36.895,
+      lon: 35.065,
+      demElevationM: 8,
+      subBasinId: "mersin_tarsus_coastal_plain",
+      urbanFraction: 0.14,
+      coldPoolSusceptibility: 0.56,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    LTDB: {
+      stationId: "LTDB",
+      nameTr: "Çukurova Uluslararası Havalimanı METAR (LTDB · Tarsus/Yenice Ovası)",
+      lat: 36.895,
+      lon: 35.065,
+      demElevationM: 8,
+      subBasinId: "mersin_tarsus_coastal_plain",
+      urbanFraction: 0.14,
+      coldPoolSusceptibility: 0.56,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    ICAO_LTDB: {
+      stationId: "ICAO_LTDB",
+      nameTr: "Çukurova Uluslararası Havalimanı METAR (LTDB)",
+      lat: 36.895,
+      lon: 35.065,
+      demElevationM: 8,
+      subBasinId: "mersin_tarsus_coastal_plain",
+      urbanFraction: 0.14,
+      coldPoolSusceptibility: 0.56,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "17956": {
       stationId: 17956,
       nameTr: "Mut (Göksu Çöküntüsü)",
       lat: 36.6514,
       lon: 33.4339,
-      demElevationM: 341,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17956],
       subBasinId: "mut_goksu_depression",
       urbanFraction: 0.28,
       coldPoolSusceptibility: 0.34,
@@ -341,7 +633,7 @@ const specTr33: ProvinceSpec = {
       nameTr: "Gülnar",
       lat: 36.3495,
       lon: 33.3797,
-      demElevationM: 1013,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18059],
       subBasinId: "bolkar_central_taurus_slope",
       urbanFraction: 0.2,
       coldPoolSusceptibility: 0.36,
@@ -353,7 +645,7 @@ const specTr33: ProvinceSpec = {
       nameTr: "Çamlıyayla",
       lat: 37.1756,
       lon: 34.605,
-      demElevationM: 1115,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18060],
       subBasinId: "bolkar_central_taurus_slope",
       urbanFraction: 0.14,
       coldPoolSusceptibility: 0.38,
@@ -505,6 +797,11 @@ const specTr33: ProvinceSpec = {
       daytimeSolarDampingFactor: 0.14
     }
   },
+  urbanHeatIsland: {
+    maxNocturnalUhiC: 2.9,
+    referenceUrbanFraction: 0.85,
+    coldBasinAirportIcaos: TR_33_BESPOKE_LIMITS.coldBasinAirportIcaos
+  },
   aridAndSevereDrivers: {
     dustTransportSusceptibility: 0.72,
     invertedVDryMicroburstSusceptibility: 0.44,
@@ -590,10 +887,12 @@ const specTr33: ProvinceSpec = {
     minPlausibleMslpHpa: 982,
     maxPlausibleMslpHpa: 1040,
     kalmanTempBiasCapC: 4.8
-  }
+  },
+  customColumnPhysicsHook: evaluateMersinCustomColumnPhysics
 };
 
 export const PROVINCE_SPEC_TR_33: ProvinceSpec = Object.freeze(specTr33);
+export const SPEC_TR_33: ProvinceSpec = PROVINCE_SPEC_TR_33;
 
 export interface Tr33MersinColumnInput {
   subBasinId?: string;

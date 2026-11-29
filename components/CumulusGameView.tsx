@@ -6,10 +6,12 @@ import {
   ChevronDown,
   ChevronUp,
   CloudLightning,
+  Droplets,
   Flame,
   Link2,
   Lock,
   MapPin,
+  MountainSnow,
   Pause,
   Play,
   RotateCcw,
@@ -23,10 +25,19 @@ import {
   Wind,
   Zap
 } from "lucide-react";
-import { useWeatherData } from "@/context/WeatherContext";
-import { areLocationsEquivalent } from "@/lib/forecast-resilience";
+import { useWeatherData, useWeatherScrub } from "@/context/WeatherContext";
+import {
+  extractBundleProvinceCode,
+  extractLocationProvinceCode,
+  isClientCacheLocationCompatible
+} from "@/lib/client-forecast-cache";
 import { resolveProvinceCode } from "@/lib/provinces/geo-adm1-resolver";
-import type { TrProvinceCode } from "@/lib/provinces/types";
+import type { ClimateRegionKey, TrProvinceCode } from "@/lib/provinces/types";
+import {
+  resolveActiveTemporalView,
+  type ActiveTemporalView,
+  type TemporalViewMode
+} from "@/lib/temporal-view";
 import {
   ATMOS_STORAGE_KEYS,
   formatElevation,
@@ -94,7 +105,7 @@ const VALID_AUTO_STAGE_IDS = new Set<AutoCumulusStageId>([
 
 /**
  * 81 İl Deterministik Cumulus Cephe Eşleşme Tablosu
- * Sunucu tarafı `resolveCumulusStageForProvince` (`lib/provinces/registry.ts`) ile %100 birebir uyumludur;
+ * Sunucu tarafı sahne eşleşmesi ile %100 birebir uyumludur;
  * istemci paketini şişirmeden şehir geçişi anında (henüz API yanıtı gelmeden bile) sıfır gecikmeyle doğru sahneyi seçer.
  */
 export const TR_PROVINCE_CUMULUS_STAGE_MAP: Readonly<
@@ -183,6 +194,27 @@ export const TR_PROVINCE_CUMULUS_STAGE_MAP: Readonly<
   "TR-81": "anadolu"
 });
 
+const KARADENIZ_PROVINCE_CODES = new Set<TrProvinceCode>([
+  "TR-08",
+  "TR-14",
+  "TR-18",
+  "TR-19",
+  "TR-28",
+  "TR-29",
+  "TR-37",
+  "TR-52",
+  "TR-53",
+  "TR-55",
+  "TR-57",
+  "TR-60",
+  "TR-61",
+  "TR-67",
+  "TR-69",
+  "TR-74",
+  "TR-78",
+  "TR-81"
+]);
+
 const COMPASS_TR = ["K", "KD", "D", "GD", "G", "GB", "B", "KB"] as const;
 
 export function degreesToCompassTr(deg: number): string {
@@ -190,10 +222,100 @@ export function degreesToCompassTr(deg: number): string {
   return COMPASS_TR[Math.round(norm / 45) % 8];
 }
 
+function normalizeTrCompareToken(raw: string | null | undefined): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .trim()
+    .replace(/İ/g, "i")
+    .replace(/I/g, "ı")
+    .toLocaleLowerCase("tr-TR");
+}
+
+export function formatActiveLocationLabel(
+  cityName: string,
+  district?: string | null
+): { cityName: string; districtName: string | null; locationLabel: string } {
+  const cleanCity = cityName.trim() || "Seçili Konum";
+  const cleanDistrict = typeof district === "string" ? district.trim() : "";
+  if (!cleanDistrict) {
+    return {
+      cityName: cleanCity,
+      districtName: null,
+      locationLabel: cleanCity
+    };
+  }
+  const normCity = normalizeTrCompareToken(cleanCity);
+  const normDist = normalizeTrCompareToken(cleanDistrict);
+  if (!normDist || normDist === normCity || normCity.includes(normDist)) {
+    return {
+      cityName: cleanCity,
+      districtName: normDist === normCity ? null : cleanDistrict,
+      locationLabel: cleanCity
+    };
+  }
+  return {
+    cityName: cleanCity,
+    districtName: cleanDistrict,
+    locationLabel: `${cleanCity} · ${cleanDistrict}`
+  };
+}
+
 /**
- * Sıkı şehir-bundle doğrulaması:
- * Şehir değiştirildiğinde önceki şehrin rüzgar, sıcaklık, basınç veya CAPE değerlerinin
- * yeni şehre sızmasını (%0 cross-city leakage) matematiksel olarak engeller.
+ * Aktif il/bölge için HUD sahne başlığı çözücüsü:
+ * `TR-16` dışındaki hiçbir il, ilçe, zirve veya küresel şehirde otomatik sahne rozetinde
+ * ya da HUD başlıklarında sabit bölge adı sızıntısına izin vermez; yalnızca oyuncu
+ * bir sahne kartını elle kilitlediğinde o kartın özgün adı gösterilir.
+ */
+export function resolveHudStageDisplayName(params: {
+  stageId: string;
+  isStageManuallyLocked: boolean;
+  provinceCode: string;
+  climateRegion?: ClimateRegionKey | null;
+}): string {
+  const { stageId, isStageManuallyLocked, provinceCode, climateRegion } = params;
+  const stageSpec =
+    CUMULUS_STAGES.find((s) => s.id === stageId) ?? CUMULUS_STAGES[0];
+
+  if (isStageManuallyLocked || provinceCode === "TR-16") {
+    return stageSpec.name;
+  }
+
+  if (provinceCode === "GLOBAL") {
+    switch (stageId) {
+      case "marmara":
+        return "Denizel Konvektif Cephe";
+      case "bogaz":
+        return "Kanal Rüzgâr Koridoru";
+      case "ege":
+        return "Kıyı Takımada Cephesi";
+      case "anadolu":
+        return "Yüksek Plato Hücresi";
+      case "akdeniz":
+        return "Subtropikal Siklon";
+      default:
+        return stageSpec.name;
+    }
+  }
+
+  const isKaradeniz =
+    climateRegion === "KARADENIZ" ||
+    KARADENIZ_PROVINCE_CODES.has(provinceCode as TrProvinceCode);
+
+  if (isKaradeniz && stageId === "marmara") {
+    return "Karadeniz Yamacı";
+  }
+
+  if (stageId === "marmara") {
+    return "Kuzeybatı Denizel Cephesi";
+  }
+
+  return stageSpec.name;
+}
+
+/**
+ * Sıkı şehir / ilçe / zirve (`|Δelev| <= 65 m`) bundle doğrulaması:
+ * Şehir, ilçe veya rakım kuşağı değiştirildiğinde önceki konumun rüzgar, sıcaklık,
+ * çiy noktası, donma sınırı, kar sınırı veya CAPE değerlerinin sızmasını (%0 cross-city leakage) engeller.
  */
 export function isBundleMatchedToActiveLocation(
   bundle: WeatherBundle | null | undefined,
@@ -201,10 +323,20 @@ export function isBundleMatchedToActiveLocation(
   resolvedProvinceCode?: string
 ): bundle is WeatherBundle {
   if (!bundle) return false;
-  if (!areLocationsEquivalent(bundle.location, activeLocation, 0.045)) {
+
+  const bundleProvCode = extractBundleProvinceCode(bundle);
+  if (
+    !isClientCacheLocationCompatible(
+      activeLocation,
+      bundle.location,
+      bundleProvCode,
+      0.045
+    )
+  ) {
     return false;
   }
 
+  const explicitLocProv = extractLocationProvinceCode(activeLocation);
   const targetProv =
     resolvedProvinceCode ??
     resolveProvinceCode({
@@ -212,10 +344,13 @@ export function isBundleMatchedToActiveLocation(
       lon: activeLocation.lon,
       admin1: activeLocation.admin1,
       countryCode: activeLocation.countryCode,
-      explicitProvinceCode: activeLocation.provinceCode
+      explicitProvinceCode: activeLocation.provinceCode ?? explicitLocProv
     }).provinceCode;
 
   if (targetProv !== "GLOBAL") {
+    if (bundleProvCode && bundleProvCode !== targetProv) {
+      return false;
+    }
     if (
       bundle.provinceSummary?.provinceCode &&
       bundle.provinceSummary.provinceCode !== targetProv
@@ -228,13 +363,7 @@ export function isBundleMatchedToActiveLocation(
     ) {
       return false;
     }
-  }
-
-  if (
-    activeLocation.provinceCode &&
-    bundle.location.provinceCode &&
-    activeLocation.provinceCode !== bundle.location.provinceCode
-  ) {
+  } else if (bundleProvCode && bundleProvCode !== "GLOBAL") {
     return false;
   }
 
@@ -242,7 +371,7 @@ export function isBundleMatchedToActiveLocation(
 }
 
 /**
- * Seçili şehir için Cumulus sahne kimliğini çözer:
+ * Seçili şehir/ilçe/zirve için Cumulus sahne kimliğini çözer:
  * 1. Doğrulanmış `matchedBundle.provinceSummary.cumulusStageId` varsa doğrudan onu kullanır.
  * 2. Türkiye içi 81 il için topolojik ADM1 çözücü (`TR-01`..`TR-81`) üzerinden sahneyi belirler.
  * 3. Yurt dışı (`GLOBAL`) şehirler için irtifa ve enlem rejimine göre deterministik sahne döndürür.
@@ -257,6 +386,7 @@ export function resolveAutoCumulusStageId(
     return summaryStage;
   }
 
+  const explicitLocProv = extractLocationProvinceCode(activeLocation);
   const prov =
     resolvedProvinceCode ??
     resolveProvinceCode({
@@ -264,7 +394,7 @@ export function resolveAutoCumulusStageId(
       lon: activeLocation.lon,
       admin1: activeLocation.admin1,
       countryCode: activeLocation.countryCode,
-      explicitProvinceCode: activeLocation.provinceCode
+      explicitProvinceCode: activeLocation.provinceCode ?? explicitLocProv
     }).provinceCode;
 
   if (prov !== "GLOBAL" && prov in TR_PROVINCE_CUMULUS_STAGE_MAP) {
@@ -280,13 +410,65 @@ export function resolveAutoCumulusStageId(
   return "marmara";
 }
 
+function resolveTemporalForBriefing(
+  matchedBundle: WeatherBundle,
+  frameIndex: number,
+  effectiveElevationM: number | null
+): ActiveTemporalView {
+  const normalizedLocation: GeoLocation =
+    effectiveElevationM !== null &&
+    matchedBundle.location.elevation !== effectiveElevationM
+      ? { ...matchedBundle.location, elevation: effectiveElevationM }
+      : matchedBundle.location;
+
+  const normalizedBundle: WeatherBundle = {
+    ...matchedBundle,
+    location: normalizedLocation,
+    hourly: Array.isArray(matchedBundle.hourly) ? matchedBundle.hourly : [],
+    hourlySoundings: Array.isArray(matchedBundle.hourlySoundings)
+      ? matchedBundle.hourlySoundings
+      : [],
+    sounding: Array.isArray(matchedBundle.sounding) ? matchedBundle.sounding : [],
+    daily: Array.isArray(matchedBundle.daily) ? matchedBundle.daily : [],
+    nativeConvective: matchedBundle.nativeConvective ?? {
+      cape: null,
+      cin: null,
+      liftedIndex: null,
+      freezingLevelM: null
+    },
+    airQuality: matchedBundle.airQuality ?? {
+      europeanAqi: 20,
+      categoryIndex: 1,
+      label: "İyi",
+      dominantPollutant: "PM2.5",
+      dominantValueText: "5 µg/m³",
+      pm25: 5,
+      pm10: 10,
+      ozone: 42,
+      no2: 8,
+      so2: 2,
+      dust: 3
+    }
+  };
+
+  return resolveActiveTemporalView(normalizedBundle, frameIndex);
+}
+
 export type LiveThermodynamicBriefing = {
   cityName: string;
+  districtName: string | null;
+  locationLabel: string;
   provinceBadge: string | null;
   elevationM: number | null;
   elevationText: string | null;
   hasLiveTelemetry: boolean;
+  temporalMode: TemporalViewMode | null;
+  frameIndex: number;
+  temperatureC: number | null;
   tempText: string | null;
+  dewPointC: number | null;
+  dewPointText: string | null;
+  pressureHpa: number | null;
   pressureText: string | null;
   capeJkg: number | null;
   capeText: string | null;
@@ -295,6 +477,10 @@ export type LiveThermodynamicBriefing = {
   freezingLevelM: number | null;
   freezingLevelLabel: string;
   freezingLevelText: string | null;
+  snowLineM: number | null;
+  showSnowLine: boolean;
+  snowLineLabel: string;
+  snowLineText: string | null;
   windSpeedKmh: number | null;
   windDirDeg: number | null;
   windCompassTr: string | null;
@@ -307,41 +493,73 @@ export function buildLiveThermodynamicBriefing(params: {
   unit: UnitSystem;
   provinceCode: string;
   provinceName?: string;
+  frameIndex?: number;
 }): LiveThermodynamicBriefing {
-  const { activeLocation, matchedBundle, unit, provinceCode, provinceName } = params;
+  const {
+    activeLocation,
+    matchedBundle,
+    unit,
+    provinceCode,
+    provinceName,
+    frameIndex = 0
+  } = params;
 
-  const cityName =
+  const rawCityName =
     activeLocation.name?.trim() ||
     matchedBundle?.location.name?.trim() ||
     provinceName ||
     "Seçili Konum";
+
+  const rawDistrict =
+    activeLocation.district?.trim() ||
+    matchedBundle?.location.district?.trim() ||
+    null;
+
+  const { cityName, districtName, locationLabel } = formatActiveLocationLabel(
+    rawCityName,
+    rawDistrict
+  );
 
   const provinceBadge =
     matchedBundle?.provinceSummary?.provinceCode ??
     (provinceCode !== "GLOBAL" ? provinceCode : null);
 
   const rawElev =
-    typeof activeLocation.elevation === "number" && Number.isFinite(activeLocation.elevation)
-      ? activeLocation.elevation
+    typeof activeLocation.elevation === "number" &&
+    Number.isFinite(activeLocation.elevation)
+      ? Math.round(activeLocation.elevation)
       : typeof matchedBundle?.location.elevation === "number" &&
           Number.isFinite(matchedBundle.location.elevation)
-        ? matchedBundle.location.elevation
-        : typeof matchedBundle?.provinceSummary?.canonicalCenter.elevationM === "number" &&
-            Number.isFinite(matchedBundle.provinceSummary.canonicalCenter.elevationM)
-          ? matchedBundle.provinceSummary.canonicalCenter.elevationM
+        ? Math.round(matchedBundle.location.elevation)
+        : typeof matchedBundle?.provinceSummary?.canonicalCenter.elevationM ===
+              "number" &&
+            Number.isFinite(
+              matchedBundle.provinceSummary.canonicalCenter.elevationM
+            )
+          ? Math.round(matchedBundle.provinceSummary.canonicalCenter.elevationM)
           : null;
 
   const elevationText = rawElev !== null ? formatElevation(rawElev, unit) : null;
-  const freezingLevelLabel = unit === "imperial" ? "Donma (32°F)" : "Donma (0°C)";
+  const freezingLevelLabel =
+    unit === "imperial" ? "Donma (32°F)" : "Donma (0°C)";
+  const snowLineLabel = "Kar Sınırı";
 
   if (!matchedBundle) {
     return {
       cityName,
+      districtName,
+      locationLabel,
       provinceBadge,
       elevationM: rawElev,
       elevationText,
       hasLiveTelemetry: false,
+      temporalMode: null,
+      frameIndex: Math.max(0, Math.floor(frameIndex)),
+      temperatureC: null,
       tempText: null,
+      dewPointC: null,
+      dewPointText: null,
+      pressureHpa: null,
       pressureText: null,
       capeJkg: null,
       capeText: null,
@@ -350,6 +568,10 @@ export function buildLiveThermodynamicBriefing(params: {
       freezingLevelM: null,
       freezingLevelLabel,
       freezingLevelText: null,
+      snowLineM: null,
+      showSnowLine: false,
+      snowLineLabel,
+      snowLineText: null,
       windSpeedKmh: null,
       windDirDeg: null,
       windCompassTr: null,
@@ -357,48 +579,73 @@ export function buildLiveThermodynamicBriefing(params: {
     };
   }
 
-  const current = matchedBundle.current;
-  const tempText = formatTemperature(current.temperature, unit, {
-    decimals: 0,
+  const temporalView = resolveTemporalForBriefing(
+    matchedBundle,
+    frameIndex,
+    rawElev
+  );
+  const tel = temporalView.telemetry;
+
+  const temperatureC = tel.temperature;
+  const tempText = formatTemperature(temperatureC, unit, {
+    decimals: 1,
     showUnit: true
   });
-  const pressureText = formatPressure(current.pressure, unit);
 
-  const rawCape =
-    matchedBundle.nativeConvective?.cape ?? matchedBundle.hourly?.[0]?.cape ?? null;
+  const dewPointC = tel.dewPoint;
+  const dewPointText = formatTemperature(dewPointC, unit, {
+    decimals: 1,
+    showUnit: true
+  });
+
+  const pressureHpa = tel.pressure;
+  const pressureText = formatPressure(pressureHpa, unit);
+
   const capeJkg =
-    typeof rawCape === "number" && Number.isFinite(rawCape)
-      ? Math.max(0, Math.round(rawCape))
+    typeof tel.cape === "number" && Number.isFinite(tel.cape)
+      ? Math.max(0, Math.round(tel.cape))
       : null;
   const capeText = `${capeJkg ?? 0} J/kg`;
 
   // Espy termodinamik yoğunlaşma seviyesi (LCL AGL -> MSL)
-  const dewDepressionC = Math.max(0, current.temperature - current.dewPoint);
+  const dewDepressionC = Math.max(0, temperatureC - dewPointC);
   const lclAglM = Math.max(120, Math.round(125 * dewDepressionC));
   const cloudBaseMslM = Math.round(Math.max(0, rawElev ?? 0) + lclAglM);
   const cloudBaseText = formatElevation(cloudBaseMslM, unit);
 
-  const rawFreezingM =
-    matchedBundle.nativeConvective?.freezingLevelM ??
-    matchedBundle.hourly?.[0]?.freezingLevelM ??
-    null;
   const freezingLevelM =
-    typeof rawFreezingM === "number" && Number.isFinite(rawFreezingM)
-      ? Math.round(rawFreezingM)
+    typeof tel.freezingLevelM === "number" && Number.isFinite(tel.freezingLevelM)
+      ? Math.round(tel.freezingLevelM)
       : null;
   const freezingLevelText =
     freezingLevelM !== null ? formatElevation(freezingLevelM, unit) : null;
 
-  const windCompassTr = degreesToCompassTr(current.windDirection);
-  const windText = `${formatWindSpeed(current.windSpeed, unit)} ${windCompassTr}`;
+  const snowLineM =
+    typeof tel.snowLineM === "number" && Number.isFinite(tel.snowLineM)
+      ? Math.round(tel.snowLineM)
+      : null;
+  const showSnowLine = Boolean(tel.showSnowLine && snowLineM !== null);
+  const snowLineText = showSnowLine ? formatElevation(snowLineM, unit) : null;
+
+  const windCompassTr =
+    tel.windCompassTr || degreesToCompassTr(tel.windDirection);
+  const windText = `${formatWindSpeed(tel.windSpeed, unit)} ${windCompassTr}`;
 
   return {
     cityName,
+    districtName,
+    locationLabel,
     provinceBadge,
     elevationM: rawElev,
     elevationText,
     hasLiveTelemetry: true,
+    temporalMode: temporalView.mode,
+    frameIndex: temporalView.frameIndex,
+    temperatureC,
     tempText,
+    dewPointC,
+    dewPointText,
+    pressureHpa,
     pressureText,
     capeJkg,
     capeText,
@@ -407,8 +654,12 @@ export function buildLiveThermodynamicBriefing(params: {
     freezingLevelM,
     freezingLevelLabel,
     freezingLevelText,
-    windSpeedKmh: current.windSpeed,
-    windDirDeg: current.windDirection,
+    snowLineM,
+    showSnowLine,
+    snowLineLabel,
+    snowLineText,
+    windSpeedKmh: tel.windSpeed,
+    windDirDeg: tel.windDirection,
     windCompassTr,
     windText
   };
@@ -438,8 +689,10 @@ function formatClock(sec: number): string {
 }
 
 function computeMedal(elapsedSec: number, difficulty: DifficultyKey): MedalTier {
-  const goldLimit = difficulty === "supercell" ? 135 : difficulty === "storm" ? 105 : 85;
-  const silverLimit = difficulty === "supercell" ? 210 : difficulty === "storm" ? 165 : 135;
+  const goldLimit =
+    difficulty === "supercell" ? 135 : difficulty === "storm" ? 105 : 85;
+  const silverLimit =
+    difficulty === "supercell" ? 210 : difficulty === "storm" ? 165 : 135;
   if (elapsedSec <= goldLimit) return "gold";
   if (elapsedSec <= silverLimit) return "silver";
   return "bronze";
@@ -487,7 +740,8 @@ function extractHud(state: CumulusGameState): HudSnapshot {
     windDirDeg: state.windDirDeg,
     shares: computeFactionShares(state),
     readySupercellId: readySupercell?.id ?? null,
-    playerSupercellCount: playerClouds.filter((c) => c.stage === "supercell").length,
+    playerSupercellCount: playerClouds.filter((c) => c.stage === "supercell")
+      .length,
     playerCloudCount: playerClouds.length,
     stats: { ...state.stats }
   };
@@ -507,7 +761,12 @@ type InteractionState = {
   lastClickAt: number;
 };
 
-function findCloudAt(clouds: CloudNode[], x: number, y: number, pad = 12): CloudNode | null {
+function findCloudAt(
+  clouds: CloudNode[],
+  x: number,
+  y: number,
+  pad = 12
+): CloudNode | null {
   let closest: CloudNode | null = null;
   let bestDist = Infinity;
   for (const c of clouds) {
@@ -521,28 +780,29 @@ function findCloudAt(clouds: CloudNode[], x: number, y: number, pad = 12): Cloud
   return closest;
 }
 
-export default function CumulusGameView() {
+export type CumulusGameViewProps = {
+  /** Doğrudan arena modunda başlatmak veya 3D açılışı atlamak için opsiyonel bayrak */
+  initialShowIntro?: boolean;
+};
+
+export default function CumulusGameView(props: CumulusGameViewProps) {
+  const { initialShowIntro = true } = props;
   const { bundle, activeLocation, unit } = useWeatherData();
+  const { frameIndex } = useWeatherScrub();
 
-  const activeResolution = useMemo(
-    () =>
-      resolveProvinceCode({
-        lat: activeLocation.lat,
-        lon: activeLocation.lon,
-        admin1: activeLocation.admin1,
-        countryCode: activeLocation.countryCode,
-        explicitProvinceCode: activeLocation.provinceCode
-      }),
-    [
-      activeLocation.lat,
-      activeLocation.lon,
-      activeLocation.admin1,
-      activeLocation.countryCode,
-      activeLocation.provinceCode
-    ]
-  );
+  const activeResolution = useMemo(() => {
+    const explicitProv =
+      activeLocation.provinceCode ?? extractLocationProvinceCode(activeLocation);
+    return resolveProvinceCode({
+      lat: activeLocation.lat,
+      lon: activeLocation.lon,
+      admin1: activeLocation.admin1,
+      countryCode: activeLocation.countryCode,
+      explicitProvinceCode: explicitProv
+    });
+  }, [activeLocation]);
 
-  // Yalnızca aktif seçili şehirle birebir eşleşen WeatherBundle kabul edilir (sıfır sızıntı!)
+  // Yalnızca aktif seçili şehir/ilçe/zirve ile birebir eşleşen WeatherBundle kabul edilir (sıfır sızıntı!)
   const matchedBundle = useMemo(
     () =>
       isBundleMatchedToActiveLocation(
@@ -572,31 +832,43 @@ export default function CumulusGameView() {
         matchedBundle,
         unit,
         provinceCode: activeResolution.provinceCode,
-        provinceName: activeResolution.provinceName
+        provinceName: activeResolution.provinceName,
+        frameIndex
       }),
     [
       activeLocation,
       matchedBundle,
       unit,
       activeResolution.provinceCode,
-      activeResolution.provinceName
+      activeResolution.provinceName,
+      frameIndex
     ]
   );
 
-  const liveWindKmh = matchedBundle?.current.windSpeed;
-  const liveWindDirDeg = matchedBundle?.current.windDirection;
+  const liveWindKmh = briefing.windSpeedKmh ?? undefined;
+  const liveWindDirDeg = briefing.windDirDeg ?? undefined;
 
-  // `lockedStageId === null` iken sahne 81 il otomatik eşleşmesini takip eder; elle seçildiğinde kilitlenir.
-  const [lockedStageId, setLockedStageId] = useState<string | null>(null);
-  const stageId = lockedStageId ?? autoStageId;
-  const isStageManuallyLocked = lockedStageId !== null;
+  const activeLocationKey = `${activeLocation.id}|${activeLocation.name ?? ""}|${activeLocation.district ?? ""}|${activeLocation.lat.toFixed(4)},${activeLocation.lon.toFixed(4)}|${activeLocation.elevation ?? ""}|${activeResolution.provinceCode}`;
+
+  // Konum anahtarına bağlı elle kilit: kullanıcı yeni bir il/ilçe/zirve seçtiği anda otomatik cepheye döner!
+  const [manualStageLock, setManualStageLock] = useState<{
+    locationKey: string;
+    stageId: string;
+  } | null>(null);
+
+  const effectiveLockedStageId =
+    manualStageLock && manualStageLock.locationKey === activeLocationKey
+      ? manualStageLock.stageId
+      : null;
+  const stageId = effectiveLockedStageId ?? autoStageId;
+  const isStageManuallyLocked = effectiveLockedStageId !== null;
 
   const [difficulty, setDifficulty] = useState<DifficultyKey>("storm");
   const [windMode, setWindMode] = useState<WindMode>("live");
   const [launchRatio, setLaunchRatio] = useState<number>(0.5);
   const [toolMode, setToolMode] = useState<"launch" | "supply">("launch");
   const [paused, setPaused] = useState<boolean>(false);
-  const [showIntro, setShowIntro] = useState<boolean>(true);
+  const [showIntro, setShowIntro] = useState<boolean>(initialShowIntro);
   const [showGuide, setShowGuide] = useState<boolean>(false);
   const [arenaLockIn, setArenaLockIn] = useState<boolean>(false);
   const [sfxEnabled, setSfxEnabled] = useState<boolean>(true);
@@ -617,7 +889,9 @@ export default function CumulusGameView() {
     })
   );
   const gameRef = useRef<CumulusGameState>(initialGame);
-  const atmosRef = useRef<AtmosphericVisualState>(createAtmosphericVisualState());
+  const atmosRef = useRef<AtmosphericVisualState>(
+    createAtmosphericVisualState()
+  );
   const interactionRef = useRef<InteractionState>({
     dragging: false,
     isRightDrag: false,
@@ -644,7 +918,6 @@ export default function CumulusGameView() {
     dir: liveWindDirDeg
   });
 
-  const activeLocationKey = `${activeLocation.id}|${activeLocation.lat.toFixed(4)},${activeLocation.lon.toFixed(4)}|${activeLocation.elevation ?? ""}|${activeResolution.provinceCode}`;
   const prevSyncKeyRef = useRef(`${activeLocationKey}::${stageId}`);
 
   const [hud, setHud] = useState<HudSnapshot>(() => extractHud(initialGame));
@@ -696,7 +969,10 @@ export default function CumulusGameView() {
     queueMicrotask(() => {
       if (!active) return;
       try {
-        const raw = readMigratedStorageItem("cumulusCareer", window.localStorage);
+        const raw = readMigratedStorageItem(
+          "cumulusCareer",
+          window.localStorage
+        );
         if (!raw) return;
         const parsed = JSON.parse(raw) as CareerStorage;
         if (parsed && typeof parsed === "object" && parsed.stages) {
@@ -782,10 +1058,17 @@ export default function CumulusGameView() {
       setPaused(false);
       setHud(extractHud(next));
     },
-    [stageId, difficulty, windMode, liveWindKmh, liveWindDirDeg, activeLocationKey]
+    [
+      stageId,
+      difficulty,
+      windMode,
+      liveWindKmh,
+      liveWindDirDeg,
+      activeLocationKey
+    ]
   );
 
-  // Şehir değiştiğinde veya otomatik sahne güncellendiğinde önceki şehrin rüzgar/bulut durumunu tamamen temizle
+  // Şehir/ilçe/zirve değiştiğinde veya otomatik sahne güncellendiğinde önceki konumun durumunu tamamen temizle
   useEffect(() => {
     const nextSyncKey = `${activeLocationKey}::${stageId}`;
     if (prevSyncKeyRef.current === nextSyncKey) return;
@@ -816,7 +1099,7 @@ export default function CumulusGameView() {
     };
   }, [activeLocationKey, stageId]);
 
-  // Aktif şehrin canlı rüzgarı geldiğinde/güncellendiğinde hem oyun fiziğini hem Intro/Arena HUD'unu anında eşitle
+  // Aktif şehrin canlı/sondaj rüzgarı güncellendiğinde hem oyun fiziğini hem Intro/Arena HUD'unu anında eşitle
   useEffect(() => {
     if (
       windMode === "live" &&
@@ -844,14 +1127,17 @@ export default function CumulusGameView() {
 
   const handleManualStageSelect = useCallback(
     (nextId: string) => {
-      setLockedStageId(nextId);
+      setManualStageLock({
+        locationKey: activeLocationKey,
+        stageId: nextId
+      });
       resetGame(nextId, difficulty, windMode);
     },
-    [difficulty, resetGame, windMode]
+    [activeLocationKey, difficulty, resetGame, windMode]
   );
 
   const handleUnlockAutoStage = useCallback(() => {
-    setLockedStageId(null);
+    setManualStageLock(null);
     resetGame(autoStageId, difficulty, windMode);
   }, [autoStageId, difficulty, resetGame, windMode]);
 
@@ -946,15 +1232,16 @@ export default function CumulusGameView() {
       }
     };
 
-    const ro = canvas
-      ? new ResizeObserver((entries) => {
-          const r = entries[0]?.contentRect;
-          if (r && r.width > 0 && r.height > 0) {
-            cssW = r.width;
-            cssH = r.height;
-          }
-        })
-      : null;
+    const ro =
+      canvas && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver((entries) => {
+            const r = entries[0]?.contentRect;
+            if (r && r.width > 0 && r.height > 0) {
+              cssW = r.width;
+              cssH = r.height;
+            }
+          })
+        : null;
     if (canvas && ro) ro.observe(canvas);
 
     // 3D Intro sahnesi tam ekranda aktifken arkadaki 2D oyun döngüsünü ve setHud'u çalıştırma!
@@ -996,10 +1283,11 @@ export default function CumulusGameView() {
       }
 
       if (interactionRef.current.selectedIds.length > 0) {
-        interactionRef.current.selectedIds = interactionRef.current.selectedIds.filter((id) => {
-          const cl = state.clouds.find((c) => c.id === id);
-          return cl && cl.owner === "player";
-        });
+        interactionRef.current.selectedIds =
+          interactionRef.current.selectedIds.filter((id) => {
+            const cl = state.clouds.find((c) => c.id === id);
+            return cl && cl.owner === "player";
+          });
       }
 
       if (!showIntroRef.current) {
@@ -1010,7 +1298,10 @@ export default function CumulusGameView() {
         }
       }
 
-      paintArenaOnce(now, pausedRef.current || showIntroRef.current ? 0 : rawDt);
+      paintArenaOnce(
+        now,
+        pausedRef.current || showIntroRef.current ? 0 : rawDt
+      );
       rafId = window.requestAnimationFrame(drawFrame);
     };
 
@@ -1019,7 +1310,14 @@ export default function CumulusGameView() {
       window.cancelAnimationFrame(rafId);
       ro?.disconnect();
     };
-  }, [arenaLockIn, dispatchGameEvents, persistVictory, showIntro, stageId, activeLocationKey]);
+  }, [
+    arenaLockIn,
+    dispatchGameEvents,
+    persistVictory,
+    showIntro,
+    stageId,
+    activeLocationKey
+  ]);
 
   const clientToArena = useCallback((clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -1054,7 +1352,11 @@ export default function CumulusGameView() {
 
       if (hit && hit.owner === "player") {
         const now = performance.now();
-        if (!isRight && inter.lastClickCloudId === hit.id && now - inter.lastClickAt < 340) {
+        if (
+          !isRight &&
+          inter.lastClickCloudId === hit.id &&
+          now - inter.lastClickAt < 340
+        ) {
           inter.selectedIds = gameRef.current.clouds
             .filter((c) => c.owner === "player")
             .map((c) => c.id);
@@ -1126,7 +1428,8 @@ export default function CumulusGameView() {
       const state = gameRef.current;
 
       const sources = inter.selectedIds;
-      const isSupplyAction = inter.isRightDrag || toolModeRef.current === "supply";
+      const isSupplyAction =
+        inter.isRightDrag || toolModeRef.current === "supply";
 
       if (hit && inter.movedEnough) {
         if (isSupplyAction) {
@@ -1191,14 +1494,28 @@ export default function CumulusGameView() {
     return () => canvas.removeEventListener("wheel", onWheel);
   }, []);
 
-  const currentStage = useMemo(
-    () => CUMULUS_STAGES.find((s) => s.id === stageId) ?? CUMULUS_STAGES[0],
-    [stageId]
+  const climateRegion = matchedBundle?.provinceSummary?.climateRegion ?? null;
+
+  const hudStageLabel = useMemo(
+    () =>
+      resolveHudStageDisplayName({
+        stageId,
+        isStageManuallyLocked,
+        provinceCode: activeResolution.provinceCode,
+        climateRegion
+      }),
+    [stageId, isStageManuallyLocked, activeResolution.provinceCode, climateRegion]
   );
 
-  const autoStageMeta = useMemo(
-    () => CUMULUS_STAGES.find((s) => s.id === autoStageId) ?? CUMULUS_STAGES[0],
-    [autoStageId]
+  const autoStageHudLabel = useMemo(
+    () =>
+      resolveHudStageDisplayName({
+        stageId: autoStageId,
+        isStageManuallyLocked: false,
+        provinceCode: activeResolution.provinceCode,
+        climateRegion
+      }),
+    [autoStageId, activeResolution.provinceCode, climateRegion]
   );
 
   const nextStage = useMemo(() => {
@@ -1207,16 +1524,19 @@ export default function CumulusGameView() {
     return CUMULUS_STAGES[idx + 1];
   }, [stageId]);
 
-  const formattedHudWind = `${formatWindSpeed(hud.windKmh, unit)} ${degreesToCompassTr(hud.windDirDeg)}`;
+  const effectiveDisplayWind =
+    windMode === "live" && briefing.hasLiveTelemetry && briefing.windText
+      ? briefing.windText
+      : `${formatWindSpeed(hud.windKmh, unit)} ${degreesToCompassTr(hud.windDirDeg)}`;
 
   const windBadgeText =
     windMode === "off"
       ? "Rüzgarsız"
       : windMode === "live"
         ? briefing.hasLiveTelemetry
-          ? `Canlı ${briefing.cityName} · ${formattedHudWind}`
-          : `${briefing.cityName} · Cephe Rüzgarı ${formattedHudWind}`
-        : `Değişken Cephe · ${formattedHudWind}`;
+          ? `Canlı Hava · ${briefing.locationLabel} · ${effectiveDisplayWind}`
+          : `${briefing.locationLabel} · Cephe Rüzgarı ${effectiveDisplayWind}`
+        : `Değişken Cephe · ${effectiveDisplayWind}`;
 
   const earnedMedal =
     hud.status === "victory" ? computeMedal(hud.elapsedSec, difficulty) : null;
@@ -1227,7 +1547,10 @@ export default function CumulusGameView() {
       <section className="overflow-hidden rounded-2xl border border-sky-200/15 bg-[#060c18]/90 shadow-[0_28px_90px_rgba(0,0,0,0.72)] backdrop-blur-xl">
         {/* İnce Entegre Hakimiyet & Canlı Şehir Termodinamik Telemetri Üst Şeridi (Sadece oyun aktifken) */}
         {!showIntro && (
-          <div className="border-b border-white/[0.08] bg-[#070d1b]/90 px-3.5 py-2">
+          <div
+            data-testid="cumulus-hud-header"
+            className="border-b border-white/[0.08] bg-[#070d1b]/90 px-3.5 py-2"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-sky-400/35 bg-sky-400/15 text-sky-300">
@@ -1237,9 +1560,12 @@ export default function CumulusGameView() {
                   <h1 className="font-display text-sm font-bold tracking-wider text-ink-primary sm:text-base">
                     CUMULUS · Bulut Savaşı
                   </h1>
-                  <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/25 bg-emerald-400/10 px-2 py-0.5 font-mono text-[11px] text-emerald-100">
+                  <span
+                    data-testid="cumulus-location-badge"
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-400/25 bg-emerald-400/10 px-2 py-0.5 font-mono text-[11px] text-emerald-100"
+                  >
                     <MapPin className="h-3 w-3 text-emerald-300" />
-                    <span>{briefing.cityName}</span>
+                    <span>{briefing.locationLabel}</span>
                     {briefing.provinceBadge && (
                       <span className="rounded bg-emerald-400/20 px-1 text-[10px] font-semibold text-emerald-200">
                         {briefing.provinceBadge}
@@ -1251,10 +1577,16 @@ export default function CumulusGameView() {
                       </span>
                     )}
                   </span>
-                  <span className="inline-flex items-center gap-1 rounded-md border border-sky-400/25 bg-sky-400/10 px-2 py-0.5 font-mono text-[11px] text-sky-200">
-                    <span>{currentStage.name}</span>
+                  <span
+                    data-testid="cumulus-stage-badge"
+                    className="inline-flex items-center gap-1 rounded-md border border-sky-400/25 bg-sky-400/10 px-2 py-0.5 font-mono text-[11px] text-sky-200"
+                  >
+                    <span>{hudStageLabel}</span>
                     {isStageManuallyLocked ? (
-                      <Lock className="h-2.5 w-2.5 text-amber-300" aria-label="Elle kilitli sahne" />
+                      <Lock
+                        className="h-2.5 w-2.5 text-amber-300"
+                        aria-label="Elle kilitli sahne"
+                      />
                     ) : (
                       <span className="text-[9px] text-sky-300/80">OTO</span>
                     )}
@@ -1263,18 +1595,21 @@ export default function CumulusGameView() {
                     <button
                       type="button"
                       onClick={handleUnlockAutoStage}
-                      title={`${briefing.cityName} için otomatik cepheye (${autoStageMeta.name}) dön`}
+                      title={`${briefing.locationLabel} için otomatik cepheye (${autoStageHudLabel}) dön`}
                       className="inline-flex items-center gap-1 rounded-md border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25"
                     >
                       <Sparkles className="h-2.5 w-2.5" />
-                      <span>Oto: {autoStageMeta.name}</span>
+                      <span>Oto: {autoStageHudLabel}</span>
                     </button>
                   )}
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                <div className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[11px] text-ink-primary">
+                <div
+                  data-testid="cumulus-wind-badge"
+                  className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[11px] text-ink-primary"
+                >
                   <Wind className="h-3.5 w-3.5 text-sky-400" />
                   <span>{windBadgeText}</span>
                 </div>
@@ -1288,8 +1623,11 @@ export default function CumulusGameView() {
               </div>
             </div>
 
-            {/* Seçili Şehir Canlı Termodinamik Brifing Şeridi (Sıcaklık, CAPE, LCL Bulut Tabanı, Donma Sınırı, Basınç) */}
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1 font-mono text-[11px] text-ink-secondary">
+            {/* Seçili Şehir Canlı Hava / Gerçek Sondaj Brifing Şeridi (Sıcaklık, Çiy Noktası, CAPE, LCL, Donma Sınırı, Kar Sınırı, Basınç) */}
+            <div
+              data-testid="cumulus-live-briefing"
+              className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1 font-mono text-[11px] text-ink-secondary"
+            >
               {briefing.hasLiveTelemetry ? (
                 <>
                   <span className="inline-flex items-center gap-1 text-ink-primary">
@@ -1297,28 +1635,55 @@ export default function CumulusGameView() {
                     <span>Sıcaklık:</span>
                     <strong className="text-sky-200">{briefing.tempText}</strong>
                   </span>
+                  {briefing.dewPointText && (
+                    <span className="inline-flex items-center gap-1">
+                      <Droplets className="h-3 w-3 text-cyan-300" />
+                      <span>Çiy Noktası:</span>
+                      <strong className="text-cyan-200">
+                        {briefing.dewPointText}
+                      </strong>
+                    </span>
+                  )}
                   <span>
-                    CAPE: <strong className="text-amber-300">{briefing.capeText}</strong>
+                    CAPE:{" "}
+                    <strong className="text-amber-300">{briefing.capeText}</strong>
                   </span>
                   <span>
                     Bulut Tabanı (LCL):{" "}
-                    <strong className="text-sky-200">{briefing.cloudBaseText}</strong>
+                    <strong className="text-sky-200">
+                      {briefing.cloudBaseText}
+                    </strong>
                   </span>
                   {briefing.freezingLevelText && (
                     <span>
                       {briefing.freezingLevelLabel}:{" "}
-                      <strong className="text-cyan-200">{briefing.freezingLevelText}</strong>
+                      <strong className="text-cyan-200">
+                        {briefing.freezingLevelText}
+                      </strong>
+                    </span>
+                  )}
+                  {briefing.snowLineText && (
+                    <span className="inline-flex items-center gap-1">
+                      <MountainSnow className="h-3 w-3 text-indigo-300" />
+                      <span>{briefing.snowLineLabel}:</span>
+                      <strong className="text-indigo-200">
+                        {briefing.snowLineText}
+                      </strong>
                     </span>
                   )}
                   {briefing.pressureText && (
                     <span className="hidden md:inline">
-                      Basınç: <strong className="text-ink-primary">{briefing.pressureText}</strong>
+                      Basınç:{" "}
+                      <strong className="text-ink-primary">
+                        {briefing.pressureText}
+                      </strong>
                     </span>
                   )}
                 </>
               ) : (
                 <span className="text-ink-muted">
-                  {briefing.cityName} canlı termodinamik profili senkronize ediliyor...
+                  {briefing.locationLabel} canlı sondaj ve termodinamik profili
+                  senkronize ediliyor...
                 </span>
               )}
             </div>
@@ -1337,7 +1702,8 @@ export default function CumulusGameView() {
                   />
                 ))}
                 {(() => {
-                  const pShare = hud.shares.find((s) => s.faction === "player")?.pct ?? 0;
+                  const pShare =
+                    hud.shares.find((s) => s.faction === "player")?.pct ?? 0;
                   if (pShare <= 3 || pShare >= 97) return null;
                   return (
                     <span
@@ -1362,7 +1728,9 @@ export default function CumulusGameView() {
                           className="h-2 w-2 rounded-full"
                           style={{ backgroundColor: meta.primary }}
                         />
-                        <span className="font-medium text-ink-primary">{meta.name}</span>
+                        <span className="font-medium text-ink-primary">
+                          {meta.name}
+                        </span>
                         <span className="font-mono text-ink-secondary">
                           {s.mass} · %{s.pct}
                         </span>
@@ -1371,8 +1739,14 @@ export default function CumulusGameView() {
                   })}
                 </div>
                 <div className="font-mono text-ink-muted">
-                  Bulutların: <strong className="text-sky-300">{hud.playerCloudCount}</strong> · Süper Hücre:{" "}
-                  <strong className="text-amber-300">{hud.playerSupercellCount}</strong>
+                  Bulutların:{" "}
+                  <strong className="text-sky-300">
+                    {hud.playerCloudCount}
+                  </strong>{" "}
+                  · Süper Hücre:{" "}
+                  <strong className="text-amber-300">
+                    {hud.playerSupercellCount}
+                  </strong>
                 </div>
               </div>
             </div>
@@ -1402,6 +1776,51 @@ export default function CumulusGameView() {
               }`}
             />
 
+            {/* SSR ve 3D sahne ön-yüklemesi sırasında aktif il/ilçe/zirve canlı sondaj telemetrisi (0px dış yükseklik, z-30 altında) */}
+            {showIntro && !arenaLockIn && (
+              <div
+                data-testid="cumulus-intro-telemetry"
+                className="pointer-events-none absolute inset-x-4 top-4 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#050912]/75 px-3 py-1.5 font-mono text-[11px] text-slate-100"
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <MapPin className="h-3 w-3 text-emerald-300" />
+                  <span>{briefing.locationLabel}</span>
+                  {briefing.provinceBadge && (
+                    <span className="rounded bg-emerald-400/20 px-1 text-[10px] font-semibold text-emerald-200">
+                      {briefing.provinceBadge}
+                    </span>
+                  )}
+                  {briefing.elevationText && (
+                    <span className="text-[10px] text-emerald-200/80">
+                      · {briefing.elevationText}
+                    </span>
+                  )}
+                  <span className="text-sky-200">· {hudStageLabel}</span>
+                </div>
+                {briefing.hasLiveTelemetry && (
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] text-slate-200">
+                    <span>Sıcaklık {briefing.tempText}</span>
+                    {briefing.dewPointText && (
+                      <span>Çiy {briefing.dewPointText}</span>
+                    )}
+                    <span>CAPE {briefing.capeText}</span>
+                    {briefing.freezingLevelText && (
+                      <span>
+                        {briefing.freezingLevelLabel}{" "}
+                        {briefing.freezingLevelText}
+                      </span>
+                    )}
+                    {briefing.snowLineText && (
+                      <span>
+                        {briefing.snowLineLabel} {briefing.snowLineText}
+                      </span>
+                    )}
+                    {briefing.windText && <span>Rüzgâr {briefing.windText}</span>}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Sadece Start Açılışında Çalışan 3D Volümetrik Süper Hücre 2.0 Sinematiği */}
             {showIntro && (
               <CumulusIntro3D
@@ -1409,9 +1828,9 @@ export default function CumulusGameView() {
                 onSelectStage={handleManualStageSelect}
                 windBadgeText={windBadgeText}
                 windKmh={hud.windKmh}
-                pressureHpa={matchedBundle?.current.pressure}
+                pressureHpa={briefing.pressureHpa ?? undefined}
                 capeJkg={briefing.capeJkg}
-                cityName={briefing.cityName}
+                cityName={briefing.locationLabel}
                 provinceBadge={briefing.provinceBadge}
                 elevationText={briefing.elevationText}
                 tempText={briefing.tempText}
@@ -1484,8 +1903,8 @@ export default function CumulusGameView() {
                   </h2>
                   <p className="mt-1 text-xs text-ink-secondary">
                     {hud.status === "victory"
-                      ? `${currentStage.name} (${briefing.cityName}) fethedildi · ${earnedMedal ? MEDAL_LABEL[earnedMedal] : ""}`
-                      : `${currentStage.name} rakip fırtınalara geçti. Kendi bulutlarını besleyip Kümülonimbus kurmayı dene!`}
+                      ? `${hudStageLabel} (${briefing.locationLabel}) fethedildi · ${earnedMedal ? MEDAL_LABEL[earnedMedal] : ""}`
+                      : `${hudStageLabel} rakip fırtınalara geçti. Kendi bulutlarını besleyip Kümülonimbus kurmayı dene!`}
                   </p>
 
                   <div className="mt-4 grid grid-cols-2 gap-2 text-left">
@@ -1496,21 +1915,29 @@ export default function CumulusGameView() {
                       </div>
                     </div>
                     <div className="rounded-xl border border-white/10 bg-white/[0.03] p-2.5">
-                      <div className="text-[11px] text-ink-muted">En Yüksek Evrim</div>
+                      <div className="text-[11px] text-ink-muted">
+                        En Yüksek Evrim
+                      </div>
                       <div className="text-sm font-semibold text-sky-300">
                         {STAGE_META[hud.stats.peakStage].label}
                       </div>
                     </div>
                     <div className="rounded-xl border border-white/10 bg-white/[0.03] p-2.5">
-                      <div className="text-[11px] text-ink-muted">Ele Geçirilen / Süper Hücre</div>
+                      <div className="text-[11px] text-ink-muted">
+                        Ele Geçirilen / Süper Hücre
+                      </div>
                       <div className="font-mono text-sm font-semibold text-ink-primary">
-                        {hud.stats.cloudsCaptured} · {hud.stats.supercellsFormed}
+                        {hud.stats.cloudsCaptured} ·{" "}
+                        {hud.stats.supercellsFormed}
                       </div>
                     </div>
                     <div className="rounded-xl border border-white/10 bg-white/[0.03] p-2.5">
-                      <div className="text-[11px] text-ink-muted">Yıldırım / Şok Dalgası</div>
+                      <div className="text-[11px] text-ink-muted">
+                        Yıldırım / Şok Dalgası
+                      </div>
                       <div className="font-mono text-sm font-semibold text-amber-300">
-                        {hud.stats.lightningZaps} · {hud.stats.shockwavesFired}
+                        {hud.stats.lightningZaps} ·{" "}
+                        {hud.stats.shockwavesFired}
                       </div>
                     </div>
                   </div>
@@ -1616,7 +2043,9 @@ export default function CumulusGameView() {
                 )}
                 <Zap className="h-3.5 w-3.5" />
                 <span>
-                  {hud.readySupercellId !== null ? "Şok Dalgası Hazır (E)" : "Şok Dalgası (120+ SC)"}
+                  {hud.readySupercellId !== null
+                    ? "Şok Dalgası Hazır (E)"
+                    : "Şok Dalgası (120+ SC)"}
                 </span>
               </button>
             </div>
@@ -1626,14 +2055,27 @@ export default function CumulusGameView() {
               <div className="flex items-center rounded-xl border border-white/10 bg-white/[0.03] p-0.5">
                 {(
                   [
-                    { key: "live", label: "Canlı" },
-                    { key: "dynamic", label: "Değişken" },
-                    { key: "off", label: "Kapalı" }
+                    {
+                      key: "live",
+                      label: "Canlı Hava",
+                      title: "Canlı Hava / Gerçek Sondaj rüzgâr ve termodinamik beslemesi"
+                    },
+                    {
+                      key: "dynamic",
+                      label: "Değişken",
+                      title: "Dinamik cephe rüzgârı"
+                    },
+                    {
+                      key: "off",
+                      label: "Kapalı",
+                      title: "Sıfır rüzgâr modu"
+                    }
                   ] as const
                 ).map((opt) => (
                   <button
                     key={opt.key}
                     type="button"
+                    title={opt.title}
                     onClick={() => {
                       setWindMode(opt.key);
                       resetGame(stageId, difficulty, opt.key);
@@ -1683,7 +2125,11 @@ export default function CumulusGameView() {
                 title={sfxEnabled ? "Oyun sesini kapat" : "Oyun sesini aç"}
                 className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-ink-secondary hover:bg-white/10 hover:text-ink-primary"
               >
-                {sfxEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                {sfxEnabled ? (
+                  <Volume2 className="h-3.5 w-3.5" />
+                ) : (
+                  <VolumeX className="h-3.5 w-3.5" />
+                )}
               </button>
 
               <button
@@ -1693,7 +2139,11 @@ export default function CumulusGameView() {
                 title="Duraklat / Devam (Boşluk)"
                 className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-ink-secondary hover:bg-white/10 hover:text-ink-primary"
               >
-                {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                {paused ? (
+                  <Play className="h-3.5 w-3.5" />
+                ) : (
+                  <Pause className="h-3.5 w-3.5" />
+                )}
               </button>
 
               <button
@@ -1727,7 +2177,10 @@ export default function CumulusGameView() {
       {/* 6 Cephe Bölümü Seçici + Katlanabilir Rehber (Sadece oyun aktifken; introda kendi 6-cephe seçicisi var) */}
       {!showIntro && (
         <>
-          <section className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          <section
+            data-testid="cumulus-stage-selector"
+            className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6"
+          >
             {CUMULUS_STAGES.map((stage) => {
               const active = stage.id === stageId;
               const isCityAutoStage = stage.id === autoStageId;
@@ -1819,38 +2272,46 @@ export default function CumulusGameView() {
             {showGuide && (
               <div className="mt-3 grid gap-3 md:grid-cols-12">
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 md:col-span-8">
-                  {(["cu", "congestus", "cb", "supercell"] as CloudStage[]).map((st) => {
-                    const m = STAGE_META[st];
-                    const rangeText =
-                      st === "cu"
-                        ? "1–29"
-                        : st === "congestus"
-                          ? "30–59"
-                          : st === "cb"
-                            ? "60–99"
-                            : "100+";
-                    const perk =
-                      st === "cu"
-                        ? "Temel yoğunlaşma"
-                        : st === "congestus"
-                          ? "Hızlı büyüme · +%15 güç"
-                          : st === "cb"
-                            ? "⚡ Örs Bulutu + Oto Yıldırım"
-                            : "🌀 Mezosiklon + 3× Yıldırım + Şok (120+)";
-                    return (
-                      <div
-                        key={st}
-                        className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-2.5"
-                      >
-                        <div className="flex items-center justify-between font-mono text-[11px]">
-                          <span className="font-semibold text-sky-300">{m.code}</span>
-                          <span className="text-ink-muted">{rangeText}</span>
+                  {(["cu", "congestus", "cb", "supercell"] as CloudStage[]).map(
+                    (st) => {
+                      const m = STAGE_META[st];
+                      const rangeText =
+                        st === "cu"
+                          ? "1–29"
+                          : st === "congestus"
+                            ? "30–59"
+                            : st === "cb"
+                              ? "60–99"
+                              : "100+";
+                      const perk =
+                        st === "cu"
+                          ? "Temel yoğunlaşma"
+                          : st === "congestus"
+                            ? "Hızlı büyüme · +%15 güç"
+                            : st === "cb"
+                              ? "⚡ Örs Bulutu + Oto Yıldırım"
+                              : "🌀 Mezosiklon + 3× Yıldırım + Şok (120+)";
+                      return (
+                        <div
+                          key={st}
+                          className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-2.5"
+                        >
+                          <div className="flex items-center justify-between font-mono text-[11px]">
+                            <span className="font-semibold text-sky-300">
+                              {m.code}
+                            </span>
+                            <span className="text-ink-muted">{rangeText}</span>
+                          </div>
+                          <div className="mt-0.5 font-medium text-ink-primary">
+                            {m.label}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-ink-secondary">
+                            {perk}
+                          </div>
                         </div>
-                        <div className="mt-0.5 font-medium text-ink-primary">{m.label}</div>
-                        <div className="mt-0.5 text-[11px] text-ink-secondary">{perk}</div>
-                      </div>
-                    );
-                  })}
+                      );
+                    }
+                  )}
                 </div>
 
                 <div className="flex flex-col justify-between gap-2 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 md:col-span-4">
@@ -1865,12 +2326,21 @@ export default function CumulusGameView() {
                     </span>
                   </div>
                   <p className="leading-relaxed text-[11px] text-ink-secondary">
-                    <strong className="text-ink-primary">Sürükle:</strong> Fırlat &amp; çoklu süpür ·{" "}
-                    <strong className="text-ink-primary">Kendi bulutuna bırak:</strong> Evrimleştir ·{" "}
-                    <strong className="text-ink-primary">Sağ tık:</strong> Besle hattı ·{" "}
-                    <strong className="text-ink-primary">Çift tık / A:</strong> Toplu taarruz ·{" "}
+                    <strong className="text-ink-primary">Sürükle:</strong>{" "}
+                    Fırlat &amp; çoklu süpür ·{" "}
+                    <strong className="text-ink-primary">
+                      Kendi bulutuna bırak:
+                    </strong>{" "}
+                    Evrimleştir ·{" "}
+                    <strong className="text-ink-primary">Sağ tık:</strong> Besle
+                    hattı ·{" "}
+                    <strong className="text-ink-primary">
+                      Çift tık / A:
+                    </strong>{" "}
+                    Toplu taarruz ·{" "}
                     <strong className="text-ink-primary">E:</strong> Şok ·{" "}
-                    <strong className="text-ink-primary">Boşluk:</strong> Duraklat
+                    <strong className="text-ink-primary">Boşluk:</strong>{" "}
+                    Duraklat
                   </p>
                 </div>
               </div>

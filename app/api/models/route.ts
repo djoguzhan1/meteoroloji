@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveProvinceCode } from "@/lib/provinces/geo-adm1-resolver";
+import { resolveTrCatalogEntryById } from "@/lib/geocode-server";
+import {
+  resolveProvinceCode,
+  TR_PROVINCE_NAMES_BY_CODE
+} from "@/lib/provinces/geo-adm1-resolver";
 import { isValidProvinceCode } from "@/lib/provinces/types";
 import { fetchMultiModelBundle } from "@/lib/weather";
 import { DEFAULT_LOCATION } from "@/lib/weather-client";
@@ -26,8 +30,19 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const lat = hasLat ? Number(latRaw) : DEFAULT_LOCATION.lat;
-  const lon = hasLon ? Number(lonRaw) : DEFAULT_LOCATION.lon;
+  const id = searchParams.get("id")?.trim() || undefined;
+  const catalogById = id ? resolveTrCatalogEntryById(id) : undefined;
+
+  const lat = hasLat
+    ? Number(latRaw)
+    : catalogById
+      ? catalogById.lat
+      : DEFAULT_LOCATION.lat;
+  const lon = hasLon
+    ? Number(lonRaw)
+    : catalogById
+      ? catalogById.lon
+      : DEFAULT_LOCATION.lon;
 
   if (
     !Number.isFinite(lat) ||
@@ -43,12 +58,15 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const id = searchParams.get("id")?.trim() || undefined;
   const name =
     (searchParams.get("name") ?? searchParams.get("city") ?? "").trim() ||
     undefined;
   const admin1 = searchParams.get("admin1")?.trim() || undefined;
+  const district = searchParams.get("district")?.trim() || undefined;
   const country = searchParams.get("country")?.trim() || undefined;
+  const tzRaw =
+    (searchParams.get("tz") ?? searchParams.get("timezone") ?? "").trim() ||
+    undefined;
   const ccRaw = (
     searchParams.get("cc") ??
     searchParams.get("countryCode") ??
@@ -59,24 +77,30 @@ export async function GET(request: NextRequest) {
   const rawElev = searchParams.get("elevation") ?? searchParams.get("elev");
   const parsedElev =
     rawElev !== null && rawElev.trim() !== "" ? Number(rawElev) : undefined;
-  const elevation =
+  const explicitElevation =
     parsedElev !== undefined &&
     Number.isFinite(parsedElev) &&
     parsedElev >= -500 &&
     parsedElev <= 9000
-      ? parsedElev
+      ? Math.round(parsedElev)
       : undefined;
 
-  const effectiveAdmin1 =
-    admin1 || (!hasLat ? DEFAULT_LOCATION.admin1 : undefined);
-  const effectiveCc =
-    ccRaw || (!hasLat ? DEFAULT_LOCATION.countryCode : undefined);
+  const prelimAdmin1 =
+    admin1 ||
+    (!hasLat
+      ? catalogById
+        ? catalogById.provinceName
+        : DEFAULT_LOCATION.admin1
+      : undefined);
+  const prelimCc =
+    ccRaw ||
+    (!hasLat ? (catalogById ? "TR" : DEFAULT_LOCATION.countryCode) : undefined);
 
   const resolved = resolveProvinceCode({
     lat,
     lon,
-    admin1: effectiveAdmin1,
-    countryCode: effectiveCc
+    admin1: prelimAdmin1,
+    countryCode: prelimCc
   });
 
   // Explicit provinceCode (`pc` / `provinceCode`) cross-province mismatch firewall
@@ -98,17 +122,67 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  const matchedCatalog =
+    catalogById && catalogById.provinceCode === resolved.provinceCode
+      ? catalogById
+      : undefined;
+
+  const effectiveElevation =
+    explicitElevation ??
+    matchedCatalog?.elevationM ??
+    (!hasLat ? DEFAULT_LOCATION.elevation : undefined);
+  const effectiveName =
+    name ??
+    matchedCatalog?.name ??
+    (!hasLat ? DEFAULT_LOCATION.name : undefined);
+  const effectiveAdmin1 =
+    admin1 ??
+    (matchedCatalog
+      ? TR_PROVINCE_NAMES_BY_CODE[matchedCatalog.provinceCode]
+      : !hasLat
+        ? DEFAULT_LOCATION.admin1
+        : undefined);
+  const effectiveDistrict =
+    district ??
+    (matchedCatalog && matchedCatalog.kind !== "province_center"
+      ? matchedCatalog.name
+      : undefined);
+  const effectiveCountry =
+    country ??
+    (matchedCatalog
+      ? "Türkiye"
+      : !hasLat
+        ? DEFAULT_LOCATION.country
+        : undefined);
+  const effectiveTz =
+    tzRaw ??
+    (matchedCatalog
+      ? "Europe/Istanbul"
+      : !hasLat
+        ? DEFAULT_LOCATION.timezone
+        : undefined);
+
   try {
     const rawData = await fetchMultiModelBundle(lat, lon, {
       id,
-      name,
-      admin1,
-      country,
-      elevation
+      district: effectiveDistrict,
+      name: effectiveName,
+      admin1: effectiveAdmin1,
+      country: effectiveCountry,
+      elevation: effectiveElevation,
+      timezone: effectiveTz,
+      provinceCode: resolved.provinceCode
     });
+    const resolvedId = id ?? rawData.id;
+    const resolvedDistrict = effectiveDistrict ?? rawData.district;
     const data = {
       ...rawData,
-      provinceCode: resolved.provinceCode
+      provinceCode: resolved.provinceCode,
+      ...(resolvedId ? { id: resolvedId } : {}),
+      ...(resolvedDistrict ? { district: resolvedDistrict } : {}),
+      ...(effectiveElevation !== undefined
+        ? { elevation: effectiveElevation }
+        : {})
     };
     const freshnessStatus = data.freshness?.status ?? "live";
     const sourceTier = data.freshness?.sourceTier ?? "live";

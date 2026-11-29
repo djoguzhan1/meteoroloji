@@ -8,25 +8,25 @@ const YOZGAT_HYPSO = TR81_HYPSOMETRIC_PROFILES["TR-66"];
 /**
  * Bespoke ridge-city & valley-contrast contract for `TR-66` Yozgat.
  * Captures:
- * 1) Bozok Plateau exposed crest at Yozgat Merkez / Çamlık Milli Parkı (~1,301 m) — windier,
+ * 1) Bozok Plateau exposed crest at Yozgat Merkez / Çamlık Milli Parkı (~1,300–1,600 m) — windier,
  *    less stagnant than Konya/Ankara bowls, with earlier cold-front snow transition,
- * 2) Akdağmadeni (~1,350–1,900 m+; Akdağlar 2,272 m) eastern Scots-pine forest & heavy snow belt,
- * 3) Yerköy (~750–806 m) – Şefaatli (906 m) deep Delice River valley trough (~500–550 m lower and milder),
+ * 2) Akdağmadeni (~1,320–1,900 m+; Akdağlar 2,272 m) eastern Scots-pine forest & heavy snow belt,
+ * 3) Yerköy (768 m center / 806 m sensor, exact TR-66 polygon) – Şefaatli (906 m) deep Delice River valley trough,
  * 4) Strict inland zero-ICAO firewall (`icaoWhitelist: []`).
  */
 export const TR_66_BOZOK_RIDGE_CONTRACT = Object.freeze({
   camlikRidgeCenterElevationM: 1301,
-  akdagmadeniForestBandRangeM: Object.freeze([1350, 1900] as const),
+  akdagmadeniForestBandRangeM: Object.freeze([1320, 1900] as const),
   akdaglarPeakElevationM: 2272,
-  yerkoyDeliceValleyFloorM: 750,
-  centerToDeliceReliefM: 551,
+  yerkoyDeliceValleyFloorM: 768,
+  centerToDeliceReliefM: 533,
   isExposedRidgeCity: true,
   earlySnowWetBulbBonusC: 0.65,
   allowedMetarIcaos: Object.freeze([] as const),
   blockedNeighborMetarIcaos: Object.freeze(["LTAU", "LTAR", "LTAC", "LTAZ", "LTAP"] as const)
 });
 
-const specTr66: ProvinceSpec = {
+export const PROVINCE_SPEC_TR_66: ProvinceSpec = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-66",
   plateCode: 66,
   slug: "yozgat",
@@ -35,7 +35,7 @@ const specTr66: ProvinceSpec = {
   climateRegion: "IC_ANADOLU",
   calibrationTier: "TIER_A_WMO",
   donorCluster: "INLAND_PASS_PLATEAU",
-  icaoWhitelist: [],
+  icaoWhitelist: Object.freeze([]),
   domainBounds: {
     minLat: 38.9872,
     maxLat: 40.255,
@@ -61,9 +61,9 @@ const specTr66: ProvinceSpec = {
       id: "yozgat-yerkoy-delice-valley-tr",
       name: "Yerköy / Şefaatli (Delice Çukur Vadisi)",
       role: "plain",
-      lat: 39.6395,
+      lat: 39.6381,
       lon: 34.4672,
-      elevationM: 750
+      elevationM: 768
     },
     {
       id: "yozgat-sorgun-bogazliyan-bozok-tr",
@@ -93,12 +93,12 @@ const specTr66: ProvinceSpec = {
   subBasins: [
     {
       id: "yerkoy_sefaatli_delice_trough",
-      labelTr: "Yerköy – Şefaatli Delice Irmağı Alçak Çukur Vadisi (~750–920m)",
+      labelTr: "Yerköy (768m) – Şefaatli (906m) Delice Irmağı Alçak Çukur Vadisi",
       polygonOrBbox: {
         minLat: 39.38,
         maxLat: 39.78,
         minLon: 34.0607,
-        maxLon: 34.82
+        maxLon: 34.84
       },
       elevationRangeM: [730, 960],
       defaultZone: "graben_valley",
@@ -119,27 +119,40 @@ const specTr66: ProvinceSpec = {
     },
     {
       id: "bozok_camlik_ridge_crest",
-      labelTr: "Yozgat Merkez (Çamlık Sırtı 1301m) – Sorgun – Boğazlıyan Bozok Platosu",
+      labelTr: "Yozgat Merkez – Çamlık Milli Parkı Açık Sırt Kuşağı (1300–1600m)",
+      polygonOrBbox: {
+        minLat: 39.74,
+        maxLat: 39.98,
+        minLon: 34.68,
+        maxLon: 35.02
+      },
+      elevationRangeM: [1260, 1600],
+      defaultZone: "high_plateau",
+      defaultUrbanFraction: 0.52
+    },
+    {
+      id: "sorgun_bogazliyan_bozok_basin",
+      labelTr: "Sorgun – Boğazlıyan – Sarıkaya – Saraykent İç Bozok Platosu (1040–1255m)",
       polygonOrBbox: {
         minLat: 38.9872,
-        maxLat: 40.02,
-        minLon: 34.68,
-        maxLon: 35.58
+        maxLat: 39.88,
+        minLon: 34.92,
+        maxLon: 35.56
       },
-      elevationRangeM: [1040, 1560],
+      elevationRangeM: [1040, 1255],
       defaultZone: "high_plateau",
-      defaultUrbanFraction: 0.44
+      defaultUrbanFraction: 0.34
     },
     {
       id: "akdagmadeni_cayiralan_forest_snow_belt",
-      labelTr: "Akdağmadeni – Çayıralan – Akdağlar (1350–2272m) Sarıçam Orman ve Kar Kuşağı",
+      labelTr: "Akdağmadeni – Çayıralan – Akdağlar (1310–2272m) Sarıçam Orman ve Kar Sırtı",
       polygonOrBbox: {
         minLat: 39.18,
         maxLat: 39.88,
-        minLon: 35.54,
+        minLon: 35.58,
         maxLon: 36.1683
       },
-      elevationRangeM: [1350, 2272],
+      elevationRangeM: [1310, 2272],
       defaultZone: "mountain_slope",
       defaultUrbanFraction: 0.14
     }
@@ -148,25 +161,36 @@ const specTr66: ProvinceSpec = {
     yerkoy_sefaatli_delice_trough: {
       yerkoy_sefaatli_delice_trough: 1.0,
       cekerek_kadisehri_north_valley: 0.28,
-      bozok_camlik_ridge_crest: 0.22,
+      bozok_camlik_ridge_crest: 0.2,
+      sorgun_bogazliyan_bozok_basin: 0.34,
       akdagmadeni_cayiralan_forest_snow_belt: 0.08
     },
     cekerek_kadisehri_north_valley: {
       yerkoy_sefaatli_delice_trough: 0.28,
       cekerek_kadisehri_north_valley: 1.0,
-      bozok_camlik_ridge_crest: 0.34,
+      bozok_camlik_ridge_crest: 0.32,
+      sorgun_bogazliyan_bozok_basin: 0.42,
       akdagmadeni_cayiralan_forest_snow_belt: 0.24
     },
     bozok_camlik_ridge_crest: {
       yerkoy_sefaatli_delice_trough: 0.2,
       cekerek_kadisehri_north_valley: 0.32,
       bozok_camlik_ridge_crest: 1.0,
-      akdagmadeni_cayiralan_forest_snow_belt: 0.56
+      sorgun_bogazliyan_bozok_basin: 0.56,
+      akdagmadeni_cayiralan_forest_snow_belt: 0.52
+    },
+    sorgun_bogazliyan_bozok_basin: {
+      yerkoy_sefaatli_delice_trough: 0.34,
+      cekerek_kadisehri_north_valley: 0.42,
+      bozok_camlik_ridge_crest: 0.56,
+      sorgun_bogazliyan_bozok_basin: 1.0,
+      akdagmadeni_cayiralan_forest_snow_belt: 0.48
     },
     akdagmadeni_cayiralan_forest_snow_belt: {
       yerkoy_sefaatli_delice_trough: 0.06,
       cekerek_kadisehri_north_valley: 0.22,
-      bozok_camlik_ridge_crest: 0.54,
+      bozok_camlik_ridge_crest: 0.52,
+      sorgun_bogazliyan_bozok_basin: 0.48,
       akdagmadeni_cayiralan_forest_snow_belt: 1.0
     }
   },
@@ -212,10 +236,11 @@ const specTr66: ProvinceSpec = {
       lat: 39.8016,
       lon: 35.1805,
       demElevationM: 1116,
-      subBasinId: "bozok_camlik_ridge_crest",
+      subBasinId: "sorgun_bogazliyan_bozok_basin",
       urbanFraction: 0.46,
       coldPoolSusceptibility: 0.62,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "17760": {
       stationId: 17760,
@@ -223,16 +248,64 @@ const specTr66: ProvinceSpec = {
       lat: 39.1897,
       lon: 35.2532,
       demElevationM: 1070,
-      subBasinId: "bozok_camlik_ridge_crest",
+      subBasinId: "sorgun_bogazliyan_bozok_basin",
       urbanFraction: 0.34,
       coldPoolSusceptibility: 0.72,
       verticalStratumRole: "basin_floor",
       excludeFromCenterHeadline: true
     },
+    "18476": {
+      stationId: 18476,
+      nameTr: "Yozgat Saraykent (Doğu Bozok Basamağı)",
+      lat: 39.6953,
+      lon: 35.525,
+      demElevationM: 1235,
+      subBasinId: "sorgun_bogazliyan_bozok_basin",
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.56,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
+    "18477": {
+      stationId: 18477,
+      nameTr: "Yozgat Sarıkaya (Orta Bozok Ovası)",
+      lat: 39.4864,
+      lon: 35.3469,
+      demElevationM: 1175,
+      subBasinId: "sorgun_bogazliyan_bozok_basin",
+      urbanFraction: 0.3,
+      coldPoolSusceptibility: 0.64,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "18479": {
+      stationId: 18479,
+      nameTr: "Yozgat Yenifakılı (Güneybatı Bozok Ovası)",
+      lat: 39.2069,
+      lon: 34.9986,
+      demElevationM: 1055,
+      subBasinId: "sorgun_bogazliyan_bozok_basin",
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.74,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "18473": {
+      stationId: 18473,
+      nameTr: "Yozgat Çandır (Güney Bozok Platosu)",
+      lat: 39.2339,
+      lon: 35.4969,
+      demElevationM: 1218,
+      subBasinId: "sorgun_bogazliyan_bozok_basin",
+      urbanFraction: 0.2,
+      coldPoolSusceptibility: 0.62,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
     "19355": {
       stationId: 19355,
       nameTr: "Yozgat Yerköy (Delice Çukur Vadisi)",
-      lat: 39.6395,
+      lat: 39.6381,
       lon: 34.4672,
       demElevationM: 806,
       subBasinId: "yerkoy_sefaatli_delice_trough",
@@ -264,6 +337,30 @@ const specTr66: ProvinceSpec = {
       coldPoolSusceptibility: 0.54,
       verticalStratumRole: "coastal_or_gap",
       excludeFromCenterHeadline: true
+    },
+    "18472": {
+      stationId: 18472,
+      nameTr: "Yozgat Aydıncık (Kazankaya – Çekerek Vadisi)",
+      lat: 40.1283,
+      lon: 35.2797,
+      demElevationM: 930,
+      subBasinId: "cekerek_kadisehri_north_valley",
+      urbanFraction: 0.2,
+      coldPoolSusceptibility: 0.52,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    "18475": {
+      stationId: 18475,
+      nameTr: "Yozgat Kadışehri (Çekerek Doğu Vadisi)",
+      lat: 39.9828,
+      lon: 35.7753,
+      demElevationM: 1067,
+      subBasinId: "cekerek_kadisehri_north_valley",
+      urbanFraction: 0.18,
+      coldPoolSusceptibility: 0.56,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     }
   },
   verticalProfileSpec: {
@@ -280,6 +377,7 @@ const specTr66: ProvinceSpec = {
       crestPressureHpa: 800,
       applicableSubBasins: [
         "bozok_camlik_ridge_crest",
+        "sorgun_bogazliyan_bozok_basin",
         "akdagmadeni_cayiralan_forest_snow_belt",
         "yerkoy_sefaatli_delice_trough"
       ],
@@ -368,7 +466,7 @@ const specTr66: ProvinceSpec = {
     {
       key: "LEE_YERKOY_DELICE",
       labelTr: "Yerköy Delice Çukur Vadisi (806m)",
-      lat: 39.6395,
+      lat: 39.6381,
       lon: 34.4672,
       elevationM: 806,
       role: "lee_shadow"
@@ -415,13 +513,18 @@ const specTr66: ProvinceSpec = {
     }
   ],
   qcAndMosBounds: {
-    minPlausibleTempC: -30,
+    minPlausibleTempC: -32,
     maxPlausibleTempC: 42,
     minPlausibleMslpHpa: 978,
-    maxPlausibleMslpHpa: 1050,
+    maxPlausibleMslpHpa: 1056.5,
     kalmanTempBiasCapC: 6.5
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 1.8,
+    referenceUrbanFraction: 0.58,
+    coldBasinAirportIcaos: Object.freeze([] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_66: ProvinceSpec = Object.freeze(specTr66);
+export const SPEC_TR_66: ProvinceSpec = PROVINCE_SPEC_TR_66;
 export default PROVINCE_SPEC_TR_66;

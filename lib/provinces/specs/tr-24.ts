@@ -11,6 +11,7 @@ export const TR_24_KARASU_GRABEN_META = Object.freeze({
   wmoStationId: "17092",
   mgmCenterIstNo: 17094,
   allowedMetarIcaos: Object.freeze(["LTCD"] as const),
+  coldBasinAirportIcaos: Object.freeze(["LTCD"] as const),
   kesisEsenceNorthWallM: 3549,
   munzurSouthWallM: 3462,
   erganSkiSummitM: 2970,
@@ -23,7 +24,10 @@ export const TR_24_KARASU_GRABEN_META = Object.freeze({
  *    Walled in on the north by **Keşiş / Esence Mountains (`3,549 m`)** and on the south by
  *    **Munzur / Mercan Mountains (`3,462 m`)**, yielding a daytime microclimate `5–7°C` milder than
  *    neighboring Erzurum (`1,758 m`) & Bayburt (`1,584 m`) via adiabatic cross-barrier subsidence,
- *    paired with intense clear-night snow-covered graben inversions (`+5.6°C/km`, `coldPoolDepthM: 420`).
+ *    paired with intense clear-night snow-covered graben inversions (`+5.6°C/km`, `coldPoolDepthM: 420`)
+ *    and rural airport frost isolation (`coldBasinAirportIcaos: ["LTCD"]`, `excludeFromCenterHeadline: true`).
+ *  - Siberian High Reduced MSLP Shield (`AUD02-DEF-07`): `maxPlausibleMslpHpa: 1057` (`>= 1,056 hPa`)
+ *    protects cold-core anticyclonic observations across Karasu graben & Tercan/Otlukbeli high passes.
  *  - Ergan Dağı Ski Center (`~2,970 m` alpine ridge, station `17983` at `2,347 m`) & High Passes:
  *    Refahiye (`18199`, `1,594 m`) – Sakaltutan (`2,160 m`) – Çayırlı/Otlukbeli (`18363`, `1,740 m`)
  *    blizzard passes contrasted with Kemaliye (`18362`, `910 m`) deep Karasu Dark Canyon micro-warmth.
@@ -186,7 +190,7 @@ const SPEC_TR_24_ENGINE = Object.freeze({
     }),
     "17092": Object.freeze({
       stationId: 17092,
-      nameTr: "Erzincan Havalimanı (WMO 17092 · LTCD)",
+      nameTr: "Erzincan Havalimanı (WMO 17092 · LTCD · 1156 m)",
       lat: 39.7102,
       lon: 39.527,
       demElevationM: 1156,
@@ -455,8 +459,8 @@ const SPEC_TR_24_ENGINE = Object.freeze({
     Object.freeze({
       key: "kesis_esence_north_wall",
       labelTr: "Keşiş / Esence Kuzey Alpin Duvarı (3549 m Kuşağı)",
-      lat: 39.885,
-      lon: 39.625,
+      lat: 39.845,
+      lon: 39.755,
       elevationM: 2850,
       role: "orographic_wall"
     }),
@@ -510,10 +514,10 @@ const SPEC_TR_24_ENGINE = Object.freeze({
     })
   ]),
   qcAndMosBounds: Object.freeze({
-    minPlausibleTempC: -34,
+    minPlausibleTempC: -36,
     maxPlausibleTempC: 43,
     minPlausibleMslpHpa: 975,
-    maxPlausibleMslpHpa: 1050,
+    maxPlausibleMslpHpa: 1057,
     kalmanTempBiasCapC: 7.2
   }),
   inversion: Object.freeze({
@@ -524,11 +528,12 @@ const SPEC_TR_24_ENGINE = Object.freeze({
     enclosureIndex: 0.93
   }),
   urbanHeatIsland: Object.freeze({
-    maxNocturnalUhiC: 2.6,
+    maxNocturnalUhiC: 2.2,
     referenceUrbanFraction: 0.64,
     coldBasinAirportIcaos: Object.freeze(["LTCD"])
   })
 } satisfies ProvinceEngineSpec);
 
-export const PROVINCE_SPEC_TR_24: ProvinceSpec = SPEC_TR_24_ENGINE;
+export const SPEC_TR_24: ProvinceSpec = SPEC_TR_24_ENGINE;
+export const PROVINCE_SPEC_TR_24: ProvinceSpec = SPEC_TR_24;
 export default PROVINCE_SPEC_TR_24;

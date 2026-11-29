@@ -1,12 +1,22 @@
 /**
- * ATMOS v5.0 — Wave 1 (GEO-04): National 80-Province Server-Only MGM Live Mesh,
- * Global `/kar` & `/denizler` Singleflight Collectors, 3-Gate Ownership Firewall,
- * `5+3+2+2` Stratified Top-12 Selector, Regional QC & ALARO Hourly/Daily Adapter.
+ * ATMOS v5.0 — Wave 1 & Wave 2A (GEO-04 / FİZİK-02):
+ * National 80-Province Server-Only MGM Live Mesh, Global `/kar` & `/denizler` Singleflight,
+ * 3-Gate Ownership Firewall (Pre-Gate `stationOverrides`), Two-Tier GLO-90 DEM Elevation Resolver,
+ * Turkish Word-Boundary Role Classifier (`tokenizeTrWords`), Two-Stage Province Pool Cache
+ * (`5m` positive / `20s` negative TTL) + `11+1` Pinned Target District Selector,
+ * Regional QC & ALARO Hourly/Daily Adapter with Exact Hourly Station Coordinates & Elevation.
  *
  * NOTE: Server-only runtime module (do not import in client components).
  * Bursa (`TR-16`) is 100% sealed to `lib/bursa-mesh.ts` and rejected here.
  */
 
+import {
+  CROSS_PROVINCE_PROXY_MERKEZ_IDS,
+  MGM_CENTER_DEM_BY_MERKEZ_ID,
+  repairMgmStationElevation,
+  resolveTwoTierStationElevationM,
+  STATIC_MGM_ISTNO_OWNER_PROVINCE
+} from "./mgm-dem-repair";
 import {
   isTrProvinceCode,
   type ProvinceStationOverride,
@@ -14,6 +24,8 @@ import {
   type RegionalQcAndMosBounds,
   type TrProvinceCode
 } from "./types";
+
+export { repairMgmStationElevation, resolveTwoTierStationElevationM };
 
 export const MGM_NATIONAL_USER_AGENT =
   "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)";
@@ -28,8 +40,13 @@ export const MGM_REQUIRED_HEADERS: Readonly<Record<string, string>> = Object.fre
 export const SNOW_MARINE_CACHE_TTL_MS = 8 * 60 * 1000; // 8 minutes
 export const PROVINCE_CENTERS_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 export const PROVINCE_MESH_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export const STATION_OBS_POSITIVE_TTL_MS = 5 * 60 * 1000; // 5 minutes fresh TTL
+export const STATION_OBS_NEGATIVE_TTL_MS = 20 * 1000; // 20 seconds negative TTL
 export const PROVINCE_FORECAST_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 export const MAX_PROVINCE_FANOUT_STATIONS = 12;
+export const CANONICAL_CORE_STATION_QUOTA = 11;
+export const PINNED_TARGET_MAX_DIST_KM = 25;
+export const PINNED_TARGET_MAX_ELEV_DIFF_M = 450;
 
 const EARTH_RADIUS_KM = 6371.0;
 
@@ -149,14 +166,67 @@ export const TR_PROVINCE_MGM_REGISTRY: Readonly<Record<TrProvinceCode, Canonical
  * Empirically audited Cross-Province Proxy `sondurumIstNo` map across all 1,085 MGM centers.
  * Maps `istNo` -> true physical owner `TrProvinceCode`.
  * Blocks Trabzon/Şalpazarı (18559 -> TR-28 Giresun), Rize/İyidere (17775 -> TR-61 Trabzon),
- * and Giresun/Çanakçı (18223 -> TR-61 Trabzon) from leaking across province borders.
+ * Giresun/Çanakçı (18223 -> TR-61 Trabzon), and Çankırı/Ilgaz Kayak (18904 -> TR-37 Kastamonu).
  */
 export const KNOWN_CROSS_PROVINCE_STATION_OWNERS: Readonly<Record<number, TrProvinceCode>> =
   Object.freeze({
     18559: "TR-28", // Giresun / Eynesil (Ören Beldesi) — borrowed as proxy by Trabzon / Şalpazarı
     17775: "TR-61", // Trabzon / Of (Fidanlık) — borrowed as proxy by Rize / İyidere
-    18223: "TR-61"  // Trabzon / Arsin — borrowed as proxy by Giresun / Çanakçı
+    18223: "TR-61", // Trabzon / Arsin — borrowed as proxy by Giresun / Çanakçı
+    18904: "TR-37"  // Kastamonu / Ilgaz Kayak Merkezi — borrowed as proxy by Çankırı / Ilgaz Kayak
   });
+
+/**
+ * Empirically verified dedicated MGM aerodrome / airport `sondurumIstNo` whitelist.
+ * Strictly excludes urban central districts (`Tepebaşı`, `Kocasinan`, `Bakırköy`, `Ortahisar`, etc.)
+ * so municipal basin centers are never misclassified as isolated rural runways.
+ */
+export const KNOWN_AIRPORT_SONDURUM_ISTNOS: ReadonlySet<number> = new Set<number>([
+  17028, // Samsun Çarşamba Havalimanı (LTFH)
+  17058, // İstanbul Havalimanı (LTFM)
+  17063, // Sabiha Gökçen Havalimanı (LTFJ)
+  17068, // Kocaeli Cengiz Topel Havalimanı (LTBQ)
+  17082, // Amasya Merzifon Havalimanı (LTAP)
+  17091, // Sivas Nuri Demirağ Havalimanı (LTAR)
+  17092, // Erzincan Havalimanı (LTCD)
+  17096, // Erzurum Havalimanı (LTCE)
+  17098, // Kars Harakani Havalimanı (LTCF)
+  17104, // Ağrı Ahmed-i Hani Havalimanı (LTCO)
+  17115, // Bandırma Havalimanı (LTBG)
+  17124, // Eskişehir Hava Meydanı (LTBI)
+  17128, // Ankara Esenboğa Havalimanı (LTAC)
+  17129, // Ankara Etimesgut Havalimanı (LTAD)
+  17131, // Ankara Güvercinlik Havalimanı (LTAB)
+  17143, // Balıkesir Koca Seyit Havalimanı (LTFD)
+  17150, // Balıkesir Merkez Havalimanı (LTBF)
+  17170, // Van Ferit Melen Havalimanı (LTCI)
+  17197, // Malatya Erhaç Havalimanı (LTAT)
+  17202, // Elazığ Havalimanı (LTCA)
+  17206, // Muş Havalimanı (LTCK)
+  17209, // Siirt Havalimanı (LTCL)
+  17219, // İzmir Adnan Menderes Havalimanı (LTBJ)
+  17221, // İzmir Çiğli Havalimanı (LTBL)
+  17239, // Isparta Süleyman Demirel Havalimanı (LTFC)
+  17244, // Konya Havalimanı (LTAN)
+  17257, // Denizli Çardak Havalimanı (LTAY)
+  17260, // Gaziantep Oğuzeli Havalimanı (LTAJ)
+  17266, // Adıyaman Havalimanı (LTCP)
+  17271, // Şanlıurfa GAP Havalimanı (LTCS)
+  17276, // Mardin Havalimanı (LTCR)
+  17280, // Diyarbakır Havalimanı (LTCC)
+  17284, // Batman Havalimanı (LTCJ)
+  17294, // Dalaman Havalimanı (LTBS)
+  17297, // Milas-Bodrum Havalimanı (LTFE)
+  17300, // Antalya Havalimanı (LTAI)
+  17351, // Adana İncirlik (LTAG)
+  17352, // Adana Şakirpaşa Havalimanı (LTAF)
+  17616, // Ordu-Giresun Havalimanı (LTCB)
+  17763, // Iğdır Şehit Bülent Aydın Havalimanı (LTCT)
+  17949, // Şırnak Şerafettin Elçi Havalimanı (LTCV)
+  18771, // Hakkari Yüksekova Selahaddin Eyyubi Havalimanı (LTCW)
+  19356, // Zonguldak Çaycuma Havalimanı (LTAS)
+  19380  // Rize-Artvin Havalimanı (LTFO)
+]);
 
 /**
  * Built-in GLO-90 DEM elevation fixes for MGM centers where `yukseklik` erroneously returns `0`
@@ -216,6 +286,161 @@ export function normalizeTrAsciiKey(raw: string): string {
     .replace(/[îï]/g, "i")
     .replace(/[ûü]/g, "u")
     .replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * Splits a Turkish station/district string into exact uppercase Turkish word tokens while
+ * preserving Turkish characters (`Ç, Ğ, İ, I, Ö, Ş, Ü`). Eliminates substring regex collisions
+ * such as `Tepebaşı` -> `TEPE`, `Aydıntepe` -> `TEPE`, `Savaştepe` -> `TEPE`, `Göztepe` -> `TEPE`,
+ * `Tekirdağ` -> `DAĞ`, `Adaklı` -> `ADA`, `Kocasinan` / `Sultanhanı` -> `LT..`.
+ */
+export function tokenizeTrWords(text: string | null | undefined): string[] {
+  if (!text || typeof text !== "string") return [];
+  const upper = text
+    .normalize("NFC")
+    .replace(/i\u0307/gi, "i")
+    .toLocaleUpperCase("tr-TR")
+    .replace(/Â/g, "A")
+    .replace(/Î/g, "İ")
+    .replace(/Û/g, "U");
+  return upper.split(/[^A-ZÇĞİÖŞÜ0-9]+/).filter((tok) => tok.length > 0);
+}
+
+const AIRPORT_EXACT_WORD_SET: ReadonlySet<string> = new Set([
+  "HAVALIMANI",
+  "HAVALİMANI",
+  "HAVAALANI",
+  "MEYDAN",
+  "MEYDANI",
+  "DHMI",
+  "DHMİ"
+]);
+
+const SUMMIT_ALWAYS_EXACT_WORD_SET: ReadonlySet<string> = new Set([
+  "KAYAK",
+  "ZIRVE",
+  "ZİRVE",
+  "ZIRVESI",
+  "ZİRVESİ",
+  "TELEFERIK",
+  "TELEFERİK",
+  "TELESKI",
+  "TELESKİ"
+]);
+
+const SUMMIT_RELIEF_EXACT_WORD_SET: ReadonlySet<string> = new Set([
+  "DAG",
+  "DAĞ",
+  "DAGI",
+  "DAĞI",
+  "DAGLARI",
+  "DAĞLARI",
+  "YAYLA",
+  "YAYLASI",
+  "GECIT",
+  "GEÇİT",
+  "GECIDI",
+  "GEÇİDİ",
+  "TEPE",
+  "TEPESI",
+  "TEPESİ"
+]);
+
+const COASTAL_OR_GAP_EXACT_WORD_SET: ReadonlySet<string> = new Set([
+  "LIMAN",
+  "LİMAN",
+  "LIMANI",
+  "LİMANI",
+  "MENDIREK",
+  "MENDİREK",
+  "FENER",
+  "FENERI",
+  "FENERİ",
+  "ISKELE",
+  "İSKELE",
+  "ISKELESI",
+  "İSKELESİ",
+  "SAHIL",
+  "SAHİL",
+  "BOGAZ",
+  "BOĞAZ",
+  "BOGAZI",
+  "BOĞAZI",
+  "ADALAR",
+  "ADA",
+  "ADASI",
+  "KORFEZ",
+  "KÖRFEZ",
+  "KORFEZI",
+  "KÖRFEZİ",
+  "MARINA",
+  "MARİNA",
+  "DALGAKIRAN"
+]);
+
+const PLAIN_BASIN_EXACT_WORD_SET: ReadonlySet<string> = new Set(["OVA", "OVASI"]);
+
+export function isMgmAirportStation(
+  text: string | null | undefined,
+  sondurumIstNo?: number | null
+): boolean {
+  if (
+    typeof sondurumIstNo === "number" &&
+    Number.isFinite(sondurumIstNo) &&
+    KNOWN_AIRPORT_SONDURUM_ISTNOS.has(sondurumIstNo)
+  ) {
+    return true;
+  }
+  const words = tokenizeTrWords(text);
+  for (const w of words) {
+    if (AIRPORT_EXACT_WORD_SET.has(w)) return true;
+    if (/^LT[A-Z]{2}$/.test(w)) return true;
+  }
+  return false;
+}
+
+export interface MgmStationSemanticClassification {
+  readonly tokens: readonly string[];
+  readonly isAirport: boolean;
+  readonly isAlwaysSummit: boolean;
+  readonly hasReliefSummitWord: boolean;
+  readonly isSummit: boolean;
+  readonly isCoastalOrGap: boolean;
+  readonly isPlainBasin: boolean;
+  readonly role: "airport" | "summit" | "coastal" | "district";
+}
+
+export function classifyMgmStationSemanticRole(
+  text: string | null | undefined,
+  sondurumIstNo?: number | null
+): MgmStationSemanticClassification {
+  const tokens = tokenizeTrWords(text);
+  const isAirport = isMgmAirportStation(text, sondurumIstNo);
+  const isAlwaysSummit = !isAirport && tokens.some((w) => SUMMIT_ALWAYS_EXACT_WORD_SET.has(w));
+  const hasReliefSummitWord =
+    !isAirport && tokens.some((w) => SUMMIT_RELIEF_EXACT_WORD_SET.has(w));
+  const isSummit = isAlwaysSummit || hasReliefSummitWord;
+  const isCoastalOrGap =
+    !isAirport && !isSummit && tokens.some((w) => COASTAL_OR_GAP_EXACT_WORD_SET.has(w));
+  const isPlainBasin = tokens.some((w) => PLAIN_BASIN_EXACT_WORD_SET.has(w));
+  const role: "airport" | "summit" | "coastal" | "district" = isAirport
+    ? "airport"
+    : isSummit
+      ? "summit"
+      : isCoastalOrGap
+        ? "coastal"
+        : "district";
+
+  return Object.freeze({
+    tokens: Object.freeze(tokens),
+    isAirport,
+    isAlwaysSummit,
+    hasReliefSummitWord,
+    isSummit,
+    isCoastalOrGap,
+    isPlainBasin,
+    role
+  });
 }
 
 const NORMALIZED_NAME_TO_PROVINCE_CODE: ReadonlyMap<string, TrProvinceCode> = (() => {
@@ -316,6 +541,11 @@ export type DemElevationResolverHook = (
   lon: number
 ) => number;
 
+export type ExtendedProvinceStationOverride = ProvinceStationOverride & {
+  readonly barrierGroup?: string;
+  readonly microclimateRole?: string;
+};
+
 export interface MgmNationalSnowStation {
   readonly istNo: number;
   readonly snowDepthCm: number;
@@ -369,6 +599,11 @@ export interface VerifiedMgmProvinceCenter {
   readonly coldPoolSusceptibility: number;
   readonly sourceKind: "MGM_ILILCESI" | "MGM_KAR_OMGI";
   readonly preReportedSnowDepthCm: number | null;
+  readonly barrierGroup?: string;
+  readonly microclimateRole?: string;
+  readonly excludeFromCenterHeadline?: boolean;
+  readonly isAirport?: boolean;
+  readonly associatedDistricts?: readonly string[];
 }
 
 export type OwnershipRejectReason =
@@ -458,12 +693,17 @@ export interface NationalProvinceMeshSnapshot {
   readonly provinceName: string;
   readonly fetchedAtIso: string;
   readonly selectedStationIds: readonly number[];
+  readonly pinnedTargetStationId?: number | null;
   readonly stations: readonly NationalQcObservation[];
   readonly acceptedCount: number;
   readonly rejectedCount: number;
   readonly marineStations: readonly MgmNationalMarineStation[];
   readonly nearestWaterTempC: number | null;
   readonly verticalProfile: NationalVerticalProfile;
+  readonly saatlikStationIstNo?: number | null;
+  readonly saatlikStationLat?: number | null;
+  readonly saatlikStationLon?: number | null;
+  readonly saatlikStationElevM?: number | null;
 }
 
 export interface MgmNationalHourlyStep {
@@ -500,6 +740,10 @@ export interface MgmProvinceForecastBundle {
   readonly fetchedAtIso: string;
   readonly targetDistrict: string;
   readonly saatlikIstNo: number;
+  readonly saatlikStationIstNo?: number | null;
+  readonly saatlikStationLat?: number | null;
+  readonly saatlikStationLon?: number | null;
+  readonly saatlikStationElevM?: number | null;
   readonly targetGunlukIstNo: number;
   readonly primaryGunlukIstNo: number;
   readonly hourlyAlaro: ReadonlyMap<string, MgmNationalHourlyStep>;
@@ -514,9 +758,13 @@ export interface ProvinceMgmQueryOptions {
   readonly targetLat?: number;
   readonly targetLon?: number;
   readonly targetElevationM?: number;
+  readonly targetDistrict?: string;
+  readonly targetSondurumIstNo?: number;
+  readonly targetSaatlikIstNo?: number;
+  readonly targetGunlukIstNo?: number;
   readonly pointInProvinceFn?: PointInProvinceHook;
   readonly demElevationResolver?: DemElevationResolverHook;
-  readonly stationOverrides?: Readonly<Record<string, ProvinceStationOverride>>;
+  readonly stationOverrides?: Readonly<Record<string, ExtendedProvinceStationOverride>>;
   readonly qcBounds?: RegionalQcAndMosBounds;
   readonly solarRadiationWm2?: number;
   readonly isNight?: boolean;
@@ -526,7 +774,7 @@ export interface ProvinceMgmQueryOptions {
 }
 
 // ============================================================================
-// Global & Per-Province Isolated Singleflight State
+// Global & Per-Province Isolated Two-Stage Singleflight State
 // ============================================================================
 
 let cachedSnowSnapshot: {
@@ -541,21 +789,36 @@ let cachedMarineSnapshot: {
 } | null = null;
 let inFlightMarinePromise: Promise<readonly MgmNationalMarineStation[]> | null = null;
 
-const cachedProvinceCenters = new Map<
+const cachedRawIlilcesiCenters = new Map<
   TrProvinceCode,
+  { expiresAtMs: number; rawRows: readonly Record<string, unknown>[] }
+>();
+const inFlightRawIlilcesiCenters = new Map<
+  TrProvinceCode,
+  Promise<readonly Record<string, unknown>[] | null>
+>();
+
+const cachedProvinceCenters = new Map<
+  string,
   { expiresAtMs: number; centers: readonly VerifiedMgmProvinceCenter[] }
 >();
 const inFlightProvinceCenters = new Map<
-  TrProvinceCode,
+  string,
   Promise<readonly VerifiedMgmProvinceCenter[]>
 >();
 
+/**
+ * Stage-1 Province-Scoped Station Observation Cache (`${provinceCode}:${istNo}`).
+ * Uses `STATION_OBS_POSITIVE_TTL_MS` (5 min) for valid telemetry and
+ * `STATION_OBS_NEGATIVE_TTL_MS` (20 sec) for empty/failed responses so multi-district
+ * lookups within the same province never storm MGM or pollute province state with `targetLat`.
+ */
 const cachedStationObservations = new Map<
-  number,
-  { expiresAtMs: number; row: Record<string, unknown> | null }
+  string,
+  { expiresAtMs: number; row: Record<string, unknown> | null; isPositive: boolean }
 >();
 const inFlightStationObservations = new Map<
-  number,
+  string,
   Promise<Record<string, unknown> | null>
 >();
 
@@ -582,6 +845,8 @@ export function resetMgmNationalCachesForTests(): void {
   inFlightSnowPromise = null;
   cachedMarineSnapshot = null;
   inFlightMarinePromise = null;
+  cachedRawIlilcesiCenters.clear();
+  inFlightRawIlilcesiCenters.clear();
   cachedProvinceCenters.clear();
   inFlightProvinceCenters.clear();
   cachedStationObservations.clear();
@@ -600,10 +865,19 @@ function cloneMarineStations(rows: readonly MgmNationalMarineStation[]): MgmNati
   return rows.map((r) => Object.freeze({ ...r }));
 }
 
+function cloneSingleCenter(c: VerifiedMgmProvinceCenter): VerifiedMgmProvinceCenter {
+  return Object.freeze({
+    ...c,
+    associatedDistricts: c.associatedDistricts
+      ? Object.freeze([...c.associatedDistricts])
+      : undefined
+  });
+}
+
 function cloneVerifiedCenters(
   centers: readonly VerifiedMgmProvinceCenter[]
 ): VerifiedMgmProvinceCenter[] {
-  return centers.map((c) => Object.freeze({ ...c }));
+  return centers.map(cloneSingleCenter);
 }
 
 function cloneMeshSnapshot(snap: NationalProvinceMeshSnapshot): NationalProvinceMeshSnapshot {
@@ -614,7 +888,7 @@ function cloneMeshSnapshot(snap: NationalProvinceMeshSnapshot): NationalProvince
       snap.stations.map((s) =>
         Object.freeze({
           ...s,
-          station: Object.freeze({ ...s.station }),
+          station: cloneSingleCenter(s.station),
           qcFlags: Object.freeze([...s.qcFlags])
         })
       )
@@ -638,6 +912,17 @@ function cloneForecastBundle(bundle: MgmProvinceForecastBundle): MgmProvinceFore
     hourlyAlaro: hourlyCopy,
     dailyDistrict: dailyCopy
   });
+}
+
+function buildStationOverridesSignature(
+  overrides?: Readonly<Record<string, ExtendedProvinceStationOverride>>
+): string {
+  if (!overrides) return "NONE";
+  const keys = Object.keys(overrides).sort();
+  if (keys.length === 0) return "EMPTY";
+  const first = overrides[keys[0]];
+  const last = overrides[keys[keys.length - 1]];
+  return `${keys.length}:${keys[0]}=${first?.demElevationM ?? ""},${first?.lat ?? ""}|${keys[keys.length - 1]}=${last?.demElevationM ?? ""},${last?.lat ?? ""}`;
 }
 
 // ============================================================================
@@ -767,7 +1052,9 @@ export async function fetchNationalMgmMarineStations(opts?: {
           const observedAtIso =
             typeof r.denizVeriZamani === "string"
               ? r.denizVeriZamani
-              : new Date(nowMs).toISOString();
+              : typeof r.veriZamani === "string"
+                ? r.veriZamani
+                : new Date(nowMs).toISOString();
 
           parsed.push(
             Object.freeze({
@@ -809,6 +1096,7 @@ export function verifyMgmStationOwnership(params: {
   targetProvinceCode: TrProvinceCode;
   rawIlPlaka?: unknown;
   rawIl?: unknown;
+  merkezId?: number;
   sondurumIstNo: number;
   aciklama?: unknown;
   lat: number;
@@ -846,7 +1134,18 @@ export function verifyMgmStationOwnership(params: {
     }
   }
 
-  // Gate 2A: Empirically known cross-province proxy stations (18559, 17775, 18223)
+  // Gate 2A: Empirically known cross-province proxy stations & merkezIds
+  if (
+    typeof params.merkezId === "number" &&
+    Number.isFinite(params.merkezId) &&
+    CROSS_PROVINCE_PROXY_MERKEZ_IDS.has(params.merkezId)
+  ) {
+    return {
+      accepted: false,
+      isIntraProvinceBorrowed: true,
+      rejectReason: "KNOWN_CROSS_PROVINCE_PROXY"
+    };
+  }
   const knownOwner = KNOWN_CROSS_PROVINCE_STATION_OWNERS[params.sondurumIstNo];
   if (knownOwner && knownOwner !== params.targetProvinceCode) {
     return {
@@ -899,7 +1198,7 @@ export function verifyMgmStationOwnership(params: {
     }
   }
 
-  // Gate 3: Optional strict geometric Point-in-Polygon hook
+  // Gate 3: Optional strict geometric Point-in-Polygon hook (evaluated AFTER stationOverrides lat/lon!)
   if (params.pointInProvinceFn) {
     if (!params.pointInProvinceFn(params.lat, params.lon, params.targetProvinceCode)) {
       return {
@@ -916,6 +1215,14 @@ export function verifyMgmStationOwnership(params: {
   };
 }
 
+/**
+ * Resolves verified station elevation (m MSL):
+ * 1) `override.demElevationM` from `spec.stationOverrides[istNo]` takes unconditional precedence.
+ * 2) Custom `demElevationResolver` hook if supplied and returning >= 0.
+ * 3) Two-tier GLO-90 DEM resolution (`resolveTwoTierStationElevationM` from `mgm-dem-repair.ts`),
+ *    while preserving center-level DEM locks (`94601 -> 581 m`, `94609 -> 1117 m`) and valid
+ *    unborrowed raw elevations when `stationOverrides` are omitted.
+ */
 function sanitizeStationElevationM(params: {
   provinceMeta: CanonicalProvinceMgmMeta;
   sondurumIstNo: number;
@@ -924,8 +1231,10 @@ function sanitizeStationElevationM(params: {
   lat: number;
   lon: number;
   ilce: string;
+  isIntraProvinceBorrowed?: boolean;
+  sourceKind?: "MGM_ILILCESI" | "MGM_KAR_OMGI";
   demElevationResolver?: DemElevationResolverHook;
-  override?: ProvinceStationOverride;
+  override?: ExtendedProvinceStationOverride;
 }): number {
   if (params.override && Number.isFinite(params.override.demElevationM)) {
     return Math.round(params.override.demElevationM);
@@ -943,11 +1252,58 @@ function sanitizeStationElevationM(params: {
     }
   }
 
-  const builtinFix =
-    BUILTIN_MGM_ZERO_ELEVATION_DEM_M[params.sondurumIstNo] ??
-    BUILTIN_MGM_ZERO_ELEVATION_DEM_M[params.merkezId];
-  if (builtinFix !== undefined && params.rawElevationM <= 2) {
-    return builtinFix;
+  const hasValidIstNo = Number.isFinite(params.sondurumIstNo) && params.sondurumIstNo > 0;
+  const hasPositiveRaw = Number.isFinite(params.rawElevationM) && params.rawElevationM > 2;
+
+  if (!hasPositiveRaw || params.sourceKind === "MGM_KAR_OMGI" || params.isIntraProvinceBorrowed) {
+    if (
+      params.sourceKind !== "MGM_KAR_OMGI" &&
+      !hasPositiveRaw &&
+      (params.merkezId === 94601 || params.merkezId === 94609)
+    ) {
+      const centerLock =
+        MGM_CENTER_DEM_BY_MERKEZ_ID[params.merkezId] ??
+        BUILTIN_MGM_ZERO_ELEVATION_DEM_M[params.merkezId];
+      if (centerLock !== undefined) return centerLock;
+    }
+
+    if (hasValidIstNo) {
+      const twoTier = resolveTwoTierStationElevationM({
+        rawElevM: params.rawElevationM,
+        sondurumIstNo: params.sondurumIstNo,
+        merkezId: params.merkezId
+      });
+      if (twoTier.source !== "fallback_zero" && twoTier.elevationM > 0) {
+        return twoTier.elevationM;
+      }
+      if (twoTier.source !== "fallback_zero" && params.provinceMeta.isCoastalOrMajorLake) {
+        return twoTier.elevationM;
+      }
+    }
+
+    const builtinFix =
+      BUILTIN_MGM_ZERO_ELEVATION_DEM_M[params.sondurumIstNo] ??
+      BUILTIN_MGM_ZERO_ELEVATION_DEM_M[params.merkezId];
+    if (builtinFix !== undefined) {
+      return builtinFix;
+    }
+  } else if (
+    hasValidIstNo &&
+    STATIC_MGM_ISTNO_OWNER_PROVINCE[params.sondurumIstNo] === params.provinceMeta.provinceCode
+  ) {
+    // When rawElevationM > 2 on an authentic station of this province, repair severe (>= 80 m)
+    // municipal-hall vs physical-sensor altitude mismatches via Tier-1 GLO-90 DEM.
+    const twoTier = resolveTwoTierStationElevationM({
+      rawElevM: params.rawElevationM,
+      sondurumIstNo: params.sondurumIstNo,
+      merkezId: params.merkezId
+    });
+    if (
+      twoTier.source === "istno_dem" &&
+      Math.abs(twoTier.elevationM - params.rawElevationM) >= 80
+    ) {
+      return twoTier.elevationM;
+    }
   }
 
   if (Number.isFinite(params.rawElevationM) && params.rawElevationM > 0) {
@@ -963,33 +1319,42 @@ function sanitizeStationElevationM(params: {
 
 function inferStationRoleAndZone(params: {
   provinceMeta: CanonicalProvinceMgmMeta;
+  sondurumIstNo: number;
   ilce: string;
   elevationM: number;
   baseFloorElevM: number;
   isPrimaryCenter: boolean;
   sourceKind: "MGM_ILILCESI" | "MGM_KAR_OMGI";
-  override?: ProvinceStationOverride;
+  override?: ExtendedProvinceStationOverride;
 }): {
   stratumRole: VerticalStratumRole;
   zone: ProvinceZoneKind;
   subBasinId: string;
   urbanFraction: number;
   coldPoolSusceptibility: number;
+  isAirport: boolean;
 } {
-  const nameUpper = params.ilce.toLocaleUpperCase("tr-TR");
   const relElevM = params.elevationM - params.baseFloorElevM;
-  const isSummitOrSkiName = /KAYAK|ZİRVE|ZIRVE|DAĞ|DAGI|YAYLA|GEÇİT|GECIT|TEPE/i.test(nameUpper);
-  const isCoastalOrGapName =
-    /LİMAN|LIMAN|FENER|İSKELE|ISKELE|SAHİL|SAHIL|BOĞAZ|BOGAZ|ADALAR|ADA|KÖRFEZ|KORFEZ|HAVALİMAN|HAVALIMAN|MEYDAN/i.test(
-      nameUpper
-    );
+  const semantic = classifyMgmStationSemanticRole(params.ilce, params.sondurumIstNo);
+  const overrideRoleLc = params.override?.microclimateRole?.toLowerCase() ?? "";
+
+  const isSummitByTokens =
+    semantic.isAlwaysSummit ||
+    (semantic.hasReliefSummitWord && (params.elevationM >= 900 || relElevM >= 300)) ||
+    overrideRoleLc === "summit" ||
+    overrideRoleLc === "alpine";
+
+  const isCoastalAirport =
+    semantic.isAirport &&
+    params.provinceMeta.isCoastalOrMajorLake &&
+    params.elevationM <= 80;
 
   let stratumRole: VerticalStratumRole = "basin_floor";
   if (params.override?.verticalStratumRole) {
     stratumRole = params.override.verticalStratumRole;
   } else if (
     params.sourceKind === "MGM_KAR_OMGI" ||
-    isSummitOrSkiName ||
+    isSummitByTokens ||
     relElevM >= 1200 ||
     params.elevationM >= 2150
   ) {
@@ -997,7 +1362,10 @@ function inferStationRoleAndZone(params: {
   } else if (relElevM >= 400 && relElevM < 1200) {
     stratumRole = "mid_slope";
   } else if (
-    isCoastalOrGapName ||
+    semantic.isCoastalOrGap ||
+    isCoastalAirport ||
+    overrideRoleLc === "coast" ||
+    overrideRoleLc === "coastal" ||
     (params.provinceMeta.isCoastalOrMajorLake &&
       params.elevationM <= 45 &&
       !params.isPrimaryCenter)
@@ -1013,10 +1381,13 @@ function inferStationRoleAndZone(params: {
   } else if (
     params.provinceMeta.isCoastalOrMajorLake &&
     params.elevationM <= 65 &&
-    !/HAVALİMAN|HAVALIMAN/.test(nameUpper)
+    !semantic.isAirport
   ) {
     zone = "coastal_marine";
-  } else if (/HAVALİMAN|HAVALIMAN|OVA/.test(nameUpper) && !params.isPrimaryCenter) {
+  } else if (
+    (semantic.isAirport || semantic.isPlainBasin || overrideRoleLc === "frost_basin") &&
+    !params.isPrimaryCenter
+  ) {
     zone = "rural_closed_basin";
   } else if (params.elevationM >= 850) {
     zone = "high_plateau";
@@ -1053,7 +1424,8 @@ function inferStationRoleAndZone(params: {
     zone,
     subBasinId,
     urbanFraction,
-    coldPoolSusceptibility
+    coldPoolSusceptibility,
+    isAirport: semantic.isAirport
   };
 }
 
@@ -1067,8 +1439,53 @@ function computePercentile(sortedNums: readonly number[], p: number): number {
 }
 
 // ============================================================================
-// 3. Per-Province 12h `ililcesi` Registry + Deduplication (`getProvinceMgmCenters`)
+// 3. Per-Province 12h `ililcesi` Registry + Pre-Gate Overrides (`getProvinceMgmCenters`)
 // ============================================================================
+
+async function fetchRawIlilcesiCenters(
+  provinceCode: TrProvinceCode,
+  nowMs: number,
+  timeoutMs: number
+): Promise<readonly Record<string, unknown>[] | null> {
+  const hit = cachedRawIlilcesiCenters.get(provinceCode);
+  if (hit && hit.expiresAtMs > nowMs) {
+    return hit.rawRows;
+  }
+
+  let pending = inFlightRawIlilcesiCenters.get(provinceCode);
+  if (!pending) {
+    const canonicalIl = resolveCanonicalMgmProvinceName(provinceCode);
+    const url = `https://servis.mgm.gov.tr/web/merkezler/ililcesi?il=${encodeURIComponent(canonicalIl)}`;
+    pending = (async (): Promise<readonly Record<string, unknown>[] | null> => {
+      try {
+        const raw = await mgmFetchJson<Array<Record<string, unknown>>>(url, timeoutMs);
+        if (Array.isArray(raw)) {
+          const frozenRows = Object.freeze(raw.map((r) => Object.freeze({ ...r })));
+          if (frozenRows.length > 0) {
+            cachedRawIlilcesiCenters.set(provinceCode, {
+              expiresAtMs: nowMs + PROVINCE_CENTERS_CACHE_TTL_MS,
+              rawRows: frozenRows
+            });
+          } else {
+            cachedRawIlilcesiCenters.set(provinceCode, {
+              expiresAtMs: nowMs + STATION_OBS_NEGATIVE_TTL_MS,
+              rawRows: frozenRows
+            });
+          }
+          return frozenRows;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        inFlightRawIlilcesiCenters.delete(provinceCode);
+      }
+    })();
+    inFlightRawIlilcesiCenters.set(provinceCode, pending);
+  }
+
+  return pending;
+}
 
 export async function getProvinceMgmCenters(
   provinceCode: TrProvinceCode,
@@ -1076,28 +1493,22 @@ export async function getProvinceMgmCenters(
 ): Promise<ReadonlyArray<VerifiedMgmProvinceCenter>> {
   const provinceMeta = assertNationalNonBursaProvince(provinceCode);
   const nowMs = opts?.nowMs ?? Date.now();
-  const hasCustomGeoHooks = Boolean(
-    opts?.pointInProvinceFn || opts?.demElevationResolver || opts?.stationOverrides
+  const hasCustomFunctionHooks = Boolean(
+    opts?.pointInProvinceFn || opts?.demElevationResolver
   );
+  const centersCacheKey = `${provinceCode}|ov:${buildStationOverridesSignature(opts?.stationOverrides)}`;
 
-  if (!hasCustomGeoHooks) {
-    const hit = cachedProvinceCenters.get(provinceCode);
+  if (!hasCustomFunctionHooks) {
+    const hit = cachedProvinceCenters.get(centersCacheKey);
     if (hit && hit.expiresAtMs > nowMs) {
       return Object.freeze(cloneVerifiedCenters(hit.centers));
     }
   }
 
-  const runFetch = async (): Promise<readonly VerifiedMgmProvinceCenter[]> => {
+  const runBuild = async (): Promise<readonly VerifiedMgmProvinceCenter[]> => {
     const timeoutMs = opts?.timeoutMs ?? 5500;
     const canonicalIl = resolveCanonicalMgmProvinceName(provinceCode);
-    const url = `https://servis.mgm.gov.tr/web/merkezler/ililcesi?il=${encodeURIComponent(canonicalIl)}`;
-
-    let rawCenters: Array<Record<string, unknown>> | null = null;
-    try {
-      rawCenters = await mgmFetchJson<Array<Record<string, unknown>>>(url, timeoutMs);
-    } catch {
-      rawCenters = null;
-    }
+    const rawCenters = await fetchRawIlilcesiCenters(provinceCode, nowMs, timeoutMs);
 
     interface CandidateRawCenter {
       merkezId: number;
@@ -1106,6 +1517,7 @@ export async function getProvinceMgmCenters(
       saatlikTahminIstNo: number | null;
       il: string;
       ilce: string;
+      rawIlce: string;
       lat: number;
       lon: number;
       rawElevationM: number;
@@ -1113,10 +1525,11 @@ export async function getProvinceMgmCenters(
       priority: number;
       isPrimaryCenter: boolean;
       isIntraProvinceBorrowed: boolean;
-      override?: ProvinceStationOverride;
+      override?: ExtendedProvinceStationOverride;
     }
 
     const validCandidates: CandidateRawCenter[] = [];
+    const associatedDistrictsByIstNo = new Map<number, Set<string>>();
 
     if (Array.isArray(rawCenters)) {
       for (const c of rawCenters) {
@@ -1124,34 +1537,49 @@ export async function getProvinceMgmCenters(
         const sondurumIstNo = Number(c.sondurumIstNo || c.saatlikTahminIstNo);
         const gunlukTahminIstNo = Number(c.gunlukTahminIstNo || merkezId);
         const saatlikRaw = Number(c.saatlikTahminIstNo);
-        const lat = Number(c.enlem);
-        const lon = Number(c.boylam);
+        const rawLat = Number(c.enlem);
+        const rawLon = Number(c.boylam);
         const rawElevationM = Number(c.yukseklik ?? 0);
         const priority = Number(c.oncelik ?? 0);
         const il = typeof c.il === "string" ? c.il.normalize("NFC").trim() : canonicalIl;
-        const ilce = typeof c.ilce === "string" ? c.ilce.normalize("NFC").trim() : "Merkez";
+        const rawIlce = typeof c.ilce === "string" ? c.ilce.normalize("NFC").trim() : "Merkez";
 
         if (!Number.isFinite(merkezId) || !Number.isFinite(sondurumIstNo) || sondurumIstNo <= 0) {
           continue;
         }
 
+        // Apply `stationOverrides` BEFORE Gate-3 (`verifyMgmStationOwnership`) so corrected coastal/peninsula
+        // coordinates are never falsely rejected by polygon boundaries!
+        const override =
+          opts?.stationOverrides?.[String(sondurumIstNo)] ??
+          opts?.stationOverrides?.[String(merkezId)];
+        const effLat =
+          override?.lat !== undefined && Number.isFinite(override.lat) ? override.lat : rawLat;
+        const effLon =
+          override?.lon !== undefined && Number.isFinite(override.lon) ? override.lon : rawLon;
+
         const ownership = verifyMgmStationOwnership({
           targetProvinceCode: provinceCode,
           rawIlPlaka: c.ilPlaka,
           rawIl: il,
+          merkezId,
           sondurumIstNo,
           aciklama: c.aciklama,
-          lat,
-          lon,
+          lat: effLat,
+          lon: effLon,
           pointInProvinceFn: opts?.pointInProvinceFn
         });
         if (!ownership.accepted) continue;
 
-        const override =
-          opts?.stationOverrides?.[String(sondurumIstNo)] ??
-          opts?.stationOverrides?.[String(merkezId)];
-        const effLat = override?.lat ?? lat;
-        const effLon = override?.lon ?? lon;
+        let assocSet = associatedDistrictsByIstNo.get(sondurumIstNo);
+        if (!assocSet) {
+          assocSet = new Set<string>();
+          associatedDistrictsByIstNo.set(sondurumIstNo, assocSet);
+        }
+        assocSet.add(rawIlce);
+        if (override?.nameTr) {
+          assocSet.add(override.nameTr.normalize("NFC"));
+        }
 
         const sanitizedElevM = sanitizeStationElevationM({
           provinceMeta,
@@ -1160,7 +1588,9 @@ export async function getProvinceMgmCenters(
           rawElevationM,
           lat: effLat,
           lon: effLon,
-          ilce,
+          ilce: rawIlce,
+          isIntraProvinceBorrowed: ownership.isIntraProvinceBorrowed,
+          sourceKind: "MGM_ILILCESI",
           demElevationResolver: opts?.demElevationResolver,
           override
         });
@@ -1177,7 +1607,8 @@ export async function getProvinceMgmCenters(
           saatlikTahminIstNo:
             Number.isFinite(saatlikRaw) && saatlikRaw > 0 ? saatlikRaw : null,
           il,
-          ilce: override?.nameTr ? override.nameTr.normalize("NFC") : ilce,
+          ilce: override?.nameTr ? override.nameTr.normalize("NFC") : rawIlce,
+          rawIlce,
           lat: effLat,
           lon: effLon,
           rawElevationM,
@@ -1231,6 +1662,7 @@ export async function getProvinceMgmCenters(
     const finalized: VerifiedMgmProvinceCenter[] = dedupedList.map((c) => {
       const meta = inferStationRoleAndZone({
         provinceMeta,
+        sondurumIstNo: c.sondurumIstNo,
         ilce: c.ilce,
         elevationM: c.sanitizedElevM,
         baseFloorElevM,
@@ -1238,6 +1670,7 @@ export async function getProvinceMgmCenters(
         sourceKind: "MGM_ILILCESI",
         override: c.override
       });
+      const assoc = associatedDistrictsByIstNo.get(c.sondurumIstNo);
       return Object.freeze({
         provinceCode,
         plateNumber: provinceMeta.plateNumber,
@@ -1260,13 +1693,18 @@ export async function getProvinceMgmCenters(
         urbanFraction: meta.urbanFraction,
         coldPoolSusceptibility: meta.coldPoolSusceptibility,
         sourceKind: "MGM_ILILCESI",
-        preReportedSnowDepthCm: null
+        preReportedSnowDepthCm: null,
+        barrierGroup: c.override?.barrierGroup,
+        microclimateRole: c.override?.microclimateRole,
+        excludeFromCenterHeadline: c.override?.excludeFromCenterHeadline,
+        isAirport: meta.isAirport,
+        associatedDistricts: assoc ? Object.freeze(Array.from(assoc)) : undefined
       });
     });
 
     const frozen = Object.freeze(finalized);
-    if (!hasCustomGeoHooks && frozen.length > 0) {
-      cachedProvinceCenters.set(provinceCode, {
+    if (!hasCustomFunctionHooks && frozen.length > 0) {
+      cachedProvinceCenters.set(centersCacheKey, {
         expiresAtMs: (opts?.nowMs ?? Date.now()) + PROVINCE_CENTERS_CACHE_TTL_MS,
         centers: frozen
       });
@@ -1274,73 +1712,203 @@ export async function getProvinceMgmCenters(
     return frozen;
   };
 
-  if (hasCustomGeoHooks) {
-    const direct = await runFetch();
-    return Object.freeze(cloneVerifiedCenters(direct));
+  if (hasCustomFunctionHooks) {
+    const built = await runBuild();
+    return Object.freeze(cloneVerifiedCenters(built));
   }
 
-  let pending = inFlightProvinceCenters.get(provinceCode);
+  let pending = inFlightProvinceCenters.get(centersCacheKey);
   if (!pending) {
-    pending = runFetch().finally(() => {
-      inFlightProvinceCenters.delete(provinceCode);
+    pending = runBuild().finally(() => {
+      inFlightProvinceCenters.delete(centersCacheKey);
     });
-    inFlightProvinceCenters.set(provinceCode, pending);
+    inFlightProvinceCenters.set(centersCacheKey, pending);
   }
   const res = await pending;
   return Object.freeze(cloneVerifiedCenters(res));
 }
 
 // ============================================================================
-// 4. `5 + 3 + 2 + 2` Stratified Top-12 Smart Station Selector
+// 4. `11 + 1` Canonical Core + Pinned Target District Smart Selector
 // ============================================================================
 
-export function selectStratifiedTop12Stations(params: {
+export function resolvePinnedTargetStation(params: {
   candidates: readonly VerifiedMgmProvinceCenter[];
-  targetLat: number;
-  targetLon: number;
-  targetElevationM: number;
-  maxTotal?: number;
-}): VerifiedMgmProvinceCenter[] {
-  const maxTotal = params.maxTotal ?? MAX_PROVINCE_FANOUT_STATIONS;
-  if (params.candidates.length <= maxTotal) {
-    return [...params.candidates];
-  }
+  targetLat?: number;
+  targetLon?: number;
+  targetElevationM?: number;
+  targetDistrict?: string;
+  targetSondurumIstNo?: number;
+  maxNearestDistKm?: number;
+  maxElevDiffM?: number;
+}): VerifiedMgmProvinceCenter | null {
+  const { candidates } = params;
+  if (candidates.length === 0) return null;
 
-  const selectedIds = new Set<number>();
-  const selected: VerifiedMgmProvinceCenter[] = [];
+  const hasTargetElev =
+    typeof params.targetElevationM === "number" &&
+    Number.isFinite(params.targetElevationM);
+  const maxElevDiffM =
+    typeof params.maxElevDiffM === "number" &&
+    Number.isFinite(params.maxElevDiffM) &&
+    params.maxElevDiffM >= 0
+      ? params.maxElevDiffM
+      : PINNED_TARGET_MAX_ELEV_DIFF_M;
 
-  const scoreDistElev = (c: VerifiedMgmProvinceCenter): number => {
-    const dKm = haversineKm(params.targetLat, params.targetLon, c.lat, c.lon);
-    const dElevPenKm = Math.abs(params.targetElevationM - c.elevationM) * 0.03;
-    return dKm + dElevPenKm;
+  // Elevation shield (`|Δz| <= 450 m`): never pin a valley station onto an alpine/yayla point
+  // or a summit station onto a coastal/valley point; leave `|Δz| > 450 m` to Cressman + lapse-rate reduction.
+  const isWithinElevShield = (c: VerifiedMgmProvinceCenter): boolean => {
+    if (!hasTargetElev) return true;
+    return Math.abs((params.targetElevationM as number) - c.elevationM) <= maxElevDiffM;
   };
 
-  const addStation = (c: VerifiedMgmProvinceCenter | undefined): boolean => {
-    if (!c || selected.length >= maxTotal || selectedIds.has(c.sondurumIstNo)) {
-      return false;
+  // 1) Exact `targetSondurumIstNo` match (strictly gated by `|Δz| <= 450 m`)
+  if (
+    typeof params.targetSondurumIstNo === "number" &&
+    Number.isFinite(params.targetSondurumIstNo) &&
+    params.targetSondurumIstNo > 0
+  ) {
+    const exactById = candidates.find(
+      (c) => c.sondurumIstNo === params.targetSondurumIstNo
+    );
+    if (exactById && isWithinElevShield(exactById)) return exactById;
+  }
+
+  const hasCoord =
+    typeof params.targetLat === "number" &&
+    Number.isFinite(params.targetLat) &&
+    typeof params.targetLon === "number" &&
+    Number.isFinite(params.targetLon);
+
+  const distToTarget = (c: VerifiedMgmProvinceCenter): number =>
+    hasCoord
+      ? haversineKm(params.targetLat as number, params.targetLon as number, c.lat, c.lon)
+      : 0;
+
+  // 2) Exact normalized `targetDistrict` or intra-province associated district match (`|Δz| <= 450 m`)
+  if (params.targetDistrict && params.targetDistrict.trim().length > 0) {
+    const targetNorm = normalizeTrAsciiKey(params.targetDistrict);
+    if (targetNorm.length > 0) {
+      const directMatches = candidates.filter(
+        (c) => normalizeTrAsciiKey(c.ilce) === targetNorm && isWithinElevShield(c)
+      );
+      if (directMatches.length > 0) {
+        directMatches.sort((a, b) => distToTarget(a) - distToTarget(b));
+        return directMatches[0];
+      }
+
+      const assocMatches = candidates.filter(
+        (c) =>
+          isWithinElevShield(c) &&
+          c.associatedDistricts?.some((d) => normalizeTrAsciiKey(d) === targetNorm)
+      );
+      if (assocMatches.length > 0) {
+        assocMatches.sort((a, b) => distToTarget(a) - distToTarget(b));
+        return assocMatches[0];
+      }
+
+      const targetWords = tokenizeTrWords(params.targetDistrict).filter((w) => w.length >= 3);
+      if (targetWords.length > 0) {
+        const tokenMatches = candidates.filter((c) => {
+          if (!isWithinElevShield(c)) return false;
+          const cWords = new Set(tokenizeTrWords(c.ilce));
+          return targetWords.every((tw) => cWords.has(tw));
+        });
+        if (tokenMatches.length > 0) {
+          tokenMatches.sort((a, b) => distToTarget(a) - distToTarget(b));
+          return tokenMatches[0];
+        }
+      }
     }
-    selectedIds.add(c.sondurumIstNo);
-    selected.push(c);
-    return true;
+  }
+
+  // 3) Nearest station within <= 25 km (`PINNED_TARGET_MAX_DIST_KM`) AND `|Δz| <= 450 m`
+  if (hasCoord) {
+    const maxDistKm = params.maxNearestDistKm ?? PINNED_TARGET_MAX_DIST_KM;
+    let best: VerifiedMgmProvinceCenter | null = null;
+    let bestScore = Infinity;
+    for (const c of candidates) {
+      if (!isWithinElevShield(c)) continue;
+      const dKm = haversineKm(params.targetLat as number, params.targetLon as number, c.lat, c.lon);
+      if (dKm > maxDistKm) continue;
+      const dElevPenKm = hasTargetElev
+        ? Math.abs((params.targetElevationM as number) - c.elevationM) * 0.025
+        : 0;
+      const score = dKm + dElevPenKm;
+      if (score < bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    if (best) return best;
+  }
+
+  return null;
+}
+
+/**
+ * Selects `11` province-wide canonical stratified core stations (`4` floor + `3` coastal/gap +
+ * `2` mid-slope + `2` alpine/snow, anchored deterministically to the province's canonical primary
+ * center so multi-district requests reuse the same 11 cached stations) PLUS `+1` pinned target
+ * district station (`targetSondurumIstNo`, `targetDistrict`, or nearest `<= 25 km` station).
+ */
+export function selectCanonical11Plus1Stations(params: {
+  candidates: readonly VerifiedMgmProvinceCenter[];
+  targetLat?: number;
+  targetLon?: number;
+  targetElevationM?: number;
+  targetDistrict?: string;
+  targetSondurumIstNo?: number;
+  maxTotal?: number;
+}): {
+  selected: VerifiedMgmProvinceCenter[];
+  pinnedStation: VerifiedMgmProvinceCenter | null;
+} {
+  const maxTotal = params.maxTotal ?? MAX_PROVINCE_FANOUT_STATIONS;
+  const pinnedStation = resolvePinnedTargetStation({
+    candidates: params.candidates,
+    targetLat: params.targetLat,
+    targetLon: params.targetLon,
+    targetElevationM: params.targetElevationM,
+    targetDistrict: params.targetDistrict,
+    targetSondurumIstNo: params.targetSondurumIstNo
+  });
+
+  if (params.candidates.length <= maxTotal) {
+    return {
+      selected: [...params.candidates],
+      pinnedStation
+    };
+  }
+
+  const primary =
+    params.candidates.find((c) => c.isPrimaryCenter) ?? params.candidates[0];
+  const refLat = primary.lat;
+  const refLon = primary.lon;
+  const refElevM = primary.elevationM;
+
+  const scoreCanonical = (c: VerifiedMgmProvinceCenter): number => {
+    const dKm = haversineKm(refLat, refLon, c.lat, c.lon);
+    const dElevPenKm = Math.abs(refElevM - c.elevationM) * 0.03;
+    return dKm + dElevPenKm + c.sondurumIstNo * 1e-7;
   };
 
   const floorPool = params.candidates
     .filter((c) => c.stratumRole === "basin_floor")
-    .sort((a, b) => scoreDistElev(a) - scoreDistElev(b));
+    .sort((a, b) => scoreCanonical(a) - scoreCanonical(b));
 
   const coastalOrGapPool = params.candidates
     .filter((c) => c.stratumRole === "coastal_or_gap")
-    .sort((a, b) => scoreDistElev(a) - scoreDistElev(b));
+    .sort((a, b) => scoreCanonical(a) - scoreCanonical(b));
 
   const midSlopePool = params.candidates
     .filter((c) => c.stratumRole === "mid_slope")
     .sort(
       (a, b) =>
-        haversineKm(params.targetLat, params.targetLon, a.lat, a.lon) -
-        haversineKm(params.targetLat, params.targetLon, b.lat, b.lon)
+        haversineKm(refLat, refLon, a.lat, a.lon) -
+        haversineKm(refLat, refLon, b.lat, b.lon)
     );
 
-  // Alpine / snow OMGI pool: prioritize active snow-reporting stations & highest physical peaks!
   const alpinePool = params.candidates
     .filter((c) => c.stratumRole === "alpine_snow")
     .sort((a, b) => {
@@ -1349,62 +1917,259 @@ export function selectStratifiedTop12Stations(params: {
       if (bSnow !== aSnow) return bSnow - aSnow;
       if (Math.abs(b.elevationM - a.elevationM) >= 80) return b.elevationM - a.elevationM;
       return (
-        haversineKm(params.targetLat, params.targetLon, a.lat, a.lon) -
-        haversineKm(params.targetLat, params.targetLon, b.lat, b.lon)
+        haversineKm(refLat, refLon, a.lat, a.lon) -
+        haversineKm(refLat, refLon, b.lat, b.lon)
       );
     });
 
-  // Bucket 1 (Quota = 5): Canonical primary center + 4 nearest basin_floor / district stations
-  const primary = params.candidates.find((c) => c.isPrimaryCenter);
-  if (primary) addStation(primary);
+  const coreQuota = Math.max(1, maxTotal - 1); // 11 canonical core stations when maxTotal = 12
+  const selectedIds = new Set<number>();
+  const selected: VerifiedMgmProvinceCenter[] = [];
+
+  const addCore = (c: VerifiedMgmProvinceCenter | undefined): boolean => {
+    if (!c || selected.length >= coreQuota || selectedIds.has(c.sondurumIstNo)) {
+      return false;
+    }
+    selectedIds.add(c.sondurumIstNo);
+    selected.push(c);
+    return true;
+  };
+
+  const floorQuota = Math.min(4, coreQuota);
+  addCore(primary);
   for (const c of floorPool) {
-    if (selected.length >= 5) break;
-    addStation(c);
+    if (selected.length >= floorQuota) break;
+    addCore(c);
   }
 
-  // Bucket 2 (Quota = 3): Coastal / Gap / Sub-basin diversity stations
   let addedCoastal = 0;
   for (const c of coastalOrGapPool) {
-    if (addedCoastal >= 3 || selected.length >= maxTotal) break;
-    if (addStation(c)) addedCoastal++;
+    if (addedCoastal >= 3 || selected.length >= coreQuota) break;
+    if (addCore(c)) addedCoastal++;
   }
 
-  // Bucket 3 (Quota = 2): Mid-slope (400-1200m above floor) lapse anchors
   let addedMid = 0;
   for (const c of midSlopePool) {
-    if (addedMid >= 2 || selected.length >= maxTotal) break;
-    if (addStation(c)) addedMid++;
+    if (addedMid >= 2 || selected.length >= coreQuota) break;
+    if (addCore(c)) addedMid++;
   }
 
-  // Bucket 4 (Quota = 2): Highest Alpine / `/sondurumlar/kar` snow stations
   let addedAlpine = 0;
   for (const c of alpinePool) {
-    if (addedAlpine >= 2 || selected.length >= maxTotal) break;
-    if (addStation(c)) addedAlpine++;
+    if (addedAlpine >= 2 || selected.length >= coreQuota) break;
+    if (addCore(c)) addedAlpine++;
   }
-  // If fewer than 2 explicit `alpine_snow` stations exist, ensure top elevated stations in the province aren't dropped!
-  if (addedAlpine < 2 && selected.length < maxTotal) {
+  if (addedAlpine < 2 && selected.length < coreQuota) {
     const byHighestElev = [...params.candidates].sort((a, b) => b.elevationM - a.elevationM);
     for (const hi of byHighestElev) {
-      if (addedAlpine >= 2 || selected.length >= maxTotal) break;
-      if (hi.elevationM >= params.targetElevationM + 300 && addStation(hi)) {
+      if (addedAlpine >= 2 || selected.length >= coreQuota) break;
+      if (hi.elevationM >= refElevM + 300 && addCore(hi)) {
         addedAlpine++;
       }
     }
   }
 
-  // Backfill remaining slots up to 12 with nearest unselected stations to target
+  const canonicalRemaining = [...params.candidates].sort(
+    (a, b) => scoreCanonical(a) - scoreCanonical(b)
+  );
+  for (const rem of canonicalRemaining) {
+    if (selected.length >= coreQuota) break;
+    addCore(rem);
+  }
+
+  // Slot 12 (`+1`): Guarantee pinned target district station if not already in canonical core-11!
+  if (
+    pinnedStation &&
+    selected.length < maxTotal &&
+    !selectedIds.has(pinnedStation.sondurumIstNo)
+  ) {
+    selectedIds.add(pinnedStation.sondurumIstNo);
+    selected.push(pinnedStation);
+  }
+
+  // If pinned station was already inside core-11 (or none matched <= 25 km), fill remaining slot canonically
   if (selected.length < maxTotal) {
-    const remainingByProximity = [...params.candidates].sort(
-      (a, b) => scoreDistElev(a) - scoreDistElev(b)
-    );
-    for (const rem of remainingByProximity) {
+    for (const rem of canonicalRemaining) {
       if (selected.length >= maxTotal) break;
-      addStation(rem);
+      if (!selectedIds.has(rem.sondurumIstNo)) {
+        selectedIds.add(rem.sondurumIstNo);
+        selected.push(rem);
+      }
     }
   }
 
-  return selected;
+  return { selected, pinnedStation };
+}
+
+export function selectStratifiedTop12Stations(params: {
+  candidates: readonly VerifiedMgmProvinceCenter[];
+  targetLat: number;
+  targetLon: number;
+  targetElevationM: number;
+  targetDistrict?: string;
+  targetSondurumIstNo?: number;
+  maxTotal?: number;
+}): VerifiedMgmProvinceCenter[] {
+  return selectCanonical11Plus1Stations(params).selected;
+}
+
+// ============================================================================
+// 4B. Hourly (`saatlikTahminIstNo`) Station Coordinate & Elevation Resolver
+// ============================================================================
+
+interface ResolvedSaatlikStationMeta {
+  readonly saatlikIstNo: number;
+  readonly saatlikStationIstNo: number;
+  readonly saatlikStationLat: number | null;
+  readonly saatlikStationLon: number | null;
+  readonly saatlikStationElevM: number | null;
+  readonly bestDistrictCenter: VerifiedMgmProvinceCenter | null;
+}
+
+function resolveSaatlikAndDistrictMetadata(params: {
+  provinceMeta: CanonicalProvinceMgmMeta;
+  centers: readonly VerifiedMgmProvinceCenter[];
+  targetLat: number;
+  targetLon: number;
+  targetElevationM: number;
+  targetDistrict?: string;
+  targetSondurumIstNo?: number;
+  targetSaatlikIstNo?: number;
+  stationOverrides?: Readonly<Record<string, ExtendedProvinceStationOverride>>;
+}): ResolvedSaatlikStationMeta {
+  const { provinceMeta, centers, targetLat, targetLon, targetElevationM } = params;
+  const primaryCenter = centers.find((c) => c.isPrimaryCenter) ?? centers[0] ?? null;
+
+  // 1) Resolve best target district center
+  let bestCenter: VerifiedMgmProvinceCenter | null = null;
+  if (
+    typeof params.targetSondurumIstNo === "number" &&
+    Number.isFinite(params.targetSondurumIstNo) &&
+    params.targetSondurumIstNo > 0
+  ) {
+    bestCenter =
+      centers.find((c) => c.sondurumIstNo === params.targetSondurumIstNo) ?? null;
+  }
+  if (!bestCenter && params.targetDistrict && params.targetDistrict.trim().length > 0) {
+    const distNorm = normalizeTrAsciiKey(params.targetDistrict);
+    if (distNorm.length > 0) {
+      bestCenter =
+        centers.find((c) => normalizeTrAsciiKey(c.ilce) === distNorm) ??
+        centers.find((c) =>
+          c.associatedDistricts?.some((d) => normalizeTrAsciiKey(d) === distNorm)
+        ) ??
+        null;
+    }
+  }
+  if (!bestCenter) {
+    let bestScore = Infinity;
+    for (const c of centers) {
+      const dKm = haversineKm(targetLat, targetLon, c.lat, c.lon);
+      const elevPenKm = Math.abs(targetElevationM - c.elevationM) * 0.035;
+      const score = dKm + elevPenKm;
+      if (score < bestScore) {
+        bestScore = score;
+        bestCenter = c;
+      }
+    }
+    if (!bestCenter) bestCenter = primaryCenter;
+  }
+
+  // 2) Resolve `saatlikIstNo` (explicit valid `targetSaatlikIstNo` -> `bestCenter.saatlikTahminIstNo` -> nearest hourly center -> primary)
+  let saatlikIstNo: number | null = null;
+  if (
+    typeof params.targetSaatlikIstNo === "number" &&
+    Number.isFinite(params.targetSaatlikIstNo) &&
+    params.targetSaatlikIstNo > 0
+  ) {
+    const crossOwner = KNOWN_CROSS_PROVINCE_STATION_OWNERS[params.targetSaatlikIstNo];
+    const staticOwner = STATIC_MGM_ISTNO_OWNER_PROVINCE[params.targetSaatlikIstNo];
+    if (
+      (!crossOwner || crossOwner === provinceMeta.provinceCode) &&
+      (!staticOwner || staticOwner === provinceMeta.provinceCode)
+    ) {
+      saatlikIstNo = params.targetSaatlikIstNo;
+    }
+  }
+
+  if (saatlikIstNo === null) {
+    saatlikIstNo = bestCenter?.saatlikTahminIstNo ?? null;
+  }
+  if (saatlikIstNo === null) {
+    const withHourly = centers
+      .filter((c) => c.saatlikTahminIstNo !== null && c.saatlikTahminIstNo > 0)
+      .sort((a, b) => {
+        const dA =
+          haversineKm(targetLat, targetLon, a.lat, a.lon) +
+          Math.abs(targetElevationM - a.elevationM) * 0.025;
+        const dB =
+          haversineKm(targetLat, targetLon, b.lat, b.lon) +
+          Math.abs(targetElevationM - b.elevationM) * 0.025;
+        return dA - dB;
+      });
+    saatlikIstNo =
+      withHourly[0]?.saatlikTahminIstNo ??
+      primaryCenter?.saatlikTahminIstNo ??
+      provinceMeta.primarySaatlikIstNo;
+  }
+
+  // 3) Resolve physical coordinates & GLO-90 DEM elevation of `saatlikIstNo`
+  const ov = params.stationOverrides?.[String(saatlikIstNo)];
+  const exactSondurumMatch =
+    centers.find((c) => c.sondurumIstNo === saatlikIstNo && !c.isIntraProvinceBorrowed) ??
+    centers.find((c) => c.sondurumIstNo === saatlikIstNo) ??
+    null;
+
+  const hourlyCarrierMatches = centers.filter((c) => c.saatlikTahminIstNo === saatlikIstNo);
+  const bestHourlyCarrier =
+    hourlyCarrierMatches.find((c) => c.isPrimaryCenter) ??
+    hourlyCarrierMatches.find((c) => !c.isIntraProvinceBorrowed) ??
+    hourlyCarrierMatches[0] ??
+    null;
+
+  const matchedCenter = exactSondurumMatch ?? bestHourlyCarrier ?? primaryCenter;
+
+  const saatlikStationLat =
+    ov?.lat !== undefined && Number.isFinite(ov.lat)
+      ? ov.lat
+      : matchedCenter
+        ? matchedCenter.lat
+        : null;
+  const saatlikStationLon =
+    ov?.lon !== undefined && Number.isFinite(ov.lon)
+      ? ov.lon
+      : matchedCenter
+        ? matchedCenter.lon
+        : null;
+
+  let saatlikStationElevM: number | null = null;
+  if (ov && Number.isFinite(ov.demElevationM)) {
+    saatlikStationElevM = Math.round(ov.demElevationM);
+  } else if (exactSondurumMatch) {
+    saatlikStationElevM = exactSondurumMatch.elevationM;
+  } else {
+    const twoTier = resolveTwoTierStationElevationM({
+      rawElevM: null,
+      sondurumIstNo: saatlikIstNo,
+      merkezId: matchedCenter?.merkezId ?? provinceMeta.primaryMerkezId
+    });
+    if (twoTier.source === "istno_dem" || twoTier.source === "merkez_dem") {
+      saatlikStationElevM = twoTier.elevationM;
+    } else if (matchedCenter) {
+      saatlikStationElevM = matchedCenter.elevationM;
+    } else {
+      saatlikStationElevM = provinceMeta.defaultElevationM;
+    }
+  }
+
+  return {
+    saatlikIstNo,
+    saatlikStationIstNo: saatlikIstNo,
+    saatlikStationLat,
+    saatlikStationLon,
+    saatlikStationElevM,
+    bestDistrictCenter: bestCenter
+  };
 }
 
 // ============================================================================
@@ -1803,20 +2568,23 @@ export function runNationalObservationQC(
 }
 
 // ============================================================================
-// 6. Per-Station Singleflight Fetcher & `fetchProvinceMgmMesh` (TTL = 5m)
+// 6. Stage-1 Province Station Observation Cache (5m Positive / 20s Negative TTL)
+//    & Stage-2 `fetchProvinceMgmMesh` (`11+1` Dynamic District Pinning)
 // ============================================================================
 
 async function fetchSingleMgmSondurumRow(
+  provinceCode: TrProvinceCode,
   istNo: number,
   nowMs: number,
   timeoutMs: number
 ): Promise<Record<string, unknown> | null> {
-  const cached = cachedStationObservations.get(istNo);
+  const obsKey = `${provinceCode}:${istNo}`;
+  const cached = cachedStationObservations.get(obsKey);
   if (cached && cached.expiresAtMs > nowMs) {
     return cached.row ? { ...cached.row } : null;
   }
 
-  let pending = inFlightStationObservations.get(istNo);
+  let pending = inFlightStationObservations.get(obsKey);
   if (!pending) {
     pending = (async (): Promise<Record<string, unknown> | null> => {
       try {
@@ -1824,19 +2592,36 @@ async function fetchSingleMgmSondurumRow(
           `https://servis.mgm.gov.tr/web/sondurumlar?istno=${istNo}`,
           timeoutMs
         );
-        const row = Array.isArray(arr) && arr.length > 0 && arr[0] ? arr[0] : null;
-        cachedStationObservations.set(istNo, {
-          expiresAtMs: nowMs + PROVINCE_MESH_CACHE_TTL_MS,
-          row: row ? Object.freeze({ ...row }) : null
+        const row =
+          Array.isArray(arr) && arr.length > 0 && arr[0] && Object.keys(arr[0]).length > 0
+            ? arr[0]
+            : null;
+        if (row) {
+          cachedStationObservations.set(obsKey, {
+            expiresAtMs: nowMs + STATION_OBS_POSITIVE_TTL_MS,
+            row: Object.freeze({ ...row }),
+            isPositive: true
+          });
+          return row;
+        }
+        cachedStationObservations.set(obsKey, {
+          expiresAtMs: nowMs + STATION_OBS_NEGATIVE_TTL_MS,
+          row: null,
+          isPositive: false
         });
-        return row;
+        return null;
       } catch {
+        cachedStationObservations.set(obsKey, {
+          expiresAtMs: nowMs + STATION_OBS_NEGATIVE_TTL_MS,
+          row: null,
+          isPositive: false
+        });
         return null;
       } finally {
-        inFlightStationObservations.delete(istNo);
+        inFlightStationObservations.delete(obsKey);
       }
     })();
-    inFlightStationObservations.set(istNo, pending);
+    inFlightStationObservations.set(obsKey, pending);
   }
 
   const resolved = await pending;
@@ -1869,17 +2654,22 @@ export async function fetchProvinceMgmMesh(
   const nowMs = opts?.nowMs ?? Date.now();
   const timeoutMs = opts?.timeoutMs ?? 5500;
 
-  const latGrid =
-    opts?.targetLat !== undefined ? (Math.round(opts.targetLat * 4) / 4).toFixed(2) : "CENTER";
-  const lonGrid =
-    opts?.targetLon !== undefined ? (Math.round(opts.targetLon * 4) / 4).toFixed(2) : "CENTER";
-  const meshCacheKey = `${provinceCode}:${latGrid}:${lonGrid}`;
-
-  const hasCustomHooks = Boolean(
-    opts?.pointInProvinceFn || opts?.demElevationResolver || opts?.stationOverrides
+  const hasCustomFunctionHooks = Boolean(
+    opts?.pointInProvinceFn || opts?.demElevationResolver
   );
+  const meshCacheKey = [
+    provinceCode,
+    `st:${opts?.targetSondurumIstNo ?? ""}`,
+    `hr:${opts?.targetSaatlikIstNo ?? ""}`,
+    `d:${opts?.targetDistrict ? normalizeTrAsciiKey(opts.targetDistrict) : ""}`,
+    `lat:${opts?.targetLat !== undefined ? opts.targetLat.toFixed(3) : "CENTER"}`,
+    `lon:${opts?.targetLon !== undefined ? opts.targetLon.toFixed(3) : "CENTER"}`,
+    `el:${opts?.targetElevationM !== undefined ? Math.round(opts.targetElevationM) : "DEF"}`,
+    `ng:${opts?.isNight ? 1 : 0}`,
+    `ov:${buildStationOverridesSignature(opts?.stationOverrides)}`
+  ].join("|");
 
-  if (!hasCustomHooks) {
+  if (!hasCustomFunctionHooks) {
     const hit = cachedProvinceMeshes.get(meshCacheKey);
     if (hit && hit.expiresAtMs > nowMs) {
       return cloneMeshSnapshot(hit.snapshot);
@@ -1893,7 +2683,6 @@ export async function fetchProvinceMgmMesh(
       fetchNationalMgmMarineStations({ nowMs, timeoutMs })
     ]);
 
-    // Determine target coordinates (defaults to canonical primary center if omitted)
     const primaryCenter =
       ililcesiCenters.find((c) => c.isPrimaryCenter) ?? ililcesiCenters[0];
     const targetLat = opts?.targetLat ?? primaryCenter?.lat ?? 39.0;
@@ -1901,15 +2690,18 @@ export async function fetchProvinceMgmMesh(
     const targetElevationM =
       opts?.targetElevationM ?? primaryCenter?.elevationM ?? provinceMeta.defaultElevationM;
 
-    // Filter national marine buoys strictly to target province
+    // Filter national marine buoys strictly to target province (applying stationOverrides BEFORE Gate-3!)
     const provinceMarine = nationalMarine.filter((m) => {
       if (m.provinceCode !== provinceCode) return false;
+      const ov = opts?.stationOverrides?.[String(m.istNo)];
+      const effLat = ov?.lat !== undefined && Number.isFinite(ov.lat) ? ov.lat : m.lat;
+      const effLon = ov?.lon !== undefined && Number.isFinite(ov.lon) ? ov.lon : m.lon;
       const check = verifyMgmStationOwnership({
         targetProvinceCode: provinceCode,
         rawIl: m.il,
         sondurumIstNo: m.istNo,
-        lat: m.lat,
-        lon: m.lon,
+        lat: effLat,
+        lon: effLon,
         pointInProvinceFn: opts?.pointInProvinceFn
       });
       return check.accepted;
@@ -1943,12 +2735,18 @@ export async function fetchProvinceMgmMesh(
 
     for (const snowSt of nationalSnow) {
       if (snowSt.provinceCode !== provinceCode) continue;
+      const override = opts?.stationOverrides?.[String(snowSt.istNo)];
+      const effLat =
+        override?.lat !== undefined && Number.isFinite(override.lat) ? override.lat : snowSt.lat;
+      const effLon =
+        override?.lon !== undefined && Number.isFinite(override.lon) ? override.lon : snowSt.lon;
+
       const ownership = verifyMgmStationOwnership({
         targetProvinceCode: provinceCode,
         rawIl: snowSt.il,
         sondurumIstNo: snowSt.istNo,
-        lat: snowSt.lat,
-        lon: snowSt.lon,
+        lat: effLat,
+        lon: effLon,
         pointInProvinceFn: opts?.pointInProvinceFn
       });
       if (!ownership.accepted) continue;
@@ -1967,24 +2765,38 @@ export async function fetchProvinceMgmMesh(
           })
         );
       } else {
-        const override = opts?.stationOverrides?.[String(snowSt.istNo)];
         const fallbackAlpineElev = Math.max(
           provinceMeta.defaultElevationM + 750,
           Math.min(2850, maxCenterElevM + 200)
         );
-        const resolvedElev = override?.demElevationM
-          ? Math.round(override.demElevationM)
-          : opts?.demElevationResolver
-            ? Math.round(
-                opts.demElevationResolver(
-                  snowSt.istNo,
-                  snowSt.istNo,
-                  fallbackAlpineElev,
-                  snowSt.lat,
-                  snowSt.lon
-                )
-              )
-            : fallbackAlpineElev;
+        let resolvedElev = fallbackAlpineElev;
+        let hasVerifiedSnowDem = false;
+        if (override && Number.isFinite(override.demElevationM)) {
+          resolvedElev = Math.round(override.demElevationM);
+          hasVerifiedSnowDem = true;
+        } else if (opts?.demElevationResolver) {
+          const r = opts.demElevationResolver(
+            snowSt.istNo,
+            snowSt.istNo,
+            0,
+            effLat,
+            effLon
+          );
+          if (Number.isFinite(r) && r > 0) {
+            resolvedElev = Math.round(r);
+            hasVerifiedSnowDem = true;
+          }
+        }
+        if (!hasVerifiedSnowDem) {
+          const twoTier = resolveTwoTierStationElevationM({
+            rawElevM: 0,
+            sondurumIstNo: snowSt.istNo
+          });
+          if (twoTier.source !== "fallback_zero" && twoTier.elevationM > 0) {
+            resolvedElev = twoTier.elevationM;
+            hasVerifiedSnowDem = true;
+          }
+        }
 
         byIstNo.set(
           snowSt.istNo,
@@ -1996,38 +2808,50 @@ export async function fetchProvinceMgmMesh(
             gunlukTahminIstNo: provinceMeta.primaryGunlukIstNo,
             saatlikTahminIstNo: null,
             il: snowSt.il,
-            ilce: snowSt.stationName,
-            lat: override?.lat ?? snowSt.lat,
-            lon: override?.lon ?? snowSt.lon,
+            ilce: override?.nameTr ? override.nameTr.normalize("NFC") : snowSt.stationName,
+            lat: effLat,
+            lon: effLon,
             elevationM: resolvedElev,
-            rawElevationM: resolvedElev,
+            rawElevationM: hasVerifiedSnowDem ? resolvedElev : 0,
             priority: 0,
             isPrimaryCenter: false,
             isIntraProvinceBorrowed: false,
-            stratumRole: "alpine_snow",
+            stratumRole: override?.verticalStratumRole ?? "alpine_snow",
             zone: "alpine_summit",
             subBasinId: override?.subBasinId ?? `${provinceCode}_ALPINE_SNOW`,
             urbanFraction: override?.urbanFraction ?? 0.04,
             coldPoolSusceptibility: override?.coldPoolSusceptibility ?? 0.05,
             sourceKind: "MGM_KAR_OMGI",
-            preReportedSnowDepthCm: snowSt.snowDepthCm
+            preReportedSnowDepthCm: snowSt.snowDepthCm,
+            barrierGroup: override?.barrierGroup,
+            microclimateRole: override?.microclimateRole,
+            excludeFromCenterHeadline: override?.excludeFromCenterHeadline,
+            isAirport: false,
+            associatedDistricts: snowSt.ilce ? Object.freeze([snowSt.ilce]) : undefined
           })
         );
       }
     }
 
-    // Stratified `5 + 3 + 2 + 2` Top-12 Selection (hard ceiling of 12 unique sondurumIstNo!)
-    const selectedCenters = selectStratifiedTop12Stations({
+    // Stage 2: `11` Canonical Core + `1` Pinned Target District Station (`<= 12` unique sondurumIstNo!)
+    const { selected: selectedCenters, pinnedStation } = selectCanonical11Plus1Stations({
       candidates: Array.from(byIstNo.values()),
-      targetLat,
-      targetLon,
-      targetElevationM,
+      targetLat: opts?.targetLat,
+      targetLon: opts?.targetLon,
+      targetElevationM: opts?.targetElevationM,
+      targetDistrict: opts?.targetDistrict,
+      targetSondurumIstNo: opts?.targetSondurumIstNo,
       maxTotal: MAX_PROVINCE_FANOUT_STATIONS
     });
 
     const rawRows = await Promise.all(
       selectedCenters.map(async (center): Promise<NationalRawObservation | null> => {
-        const row = await fetchSingleMgmSondurumRow(center.sondurumIstNo, nowMs, timeoutMs);
+        const row = await fetchSingleMgmSondurumRow(
+          provinceCode,
+          center.sondurumIstNo,
+          nowMs,
+          timeoutMs
+        );
         if (!row) return null;
 
         const tempC = cleanMgmNumber(row.sicaklik);
@@ -2054,10 +2878,11 @@ export async function fetchProvinceMgmMesh(
         const rowSeaC = cleanMgmNumber(row.denizSicaklik);
         const seaTempC = rowSeaC ?? marineWaterByIstNo.get(center.sondurumIstNo) ?? null;
 
-        // Refine OMGI snow station elevation hypsometrically if no explicit override/DEM hook was supplied
+        // Refine unverified synthetic OMGI snow station elevation hypsometrically only if no GLO-90 DEM or override matched
         let finalCenter = center;
         if (
           center.sourceKind === "MGM_KAR_OMGI" &&
+          center.rawElevationM <= 0 &&
           !opts?.demElevationResolver &&
           !opts?.stationOverrides?.[String(center.sondurumIstNo)]
         ) {
@@ -2111,21 +2936,38 @@ export async function fetchProvinceMgmMesh(
       wind850SpeedKt: opts?.wind850SpeedKt
     });
 
+    const saatlikMeta = resolveSaatlikAndDistrictMetadata({
+      provinceMeta,
+      centers: ililcesiCenters,
+      targetLat,
+      targetLon,
+      targetElevationM,
+      targetDistrict: opts?.targetDistrict,
+      targetSondurumIstNo: opts?.targetSondurumIstNo,
+      targetSaatlikIstNo: opts?.targetSaatlikIstNo,
+      stationOverrides: opts?.stationOverrides
+    });
+
     const acceptedCount = qcStations.filter((s) => s.qcWeight > 0).length;
     const snapshot: NationalProvinceMeshSnapshot = Object.freeze({
       provinceCode,
       provinceName: provinceMeta.mgmProvinceName,
       fetchedAtIso: new Date(nowMs).toISOString(),
       selectedStationIds: Object.freeze(selectedCenters.map((c) => c.sondurumIstNo)),
+      pinnedTargetStationId: pinnedStation?.sondurumIstNo ?? null,
       stations: Object.freeze(qcStations),
       acceptedCount,
       rejectedCount: qcStations.length - acceptedCount,
       marineStations: Object.freeze(provinceMarine),
       nearestWaterTempC,
-      verticalProfile
+      verticalProfile,
+      saatlikStationIstNo: saatlikMeta.saatlikStationIstNo,
+      saatlikStationLat: saatlikMeta.saatlikStationLat,
+      saatlikStationLon: saatlikMeta.saatlikStationLon,
+      saatlikStationElevM: saatlikMeta.saatlikStationElevM
     });
 
-    if (!hasCustomHooks) {
+    if (!hasCustomFunctionHooks) {
       cachedProvinceMeshes.set(meshCacheKey, {
         expiresAtMs: (opts?.nowMs ?? Date.now()) + PROVINCE_MESH_CACHE_TTL_MS,
         snapshot
@@ -2134,7 +2976,7 @@ export async function fetchProvinceMgmMesh(
     return snapshot;
   };
 
-  if (hasCustomHooks) {
+  if (hasCustomFunctionHooks) {
     const snap = await executeMeshPipeline();
     return cloneMeshSnapshot(snap);
   }
@@ -2153,6 +2995,7 @@ export async function fetchProvinceMgmMesh(
 
 // ============================================================================
 // 7. MGM ALARO 4.5 km Hourly (`saatlikTahminIstNo`) + District Daily (`gunlukTahminIstNo`)
+//    with Exact Hourly Station Coordinates & GLO-90 DEM Elevation Metadata
 // ============================================================================
 
 export async function fetchProvinceMgmForecasts(
@@ -2163,9 +3006,13 @@ export async function fetchProvinceMgmForecasts(
     targetLat?: number;
     targetLon?: number;
     targetElevationM?: number;
+    targetDistrict?: string;
+    targetSondurumIstNo?: number;
+    targetSaatlikIstNo?: number;
+    targetGunlukIstNo?: number;
     pointInProvinceFn?: PointInProvinceHook;
     demElevationResolver?: DemElevationResolverHook;
-    stationOverrides?: Readonly<Record<string, ProvinceStationOverride>>;
+    stationOverrides?: Readonly<Record<string, ExtendedProvinceStationOverride>>;
   }
 ): Promise<MgmProvinceForecastBundle | null> {
   const provinceMeta = assertNationalNonBursaProvince(provinceCode);
@@ -2180,37 +3027,38 @@ export async function fetchProvinceMgmForecasts(
   const targetElevM =
     opts?.targetElevationM ?? primaryCenter?.elevationM ?? provinceMeta.defaultElevationM;
 
-  let bestCenter = primaryCenter;
-  let bestScore = Infinity;
-  for (const c of centers) {
-    const dKm = haversineKm(targetLat, targetLon, c.lat, c.lon);
-    const elevPenKm = Math.abs(targetElevM - c.elevationM) * 0.035;
-    const score = dKm + elevPenKm;
-    if (score < bestScore) {
-      bestScore = score;
-      bestCenter = c;
-    }
-  }
+  const saatlikMeta = resolveSaatlikAndDistrictMetadata({
+    provinceMeta,
+    centers,
+    targetLat,
+    targetLon,
+    targetElevationM: targetElevM,
+    targetDistrict: opts?.targetDistrict,
+    targetSondurumIstNo: opts?.targetSondurumIstNo,
+    targetSaatlikIstNo: opts?.targetSaatlikIstNo,
+    stationOverrides: opts?.stationOverrides
+  });
+
+  const bestCenter = saatlikMeta.bestDistrictCenter ?? primaryCenter;
+  const saatlikIstNo = saatlikMeta.saatlikIstNo;
 
   // Strictly resolve `gunlukTahminIstNo` and `saatlikTahminIstNo` (NEVER blindly pass merkezId!)
   const targetGunlukIstNo =
-    bestCenter?.gunlukTahminIstNo ?? provinceMeta.primaryGunlukIstNo;
+    typeof opts?.targetGunlukIstNo === "number" &&
+    Number.isFinite(opts.targetGunlukIstNo) &&
+    opts.targetGunlukIstNo > 0
+      ? opts.targetGunlukIstNo
+      : (bestCenter?.gunlukTahminIstNo ?? provinceMeta.primaryGunlukIstNo);
   const primaryGunlukIstNo =
     primaryCenter?.gunlukTahminIstNo ?? provinceMeta.primaryGunlukIstNo;
 
-  let saatlikIstNo = bestCenter?.saatlikTahminIstNo ?? null;
-  if (saatlikIstNo === null) {
-    const withHourly = centers
-      .filter((c) => c.saatlikTahminIstNo !== null && c.saatlikTahminIstNo > 0)
-      .sort(
-        (a, b) =>
-          haversineKm(targetLat, targetLon, a.lat, a.lon) -
-          haversineKm(targetLat, targetLon, b.lat, b.lon)
-      );
-    saatlikIstNo = withHourly[0]?.saatlikTahminIstNo ?? provinceMeta.primarySaatlikIstNo;
-  }
-
-  const forecastKey = `${provinceCode}:${saatlikIstNo}:${targetGunlukIstNo}`;
+  const forecastKey = [
+    provinceCode,
+    saatlikIstNo,
+    targetGunlukIstNo,
+    saatlikMeta.saatlikStationElevM ?? "NA",
+    bestCenter?.ilce ?? ""
+  ].join(":");
   const hit = cachedProvinceForecasts.get(forecastKey);
   if (hit && hit.expiresAtMs > nowMs) {
     return cloneForecastBundle(hit.bundle);
@@ -2257,7 +3105,7 @@ export async function fetchProvinceMgmForecasts(
             tempC: t,
             apparentTempC: cleanMgmNumber(st.hissedilenSicaklik) ?? t,
             rhPct: cleanMgmNumber(st.nem) ?? 65,
-            windDirDeg: cleanMgmNumber(st.ruzgarYonu) ?? 0,
+            windDirDeg: cleanMgmNumber(st.ruzgarYonu ?? st.ruzgarYon) ?? 0,
             windSpeedKmh: wspd,
             windGustKmh: Math.max(wspd, wgst),
             isWet: MGM_PRECIP_CODES.has(wx),
@@ -2376,8 +3224,13 @@ export async function fetchProvinceMgmForecasts(
         const bundle: MgmProvinceForecastBundle = Object.freeze({
           provinceCode,
           fetchedAtIso: new Date(nowMs).toISOString(),
-          targetDistrict: bestCenter?.ilce ?? provinceMeta.mgmProvinceName,
+          targetDistrict:
+            bestCenter?.ilce ?? opts?.targetDistrict ?? provinceMeta.mgmProvinceName,
           saatlikIstNo,
+          saatlikStationIstNo: saatlikMeta.saatlikStationIstNo,
+          saatlikStationLat: saatlikMeta.saatlikStationLat,
+          saatlikStationLon: saatlikMeta.saatlikStationLon,
+          saatlikStationElevM: saatlikMeta.saatlikStationElevM,
           targetGunlukIstNo,
           primaryGunlukIstNo,
           hourlyAlaro,

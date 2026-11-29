@@ -1,6 +1,11 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
-import type { ProvinceSpec } from "../types";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
+import type {
+  ProvinceCustomColumnPhysicsAdjustment,
+  ProvinceCustomColumnPhysicsContext,
+  ProvinceSpec
+} from "../types";
 
 const DENIZLI_NORMALS = TR81_CLIMATOLOGY_1991_2020["TR-20"];
 const DENIZLI_HYPSO = TR81_HYPSOMETRIC_PROFILES["TR-20"];
@@ -10,12 +15,13 @@ const DENIZLI_HYPSO = TR81_HYPSOMETRIC_PROFILES["TR-20"];
  * Alpin Duvarı, Kazıkbeli Geçidi ve Çardak/Acıpayam (850–950m) Yüksek Plato Ayaz Kilidi
  *
  * Fiziksel Kilitler:
- * - Şehir merkezi (`350–430m`, Merkezefendi/Pamukkale `425m`) hemen güneyinde yükselen Honaz Dağı
- *   (`2571m`) ve Nikfer Bozdağ (`2420m`, Kayak Merkezi `1918m`) ile `>2100m` anlık rölyef farkına sahiptir.
- * - Doğudaki Çardak Havalimanı (`LTAY`, `851m`, `WMO 17257`) Denizli Merkez'den `+426m` yüksekte,
- *   Acıgöl oluğunda kırsal radyatif ayaz çanağındadır; `coldBasinAirportIcaos: ["LTAY"]` ve
- *   `excludeFromCenterHeadline: true` ile kırsal plato ayazının kentsel Denizli Merkez tahminini
- *   aşağı çekmesi engellenir.
+ * - Şehir merkezi (`350–430m`, Merkezefendi `429m` / Pamukkale `425m`, `WMO 17237`) hemen güneyinde
+ *   yükselen Honaz Dağı (`2571m`) ve Nikfer Bozdağ (`2420m`, Kayak Merkezi `1918m`) ile `>2100m`
+ *   anlık rölyef farkına sahiptir.
+ * - Doğudaki Çardak Havalimanı (`LTAY`, `851m`, sayısal MGM ikizi `17257`) Denizli Merkez'den `+426m`
+ *   yüksekte, Acıgöl tuzlu bozkır oluğunda kırsal radyatif ayaz ve boğaz rüzgârı çanağındadır;
+ *   `SPEC_TR_20.urbanHeatIsland.coldBasinAirportIcaos: ["LTAY"]` ve `excludeFromCenterHeadline: true`
+ *   ile kırsal plato ayazının kentsel Denizli Merkez tahminini aşağı çekmesi engellenir.
  * - Kalibrasyon `WMO 17237` (Tier-A) ve `icaoWhitelist: ["LTAY"]` ile mühürlüdür.
  */
 export const TR_20_BESPOKE_META = Object.freeze({
@@ -28,6 +34,186 @@ export const TR_20_BESPOKE_META = Object.freeze({
   nikferBozdagPeakM: 2420,
   cardakAirportElevationM: 851
 });
+
+export const TR_20_BESPOKE_MODIFIERS = TR_20_BESPOKE_META;
+
+function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function isSectorMatch(deg: number, sector: { fromDeg: number; toDeg: number }): boolean {
+  const d = ((deg % 360) + 360) % 360;
+  if (sector.fromDeg <= sector.toDeg) {
+    return d >= sector.fromDeg && d <= sector.toDeg;
+  }
+  return d >= sector.fromDeg || d <= sector.toDeg;
+}
+
+function evaluateDenizliCustomColumnPhysics(
+  ctx: ProvinceCustomColumnPhysicsContext
+): ProvinceCustomColumnPhysicsAdjustment | null {
+  const w850Safe = Number.isFinite(ctx.wind850SpeedKmh) ? ctx.wind850SpeedKmh : 0;
+  const w10Safe = Number.isFinite(ctx.wind10mSpeedKmh) ? ctx.wind10mSpeedKmh : 0;
+  const synopticDirDeg = w850Safe >= 10 ? ctx.wind850DirDeg : ctx.wind10mDirDeg;
+  const effWindKmh = Math.max(w850Safe, w10Safe * 1.25);
+
+  // 1) Honaz (2571m) / Nikfer Bozdağ (2420m) / Çameli (1262m) yüksek dağ kuşağı orografik yağış & kar sınırı düşüşü
+  const isHighMountainBelt =
+    ctx.subBasinId === "honaz_nikfer_bozdag_alpine" ||
+    ctx.subBasinId === "kale_cameli_south_highlands" ||
+    ctx.targetElevationM >= 1100;
+
+  if (isHighMountainBelt) {
+    const isMoistColumn =
+      ctx.precipMmHr >= 0.08 || (ctx.cloudCoverPct >= 65 && ctx.relHumidityPct >= 65);
+    const isUpslopeFlow =
+      isSectorMatch(synopticDirDeg, { fromDeg: 155, toDeg: 250 }) ||
+      isSectorMatch(synopticDirDeg, { fromDeg: 275, toDeg: 345 }) ||
+      isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 160, toDeg: 245 });
+
+    if (isMoistColumn && (isUpslopeFlow || effWindKmh >= 16)) {
+      const windRamp = clamp((effWindKmh - 14) / 36, 0.25, 1.0);
+      const elevRamp = clamp((ctx.targetElevationM - 1050) / 1450, 0.25, 1.0);
+      const alpineBoost = ctx.subBasinId === "honaz_nikfer_bozdag_alpine" ? 0.08 : 0.02;
+      const precipMultiplier = clamp(
+        1.14 + 0.28 * (0.55 * windRamp + 0.45 * elevRamp) + alpineBoost,
+        1.14,
+        1.48
+      );
+      const coolDropC = -clamp(0.55 + 1.15 * elevRamp, 0.55, 1.85);
+      const snowLineDropM = -Math.round(
+        clamp(115 + 95 * elevRamp + Math.min(35, ctx.precipMmHr * 6), 110, 245)
+      );
+
+      return {
+        tempDeltaC: Number(coolDropC.toFixed(3)),
+        rhDeltaPct: Number(clamp(4 + 7 * windRamp, 4, 12).toFixed(2)),
+        precipMultiplier: Number(precipMultiplier.toFixed(3)),
+        snowLineDeltaM: snowLineDropM,
+        windSpeedMultiplier: Number(clamp(1.06 + 0.16 * windRamp, 1.06, 1.24).toFixed(3)),
+        regimeTag: "DENIZLI_HONAZ_BOZDAG_OROGRAPHIC_SNOW"
+      };
+    }
+
+    if (ctx.month <= 4 || ctx.month >= 11 || (ctx.temp850C !== null && ctx.temp850C <= 4.0)) {
+      const elevRamp = clamp((ctx.targetElevationM - 1100) / 1400, 0.2, 1.0);
+      return {
+        tempDeltaC: Number((-clamp(0.45 + 0.9 * elevRamp, 0.45, 1.45)).toFixed(3)),
+        snowLineDeltaM: -Math.round(clamp(95 + 85 * elevRamp, 95, 190)),
+        regimeTag: "DENIZLI_HONAZ_BOZDAG_ALPINE"
+      };
+    }
+  }
+
+  // 2) Çardak (LTAY 851m) / Bozkurt / Kazıkbeli / Acıpayam boğazı rüzgâr kanalizasyonu & bozkır ayazı
+  const isCardakAcipayamBelt =
+    ctx.subBasinId === "cardak_acipayam_tavas_plateau" ||
+    ctx.subBasinId === "cal_civril_bekilli_north_plateau" ||
+    (ctx.targetElevationM >= 780 && ctx.targetElevationM < 1100 && ctx.targetLon >= 29.15);
+
+  if (isCardakAcipayamBelt) {
+    const inEastWestTrough =
+      isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 215, toDeg: 295 }) ||
+      isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 35, toDeg: 115 }) ||
+      isSectorMatch(synopticDirDeg, { fromDeg: 220, toDeg: 290 }) ||
+      isSectorMatch(synopticDirDeg, { fromDeg: 40, toDeg: 110 });
+    const inKazikbeliGap =
+      isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 155, toDeg: 215 }) ||
+      isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 335, toDeg: 35 });
+
+    if (
+      (inEastWestTrough || inKazikbeliGap) &&
+      (ctx.wind10mSpeedKmh >= 12 || ctx.wind850SpeedKmh >= 22)
+    ) {
+      const spdRamp = clamp((Math.max(w10Safe, w850Safe * 0.7) - 10) / 28, 0.25, 1.0);
+      const speedMult = clamp(1.14 + 0.22 * spdRamp, 1.14, 1.36);
+      const gustMult = clamp(1.20 + 0.26 * spdRamp, 1.20, 1.46);
+      const advectiveCoolC = isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 25, toDeg: 115 })
+        ? -clamp(0.45 + 0.65 * spdRamp, 0.45, 1.15)
+        : -0.25;
+
+      return {
+        tempDeltaC: Number(advectiveCoolC.toFixed(3)),
+        windSpeedMultiplier: Number(speedMult.toFixed(3)),
+        windGustMultiplier: Number(gustMult.toFixed(3)),
+        regimeTag: "DENIZLI_CARDAK_GAP_CHANNELING"
+      };
+    }
+
+    if (ctx.isNight && ctx.cloudCoverPct <= 35 && ctx.wind10mSpeedKmh < 12 && ctx.precipMmHr < 0.05) {
+      const clearFrac = clamp(1 - ctx.cloudCoverPct / 100, 0.4, 1.0);
+      const transect = evaluateDenizliVerticalTransect({
+        denizliMerkezTempC: ctx.temp2mC,
+        windSpeedMs: ctx.wind10mSpeedKmh / 3.6,
+        clearSkyFraction0To1: clearFrac
+      });
+      const extraRadiativePoolC = clamp(
+        (transect.ltayVsCenterColdOffsetC + 2.64) * 0.55,
+        -3.4,
+        -1.1
+      );
+      return {
+        tempDeltaC: Number(extraRadiativePoolC.toFixed(3)),
+        rhDeltaPct: Number(clamp(5 + Math.abs(extraRadiativePoolC) * 3.2, 5, 15).toFixed(2)),
+        regimeTag: "DENIZLI_CARDAK_PLATEAU_FROST"
+      };
+    }
+  }
+
+  // 3) Çürüksu / Sarayköy alçak graben (~170–430 m) sıcak anomali & Honaz Lodos Föhn ısınması
+  const isLowGraben =
+    ctx.subBasinId === "saraykoy_lower_menderes" ||
+    ctx.subBasinId === "curuksu_pamukkale_basin" ||
+    ctx.targetElevationM <= 450;
+
+  if (isLowGraben) {
+    const isSoutherlyFoehn =
+      (isSectorMatch(synopticDirDeg, { fromDeg: 160, toDeg: 225 }) ||
+        isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 165, toDeg: 220 })) &&
+      effWindKmh >= 22;
+
+    if (isSoutherlyFoehn) {
+      const fRamp = clamp((effWindKmh - 20) / 34, 0.25, 1.0);
+      const lowFloorBoost = clamp((460 - ctx.targetElevationM) / 280, 0.2, 1.0);
+      const warmC = clamp(1.15 + 1.95 * (0.6 * fRamp + 0.4 * lowFloorBoost), 1.15, 3.4);
+      return {
+        tempDeltaC: Number(warmC.toFixed(3)),
+        dewPointDeltaC: Number((-clamp(0.4 + warmC * 0.4, 0.4, 1.8)).toFixed(3)),
+        rhDeltaPct: Number((-clamp(6 + warmC * 3.8, 6, 19)).toFixed(2)),
+        precipMultiplier: 0.78,
+        regimeTag: "DENIZLI_CURUKSU_FOEHN_WARMTH"
+      };
+    }
+
+    if (
+      !ctx.isNight &&
+      ctx.localHour >= 10 &&
+      ctx.localHour <= 18 &&
+      ctx.precipMmHr < 0.1 &&
+      ctx.cloudCoverPct <= 65
+    ) {
+      const diurnal = Math.sin(clamp((ctx.localHour - 9) / 10, 0.15, 0.95) * Math.PI);
+      const clearFactor = clamp(1 - (ctx.cloudCoverPct / 100) * 0.7, 0.45, 1.0);
+      const grabenDepthBonus =
+        ctx.subBasinId === "saraykoy_lower_menderes" || ctx.targetElevationM <= 300 ? 1.0 : 0.72;
+      const warmSeasonBoost = ctx.month >= 5 && ctx.month <= 9 ? 1.15 : 0.82;
+      const warmAnomalyC = clamp(
+        2.15 * diurnal * clearFactor * grabenDepthBonus * warmSeasonBoost,
+        0.65,
+        2.65
+      );
+
+      return {
+        tempDeltaC: Number(warmAnomalyC.toFixed(3)),
+        rhDeltaPct: Number((-clamp(4.5 + warmAnomalyC * 3.6, 4.5, 15)).toFixed(2)),
+        regimeTag: "DENIZLI_CURUKSU_SARAYKOY_WARM_GRABEN"
+      };
+    }
+  }
+
+  return null;
+}
 
 const RAW_PROVINCE_SPEC_TR_20: ProvinceSpec = {
   provinceCode: "TR-20",
@@ -215,7 +401,7 @@ const RAW_PROVINCE_SPEC_TR_20: ProvinceSpec = {
       nameTr: "Denizli Merkez WMO (Pamukkale/Merkezefendi)",
       lat: 37.762,
       lon: 29.0921,
-      demElevationM: 425,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17237],
       subBasinId: "curuksu_pamukkale_basin",
       urbanFraction: 0.74,
       coldPoolSusceptibility: 0.34,
@@ -226,7 +412,7 @@ const RAW_PROVINCE_SPEC_TR_20: ProvinceSpec = {
       nameTr: "Merkezefendi Kent Merkezi",
       lat: 37.762,
       lon: 29.0921,
-      demElevationM: 429,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[19359],
       subBasinId: "curuksu_pamukkale_basin",
       urbanFraction: 0.78,
       coldPoolSusceptibility: 0.30,
@@ -237,7 +423,7 @@ const RAW_PROVINCE_SPEC_TR_20: ProvinceSpec = {
       nameTr: "Sarayköy Alt Graben",
       lat: 37.9111,
       lon: 28.9081,
-      demElevationM: 194,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18068],
       subBasinId: "saraykoy_lower_menderes",
       urbanFraction: 0.36,
       coldPoolSusceptibility: 0.52,
@@ -249,7 +435,7 @@ const RAW_PROVINCE_SPEC_TR_20: ProvinceSpec = {
       nameTr: "Çardak Havalimanı (WMO 17257 / LTAY 851m Kırsal Plato Ayazı)",
       lat: 37.785,
       lon: 29.7011,
-      demElevationM: 851,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17257],
       subBasinId: "cardak_acipayam_tavas_plateau",
       urbanFraction: 0.06,
       coldPoolSusceptibility: 0.88,
@@ -285,7 +471,7 @@ const RAW_PROVINCE_SPEC_TR_20: ProvinceSpec = {
       nameTr: "Acıpayam Ovası (941m)",
       lat: 37.4337,
       lon: 29.3498,
-      demElevationM: 941,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17890],
       subBasinId: "cardak_acipayam_tavas_plateau",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.80,
@@ -297,7 +483,7 @@ const RAW_PROVINCE_SPEC_TR_20: ProvinceSpec = {
       nameTr: "Nikfer Bozdağ Kayak Merkezi (1918m)",
       lat: 37.3171,
       lon: 29.1891,
-      demElevationM: 1918,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18303],
       subBasinId: "honaz_nikfer_bozdag_alpine",
       urbanFraction: 0.01,
       coldPoolSusceptibility: 0.22,
@@ -425,6 +611,11 @@ const RAW_PROVINCE_SPEC_TR_20: ProvinceSpec = {
       minWindShearVs850Deg: 70
     }
   },
+  urbanHeatIsland: {
+    maxNocturnalUhiC: 3.6,
+    referenceUrbanFraction: 0.74,
+    coldBasinAirportIcaos: TR_20_BESPOKE_META.coldBasinAirportIcaos
+  },
   aridAndSevereDrivers: {
     dustTransportSusceptibility: 0.58,
     invertedVDryMicroburstSusceptibility: 0.66,
@@ -510,10 +701,12 @@ const RAW_PROVINCE_SPEC_TR_20: ProvinceSpec = {
     minPlausibleMslpHpa: 980,
     maxPlausibleMslpHpa: 1044,
     kalmanTempBiasCapC: 6.5
-  }
+  },
+  customColumnPhysicsHook: evaluateDenizliCustomColumnPhysics
 };
 
 export const PROVINCE_SPEC_TR_20: ProvinceSpec = Object.freeze(RAW_PROVINCE_SPEC_TR_20);
+export const SPEC_TR_20: ProvinceSpec = PROVINCE_SPEC_TR_20;
 
 export function evaluateDenizliVerticalTransect(params: {
   denizliMerkezTempC: number;

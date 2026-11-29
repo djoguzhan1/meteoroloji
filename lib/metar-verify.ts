@@ -250,7 +250,7 @@ function parseVisibilityKm(visib: number | string | null | undefined): number | 
   return null;
 }
 
-const METAR_TTL_MS = 5 * 60 * 1000;
+const METAR_TTL_MS = 22 * 60 * 1000;
 
 /**
  * Stores ONLY target-independent grouped `RawMetarRecord[]` histories per province/tile,

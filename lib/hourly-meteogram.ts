@@ -1,3 +1,4 @@
+import { computeVirtualHourWindow, type VirtualHourWindow } from "./perf-budgets";
 import { formatTempDelta, formatWindSpeed } from "./weather-client";
 import {
   isWetActiveSample,
@@ -8,6 +9,8 @@ import {
   type PrecipType,
   type UnitSystem
 } from "./weather-types";
+
+export { computeVirtualHourWindow, type VirtualHourWindow };
 
 export type WeatherGlyphKind =
   | "clear-day"
@@ -34,6 +37,27 @@ export interface ResolveGlyphInput {
   precipPhase?: PrecipPhase;
   intensityMm?: number;
   windSpeedKmh?: number;
+}
+
+function normalizeZeroNum(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.abs(v) < 1e-12 ? 0 : v;
+}
+
+function boundSubThresholdSnowCm(
+  precipMm: number,
+  rawAirSnowCm: number,
+  snowSlr?: number
+): number {
+  if (precipMm >= PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM) {
+    return rawAirSnowCm;
+  }
+  if (precipMm <= 0) return 0;
+  const slr =
+    snowSlr !== undefined && Number.isFinite(snowSlr) && snowSlr > 0
+      ? snowSlr
+      : 12;
+  return Math.min(rawAirSnowCm, precipMm * (slr / 10) * 1.25);
 }
 
 /**
@@ -98,6 +122,40 @@ export function resolveWeatherGlyphKind({
   return isNight ? "clear-night" : "clear-day";
 }
 
+export interface HourlyRainSnowSweSplit {
+  liquidRainMm: number;
+  snowSweMm: number;
+}
+
+/**
+ * `TimeScrubber`, `HourlyForecastStrip` ve `ActiveTemporalView` için ortak SLR-tabanlı
+ * (`snowSweMm = (airSnowCm * 10) / slr`) sıvı yağmur ve kar su eşdeğeri ayrıştırıcısı.
+ */
+export function splitHourlyRainAndSnowSwe(params: {
+  precipitationMm: number;
+  airSnowCm?: number;
+  snowSlr?: number;
+  precipPhase?: PrecipPhase;
+  isWetActive: boolean;
+}): HourlyRainSnowSweSplit {
+  if (!params.isWetActive) {
+    return { liquidRainMm: 0, snowSweMm: 0 };
+  }
+  const precip = Math.max(0, Number(params.precipitationMm) || 0);
+  const airSnow = Math.max(0, Number(params.airSnowCm ?? 0) || 0);
+  const slr =
+    params.snowSlr !== undefined && Number.isFinite(params.snowSlr) && params.snowSlr > 0
+      ? params.snowSlr
+      : 10;
+  const rawSnowSwe = airSnow > 0 ? (airSnow * 10) / slr : 0;
+  const snowSweMm = normalizeZeroNum(Number(rawSnowSwe.toFixed(2)));
+  const liquidRainMm =
+    params.precipPhase === "snow" && airSnow > 0
+      ? 0
+      : normalizeZeroNum(Number(Math.max(0, precip - rawSnowSwe).toFixed(2)));
+  return { liquidRainMm, snowSweMm };
+}
+
 export interface HourlyDisplaySemantics {
   /** Gerçek ölçülebilir yağış düşüyor mu (`>= 0.05 mm` veya `>= 0.08 cm` havada kar, `mm > 0`) */
   isWetActive: boolean;
@@ -111,11 +169,16 @@ export interface HourlyDisplaySemantics {
   effectiveCode: number;
   /** Kullanıcıya gösterilecek tutarlı Türkçe durum metni */
   statusLabelTr: string;
+  /** Kanonik SLR-tabanlı sıvı yağmur bileşeni (mm) */
+  liquidRainMm: number;
+  /** Kanonik SLR-tabanlı kar su eşdeğeri SWE bileşeni (mm) */
+  snowSweMm: number;
 }
 
 /**
  * `0.0 mm` yağışlı saatlerde `"Karla Karışık Yağmur · 0.0 mm"` gibi çelişkili durum/ikon üretimini önler;
- * gerçek aktif yağış ile kuru olasılık izini (ghost bar) `PRECIP_WETNESS_CONTRACT` üzerinden ayırır.
+ * gerçek aktif yağış ile kuru olasılık izini (ghost bar) `PRECIP_WETNESS_CONTRACT` üzerinden ayırır
+ * ve `ActiveTemporalView.telemetry` ile %100 aynı kuru-gökyüzü kod/etiket eşlemesini kullanır.
  */
 export function resolveHourlyDisplaySemantics(
   hour: Pick<
@@ -132,11 +195,16 @@ export function resolveHourlyDisplaySemantics(
     | "temperature"
     | "lightningProbPct"
     | "isThundersnow"
-  >
+  > &
+    Partial<Pick<HourlyPoint, "snowSlr">>
 ): HourlyDisplaySemantics {
-  const mm = hour.precipitation ?? 0;
-  const airSnow = hour.airSnowCm ?? 0;
-  const pop = hour.precipProbability ?? 0;
+  const mm = Math.max(0, hour.precipitation ?? 0);
+  const airSnow = boundSubThresholdSnowCm(
+    mm,
+    Math.max(0, hour.airSnowCm ?? 0),
+    hour.snowSlr
+  );
+  const pop = Math.max(0, Math.min(100, Math.round(hour.precipProbability ?? 0)));
   const tw = hour.wetBulbC ?? hour.temperature;
 
   // Potansiyel termodinamik faz (yağış düşerse hangi fazda düşeceği)
@@ -153,33 +221,81 @@ export function resolveHourlyDisplaySemantics(
               ? "sleet"
               : "rain";
 
-  const isWetActive = isWetActiveSample(mm, airSnow);
+  const isBoneDry =
+    mm < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM && pop < 15;
+  const isWetActive = !isBoneDry && isWetActiveSample(mm, airSnow);
+
   if (isWetActive) {
+    const sweSplit = splitHourlyRainAndSnowSwe({
+      precipitationMm: mm,
+      airSnowCm: airSnow,
+      snowSlr: hour.snowSlr,
+      precipPhase: potentialPhase,
+      isWetActive: true
+    });
+
+    let effectiveWetCode = hour.weatherCode;
+    let statusLabelTr = hour.isThundersnow
+      ? "Gökgürültülü Kar (Thundersnow)"
+      : hour.condition;
+
+    if (effectiveWetCode >= 0 && effectiveWetCode <= 3) {
+      if (potentialPhase === "snow") {
+        effectiveWetCode = mm >= 2.2 ? 75 : 71;
+        if (!hour.isThundersnow) {
+          statusLabelTr = mm >= 2.2 ? "Yoğun Kar Yağışlı" : "Hafif Kar Yağışlı";
+        }
+      } else if (potentialPhase === "sleet") {
+        effectiveWetCode = 68;
+        if (!hour.isThundersnow) statusLabelTr = "Karla Karışık Yağmur";
+      } else if (potentialPhase === "freezing_rain") {
+        effectiveWetCode = 66;
+        if (!hour.isThundersnow) statusLabelTr = "Donan Yağmur";
+      } else if (potentialPhase === "hail") {
+        effectiveWetCode = 96;
+        if (!hour.isThundersnow) statusLabelTr = "Dolu Yağışlı";
+      } else {
+        effectiveWetCode = mm >= 3.5 ? 65 : mm < 0.45 ? 51 : 61;
+        if (!hour.isThundersnow) {
+          statusLabelTr =
+            mm >= 3.5
+              ? "Kuvvetli Yağmurlu"
+              : mm < 0.45
+                ? "Çiseleyen Yağmur"
+                : "Hafif Yağmurlu";
+        }
+      }
+    } else if (hour.isThundersnow && effectiveWetCode < 95) {
+      effectiveWetCode = 95;
+    }
+
     return {
       isWetActive: true,
       isProbabilisticGhost: false,
       iconPhase: potentialPhase,
       potentialPhase,
-      effectiveCode: hour.weatherCode,
-      statusLabelTr: hour.isThundersnow
-        ? "Gökgürültülü Kar (Thundersnow)"
-        : hour.condition
+      effectiveCode: effectiveWetCode,
+      statusLabelTr,
+      liquidRainMm: sweSplit.liquidRainMm,
+      snowSweMm: sweSplit.snowSweMm
     };
   }
 
-  // Miktar aktif eşiğin altında: yanıltıcı yağış ikonu yerine gerçek gökyüzü bulutluluk ikonu!
+  // Miktar aktif eşiğin altında: ActiveTemporalView.sanitizeDryWeatherSky ile özdeş gökyüzü kodu ve metni!
   const skyCode =
     hour.weatherCode === 45 || hour.weatherCode === 48
       ? hour.weatherCode
       : (hour.lightningProbPct ?? 0) >= 48 && hour.weatherCode >= 95
         ? 95
-        : hour.cloudCover >= 78
-          ? 3
-          : hour.cloudCover >= 38
-            ? 2
-            : hour.cloudCover >= 15
-              ? 1
-              : 0;
+        : hour.weatherCode >= 0 && hour.weatherCode <= 3
+          ? hour.weatherCode
+          : hour.cloudCover >= 78
+            ? 3
+            : hour.cloudCover >= 38
+              ? 2
+              : hour.cloudCover >= 15
+                ? 1
+                : 0;
 
   const skyBaseTr =
     skyCode === 45 || skyCode === 48
@@ -210,7 +326,9 @@ export function resolveHourlyDisplaySemantics(
       iconPhase: "none",
       potentialPhase,
       effectiveCode: skyCode,
-      statusLabelTr: `${skyBaseTr} · ${potentialTr} (%${pop})`
+      statusLabelTr: `${skyBaseTr} · ${potentialTr} (%${pop})`,
+      liquidRainMm: 0,
+      snowSweMm: 0
     };
   }
 
@@ -220,7 +338,9 @@ export function resolveHourlyDisplaySemantics(
     iconPhase: "none",
     potentialPhase: "none",
     effectiveCode: skyCode,
-    statusLabelTr: skyBaseTr
+    statusLabelTr: skyBaseTr,
+    liquidRainMm: 0,
+    snowSweMm: 0
   };
 }
 
@@ -239,6 +359,12 @@ export interface Point2D {
   y: number;
 }
 
+function fmtCoord(v: number): string {
+  const clean = normalizeZeroNum(v);
+  const str = clean.toFixed(1);
+  return str === "-0.0" ? "0.0" : str;
+}
+
 /**
  * Monoton-sınırlı (Fritsch-Carlson / konveks zarf garantili) Catmull-Rom -> Kübik Bezier SVG eğrisi:
  * - Tüm saat düğümlerinden tam geçer ve keskin cephe düşüşlerinde sıfır aşım (0 overshoot) yapar.
@@ -252,10 +378,10 @@ export function buildSmoothCurvePath(
 ): string {
   if (points.length === 0) return "";
   if (points.length === 1) {
-    return `M${points[0].x.toFixed(1)},${points[0].y.toFixed(1)}`;
+    return `M${fmtCoord(points[0].x)},${fmtCoord(points[0].y)}`;
   }
   if (points.length === 2) {
-    return `M${points[0].x.toFixed(1)},${points[0].y.toFixed(1)} L${points[1].x.toFixed(1)},${points[1].y.toFixed(1)}`;
+    return `M${fmtCoord(points[0].x)},${fmtCoord(points[0].y)} L${fmtCoord(points[1].x)},${fmtCoord(points[1].y)}`;
   }
 
   const dt0 = Number.isFinite(firstSegmentSpanHours)
@@ -264,7 +390,7 @@ export function buildSmoothCurvePath(
   // i === 1 düğümünde toplam zaman açıklığı (dt0 + 1) = (2 - f_sub) saat olduğundan teğet ölçeği:
   const node1SlopeScale = 2 / (1 + dt0);
 
-  let d = `M${points[0].x.toFixed(1)},${points[0].y.toFixed(1)}`;
+  let d = `M${fmtCoord(points[0].x)},${fmtCoord(points[0].y)}`;
   for (let i = 0; i < points.length - 1; i++) {
     const p0 = points[Math.max(0, i - 1)];
     const p1 = points[i];
@@ -289,7 +415,7 @@ export function buildSmoothCurvePath(
     const rawCp2y = p2.y - (p3.y - p1.y) * tension * cp2SlopeWeight;
     const cp2y = Math.max(minSegY, Math.min(maxSegY, rawCp2y));
 
-    d += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
+    d += ` C${fmtCoord(cp1x)},${fmtCoord(cp1y)} ${fmtCoord(cp2x)},${fmtCoord(cp2y)} ${fmtCoord(p2.x)},${fmtCoord(p2.y)}`;
   }
   return d;
 }
@@ -305,7 +431,8 @@ export interface BandNode2D {
  */
 export function buildConfidenceBandPath(
   nodes: ReadonlyArray<BandNode2D>,
-  tension = 0.22
+  tension = 0.22,
+  firstSegmentSpanHours = 1
 ): string {
   if (nodes.length < 2) return "";
   const upper: Point2D[] = nodes.map((n) => ({ x: n.x, y: n.yHigh }));
@@ -313,7 +440,7 @@ export function buildConfidenceBandPath(
     .reverse()
     .map((n) => ({ x: n.x, y: n.yLow }));
 
-  const topPath = buildSmoothCurvePath(upper, tension);
+  const topPath = buildSmoothCurvePath(upper, tension, firstSegmentSpanHours);
   const botCurve = buildSmoothCurvePath(lowerReversed, tension);
   const botContinuation = botCurve.replace(/^M/, "L");
   return `${topPath} ${botContinuation} Z`;
@@ -372,8 +499,8 @@ export function formatShortDateTr(ymd: string): string {
 }
 
 function classifyMicroSlot(h: HourlyPoint): DayMicroPhaseSlot {
-  if ((h.lightningProbPct ?? 0) >= 35 || h.weatherCode >= 95) return "storm";
   const sem = resolveHourlyDisplaySemantics(h);
+  if ((h.lightningProbPct ?? 0) >= 35 || sem.effectiveCode >= 95) return "storm";
   if (!sem.isWetActive) {
     return sem.isProbabilisticGhost ? "prob" : "none";
   }
@@ -397,9 +524,21 @@ export function buildHourlyDayGroups(
   const groups: HourlyDayGroup[] = [];
   for (let i = 0; i < hourly.length; i++) {
     const h = hourly[i];
+    const sem = resolveHourlyDisplaySemantics(h);
     const date = h.time.slice(0, 10);
     const prev = groups[groups.length - 1];
     const slot = classifyMicroSlot(h);
+    const effectivePrecip = sem.isWetActive ? Math.max(0, h.precipitation) : 0;
+    const effectiveAirSnow = sem.isWetActive
+      ? boundSubThresholdSnowCm(
+          Math.max(0, h.precipitation),
+          Math.max(0, h.airSnowCm ?? 0),
+          h.snowSlr
+        )
+      : 0;
+    const effectiveGroundSnow = sem.isWetActive ? Math.max(0, h.groundSnowCm ?? 0) : 0;
+    const effectivePhase: PrecipPhase = sem.isWetActive ? sem.iconPhase : "none";
+    const effectiveCode = sem.effectiveCode;
 
     if (!prev || prev.date !== date) {
       const matchedDaily = dailyByDate.get(date);
@@ -413,12 +552,12 @@ export function buildHourlyDayGroups(
         tempMin: h.temperature,
         tempMax: h.temperature,
         maxPopPct: h.precipProbability,
-        precipSumMm: h.precipitation,
-        snowAirSumCm: h.airSnowCm ?? 0,
-        snowGroundSumCm: h.groundSnowCm ?? 0,
+        precipSumMm: effectivePrecip,
+        snowAirSumCm: effectiveAirSnow,
+        snowGroundSumCm: effectiveGroundSnow,
         maxLightningProbPct: h.lightningProbPct ?? 0,
-        dominantCode: h.weatherCode,
-        dominantPhase: h.precipPhase ?? "none",
+        dominantCode: effectiveCode,
+        dominantPhase: effectivePhase,
         microSlots: [slot]
       });
     } else {
@@ -428,35 +567,35 @@ export function buildHourlyDayGroups(
       if (h.temperature < prev.tempMin) prev.tempMin = h.temperature;
       if (h.temperature > prev.tempMax) prev.tempMax = h.temperature;
       if (h.precipProbability > prev.maxPopPct) prev.maxPopPct = h.precipProbability;
-      prev.precipSumMm += h.precipitation;
-      prev.snowAirSumCm += h.airSnowCm ?? 0;
-      prev.snowGroundSumCm += h.groundSnowCm ?? 0;
+      prev.precipSumMm += effectivePrecip;
+      prev.snowAirSumCm += effectiveAirSnow;
+      prev.snowGroundSumCm += effectiveGroundSnow;
       if ((h.lightningProbPct ?? 0) > prev.maxLightningProbPct) {
         prev.maxLightningProbPct = h.lightningProbPct ?? 0;
       }
-      if (h.weatherCode > prev.dominantCode) {
-        prev.dominantCode = h.weatherCode;
+      if (effectiveCode > prev.dominantCode) {
+        prev.dominantCode = effectiveCode;
       }
-      if (h.precipPhase === "hail") prev.dominantPhase = "hail";
-      else if (h.precipPhase === "freezing_rain" && prev.dominantPhase !== "hail")
+      if (effectivePhase === "hail") prev.dominantPhase = "hail";
+      else if (effectivePhase === "freezing_rain" && prev.dominantPhase !== "hail")
         prev.dominantPhase = "freezing_rain";
       else if (
-        h.precipPhase === "snow" &&
+        effectivePhase === "snow" &&
         prev.dominantPhase !== "hail" &&
         prev.dominantPhase !== "freezing_rain"
       )
         prev.dominantPhase = "snow";
-      else if (h.precipPhase === "sleet" && prev.dominantPhase === "none")
+      else if (effectivePhase === "sleet" && prev.dominantPhase === "none")
         prev.dominantPhase = "sleet";
-      else if (h.precipPhase === "rain" && prev.dominantPhase === "none")
+      else if (effectivePhase === "rain" && prev.dominantPhase === "none")
         prev.dominantPhase = "rain";
     }
   }
 
   for (const g of groups) {
-    g.precipSumMm = Number(g.precipSumMm.toFixed(1));
-    g.snowAirSumCm = Number(g.snowAirSumCm.toFixed(1));
-    g.snowGroundSumCm = Number(g.snowGroundSumCm.toFixed(1));
+    g.precipSumMm = normalizeZeroNum(Number(g.precipSumMm.toFixed(1)));
+    g.snowAirSumCm = normalizeZeroNum(Number(g.snowAirSumCm.toFixed(1)));
+    g.snowGroundSumCm = normalizeZeroNum(Number(g.snowGroundSumCm.toFixed(1)));
 
     const d = dailyByDate.get(g.date);
     if (d) {
@@ -464,7 +603,9 @@ export function buildHourlyDayGroups(
       g.tempMax = d.tempMax;
       g.dominantCode = d.weatherCode;
       if (d.precipPhase) g.dominantPhase = d.precipPhase;
-      g.precipSumMm = Number(Math.max(g.precipSumMm, d.precipSum).toFixed(1));
+      g.precipSumMm = normalizeZeroNum(
+        Number(Math.max(g.precipSumMm, d.precipSum).toFixed(1))
+      );
       g.maxPopPct = Math.max(g.maxPopPct, d.precipProbabilityMax);
       if (d.airSnowSumCm !== undefined) g.snowAirSumCm = d.airSnowSumCm;
       if (d.groundSnowSumCm !== undefined) g.snowGroundSumCm = d.groundSnowSumCm;
@@ -637,8 +778,9 @@ function angularDiffDeg(a: number, b: number): number {
 }
 
 /**
- * Saatlik seride önemli sinoptik kırılma anlarını (Yağmur->Kar geçişi, Soğuk Cephe,
+ * Saatlik seride önemli sinoptik kırılma anlarını (Yağmur->Kar geçişi / Kar başlangıcı, Soğuk Cephe,
  * 0°C/32°F Don/Buzlanma eşiği, Oraj zirvesi, Fırtına hamlesi) çakışmasız (en az 5 saat aralıklı) bulur.
+ * `PRECIP_WETNESS_CONTRACT` uyarınca `< 0.05 mm` kuru saatlerde asla sahte kar veya kış orajı rozeti üretmez.
  */
 export function detectSynopticEvents(
   hourly: ReadonlyArray<HourlyPoint>,
@@ -653,18 +795,35 @@ export function detectSynopticEvents(
     const cur = hourly[i];
     const prevSem = resolveHourlyDisplaySemantics(prev);
     const curSem = resolveHourlyDisplaySemantics(cur);
-
-    // 1. Yağmurdan Kara / Sulu Kara Aktif Geçiş (En yüksek öncelik)
-    if (
+    const hasMeasurablePrecip =
       curSem.isWetActive &&
-      (curSem.iconPhase === "snow" || (curSem.iconPhase === "sleet" && (cur.airSnowCm ?? 0) >= 0.2)) &&
-      (!prevSem.isWetActive || prevSem.iconPhase === "rain")
+      (cur.precipitation ?? 0) >= PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM;
+
+    // 1. Yağmurdan Kara / Sulu Kara Aktif Geçiş veya Kuru Havadan Aktif Kar Başlangıcı
+    // PRECIP_WETNESS_CONTRACT kilidi: < 0.05 mm kuru saatlerde asla kar rozeti üretilmez!
+    if (
+      hasMeasurablePrecip &&
+      (curSem.iconPhase === "snow" ||
+        (curSem.iconPhase === "sleet" && (cur.airSnowCm ?? 0) >= 0.2)) &&
+      (!prevSem.isWetActive ||
+        (prev.precipitation ?? 0) < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM ||
+        prevSem.iconPhase === "rain")
     ) {
+      const wasWetRain =
+        prevSem.isWetActive &&
+        (prev.precipitation ?? 0) >= PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM &&
+        prevSem.iconPhase === "rain";
+      const snowLabelTr =
+        curSem.iconPhase === "snow"
+          ? wasWetRain
+            ? "❄ Kara Dönüş"
+            : "❄ Kar Başlangıcı"
+          : "❄ KKY Geçiş";
       candidates.push({
         id: `snow-turn-${cur.time}`,
         hourIndex: i,
         kind: "rain_to_snow",
-        labelTr: curSem.iconPhase === "snow" ? "❄ Kara Dönüş" : "❄ KKY Geçiş",
+        labelTr: snowLabelTr,
         badgeClass: "border-sky-300/50 bg-[#081526]/95 text-sky-100",
         lineStroke: "#7dd3fc",
         priority: 100
@@ -691,34 +850,43 @@ export function detectSynopticEvents(
       }
     }
 
-    // 3. 0°C / 32°F Donma / Gizli Buzlanma Geçişi
-    if (
-      (prev.temperature > 0.2 && cur.temperature <= 0.0) ||
-      (prev.icingRisk !== "black_ice" && cur.icingRisk === "black_ice")
-    ) {
-      const freezeLabel =
-        cur.icingRisk === "black_ice"
-          ? "⚠ Gizli Buz"
-          : unit === "imperial"
-            ? "32°F Don"
-            : "0°C Don";
+    // 3. 0°C / 32°F Donma / Gizli Buzlanma Geçişi (yalnızca donma eşiğinde veya soğuk zeminde)
+    const isFreezeCross = prev.temperature > 0.2 && cur.temperature <= 0.0;
+    const isValidBlackIce =
+      prev.icingRisk !== "black_ice" &&
+      cur.icingRisk === "black_ice" &&
+      cur.temperature <= 2.0;
+
+    if (isFreezeCross || isValidBlackIce) {
+      const freezeLabel = isValidBlackIce
+        ? "⚠ Gizli Buz"
+        : unit === "imperial"
+          ? "32°F Don"
+          : "0°C Don";
       candidates.push({
         id: `freeze-${cur.time}`,
         hourIndex: i,
         kind: "freeze_cross",
         labelTr: freezeLabel,
-        badgeClass:
-          cur.icingRisk === "black_ice"
-            ? "border-rose-400/50 bg-[#1f0b14]/95 text-rose-200"
-            : "border-indigo-300/40 bg-[#0b1326]/95 text-indigo-200",
-        lineStroke: cur.icingRisk === "black_ice" ? "#fb7185" : "#a5b4fc",
+        badgeClass: isValidBlackIce
+          ? "border-rose-400/50 bg-[#1f0b14]/95 text-rose-200"
+          : "border-indigo-300/40 bg-[#0b1326]/95 text-indigo-200",
+        lineStroke: isValidBlackIce ? "#fb7185" : "#a5b4fc",
         priority: 82
       });
     }
 
     // 4. Konvektif Oraj / Şimşek Zirvesi (>= %45 ve +-5 saat içinde yerel zirve)
+    // Sıfır-altı veya yüksek rakımlı kuru (< 0.05 mm) saatlerde sahte Oraj / Kış Orajı üretilmez!
     const ltProb = cur.lightningProbPct ?? 0;
-    if (ltProb >= 45) {
+    const canTriggerConvectiveBadge =
+      ltProb >= 45 &&
+      (hasMeasurablePrecip ||
+        (cur.temperature > 2.0 &&
+          !cur.isThundersnow &&
+          (ltProb >= 55 || (cur.lightningFlashesPerMin ?? 0) >= 0.25)));
+
+    if (canTriggerConvectiveBadge) {
       let isLocalPeak = true;
       for (let j = Math.max(0, i - 5); j <= Math.min(hourly.length - 1, i + 5); j++) {
         if (j !== i && (hourly[j].lightningProbPct ?? 0) > ltProb) {
@@ -727,11 +895,12 @@ export function detectSynopticEvents(
         }
       }
       if (isLocalPeak) {
+        const isActiveThundersnow = Boolean(cur.isThundersnow) && hasMeasurablePrecip;
         candidates.push({
           id: `storm-${cur.time}`,
           hourIndex: i,
           kind: "peak_storm",
-          labelTr: cur.isThundersnow ? "⚡ Kış Orajı" : `⚡ Oraj %${ltProb}`,
+          labelTr: isActiveThundersnow ? "⚡ Kış Orajı" : `⚡ Oraj %${ltProb}`,
           badgeClass: "border-amber-400/50 bg-[#1c1306]/95 text-amber-200",
           lineStroke: "#fbbf24",
           priority: 85
@@ -885,21 +1054,23 @@ export function computeAdaptiveMeteogramScale(params: {
   const firstTick = Math.ceil(rawLo / step) * step;
   const ticks: AdaptiveScaleAxisTick[] = [];
   for (let tv = firstTick; tv <= rawHi; tv += step) {
-    const y = yOf(tv);
+    const cleanTv = normalizeZeroNum(tv);
+    const roundedTv = normalizeZeroNum(Math.round(cleanTv));
+    const y = yOf(cleanTv);
     if (y >= curveTopY - 4 && y <= curveBotY + 4) {
-      const isZero = zeroThreshold !== null && Math.abs(tv - zeroThreshold) < 0.01;
+      const isZero = zeroThreshold !== null && Math.abs(cleanTv - zeroThreshold) < 0.01;
       ticks.push({
-        value: tv,
+        value: cleanTv,
         y,
-        label: `${Math.round(tv)}${unitSuffix}`,
+        label: `${roundedTv}${unitSuffix}`,
         isZero
       });
     }
   }
 
   return {
-    minVal: rawLo,
-    maxVal: rawHi,
+    minVal: normalizeZeroNum(rawLo),
+    maxVal: normalizeZeroNum(rawHi),
     span,
     yOf,
     ticks

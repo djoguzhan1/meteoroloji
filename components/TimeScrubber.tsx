@@ -6,12 +6,29 @@ import {
   buildSmoothCurvePath,
   getPrecipPhaseVisual
 } from "@/lib/hourly-meteogram";
+import {
+  computeCanonicalPrecipSplit,
+  resolveActiveTemporalView,
+  sanitizeDryWeatherSky,
+  type ActiveTemporalView,
+  type TemporalTelemetry
+} from "@/lib/temporal-view";
 import { atmosUiSfx } from "@/lib/ui-sfx";
-import { formatTemperature } from "@/lib/weather-client";
+import {
+  formatElevation,
+  formatPrecip,
+  formatSnowDepth,
+  formatTemperature,
+  isSnowLinePhysicallyRelevant,
+  PRECIP_WETNESS_CONTRACT
+} from "@/lib/weather-client";
 import type {
   CurrentWeather,
   HourlyPoint,
-  UnitSystem
+  PrecipPhase,
+  PrecipType,
+  UnitSystem,
+  WeatherBundle
 } from "@/lib/weather-types";
 import AnimatedNumber from "./AnimatedNumber";
 import AnimatedWeatherIcon from "./AnimatedWeatherIcon";
@@ -26,7 +43,34 @@ export type TimeScrubberProps = {
   horizonHours?: 24 | 48 | 168 | 240;
   onHorizonChange?: (h: 48 | 168 | 240) => void;
   canonicalNow?: CurrentWeather;
+  bundle?: WeatherBundle;
+  temporalView?: ActiveTemporalView | null;
+  baseElevationM?: number;
 };
+
+export interface ScrubberPointSemantics {
+  hourLabel: string;
+  dayLabel: string;
+  temperature: number;
+  solarElevationDeg: number;
+  windSpeed: number;
+  precipitation: number;
+  liquidRainMm: number;
+  snowSweMm: number;
+  precipProbability: number;
+  isWetActive: boolean;
+  precipType: PrecipType;
+  precipPhase: PrecipPhase;
+  potentialPrecipPhase: PrecipPhase;
+  airSnowCm: number;
+  groundSnowCm: number;
+  airSnowProbPct: number;
+  snowLineM: number | null;
+  showSnowLine: boolean;
+  weatherCode: number;
+  condition: string;
+  lightningProbPct: number;
+}
 
 function requiredHorizonForFrame(idx: number): ScrubberHorizon {
   if (idx >= 168) return 240;
@@ -99,11 +143,179 @@ function mergeCanonicalNowIntoHour0(
   };
 }
 
-function formatWindowRainTotal(mm: number, unit: UnitSystem): string {
-  if (unit === "imperial") {
-    return `${(mm / 25.4).toFixed(2)} in`;
-  }
-  return `${mm.toFixed(1)} mm`;
+function inferPotentialPhaseLocal(
+  wetBulbC: number,
+  rawType: PrecipType,
+  rawPhase?: PrecipPhase
+): PrecipPhase {
+  if (rawPhase && rawPhase !== "none") return rawPhase;
+  if (rawType === "snow") return "snow";
+  if (rawType === "rain") return "rain";
+  if (wetBulbC <= 0.2) return "snow";
+  if (wetBulbC <= 1.6) return "sleet";
+  return "rain";
+}
+
+function telemetryToScrubberSemantics(
+  tel: TemporalTelemetry
+): ScrubberPointSemantics {
+  const snowLineM = tel.snowLineM ?? tel.snowLineElevationM ?? null;
+  return {
+    hourLabel: tel.hourLabel,
+    dayLabel: tel.dayLabel,
+    temperature: tel.temperature,
+    solarElevationDeg: tel.solarElevationDeg,
+    windSpeed: tel.windSpeed,
+    precipitation: tel.precipitation,
+    liquidRainMm: tel.liquidRainMm,
+    snowSweMm: tel.snowSweMm,
+    precipProbability: tel.precipProbability,
+    isWetActive: tel.isWetActive,
+    precipType: tel.precipType,
+    precipPhase: tel.precipPhase,
+    potentialPrecipPhase: tel.potentialPrecipPhase,
+    airSnowCm: tel.airSnowCm,
+    groundSnowCm: tel.groundSnowCm,
+    airSnowProbPct: tel.airSnowProbPct,
+    snowLineM,
+    showSnowLine: Boolean(tel.showSnowLine && snowLineM !== null),
+    weatherCode: tel.weatherCode,
+    condition: tel.condition,
+    lightningProbPct: tel.lightningProbPct
+  };
+}
+
+/**
+ * `resolveActiveTemporalView` ile birebir aynı SLR ayrıştırmasını (`computeCanonicalPrecipSplit`),
+ * kuru-gökyüzü temizliğini (`sanitizeDryWeatherSky`) ve kar sınırı fizik kapısını (`isSnowLinePhysicallyRelevant`)
+ * çalıştıran saf nokta çözücüsü.
+ */
+export function resolveScrubberPointSemantics(
+  pt: HourlyPoint,
+  baseElevationM = 100
+): ScrubberPointSemantics {
+  const precipitation = Math.max(0, Number(pt.precipitation ?? 0) || 0);
+  const precipProbability = Math.max(
+    0,
+    Math.min(100, Math.round(Number(pt.precipProbability ?? 0) || 0))
+  );
+  const wetBulbC = pt.wetBulbC ?? pt.temperature;
+  const potentialPrecipPhase = inferPotentialPhaseLocal(
+    wetBulbC,
+    pt.precipType,
+    pt.precipPhase
+  );
+
+  const prelimSplit = computeCanonicalPrecipSplit({
+    precipitationMm: precipitation,
+    precipProbabilityPct: precipProbability,
+    airSnowCm: pt.airSnowCm,
+    groundSnowCm: pt.groundSnowCm,
+    roadSnowCm: pt.roadSnowCm,
+    snowSlr: pt.snowSlr,
+    precipPhase: potentialPrecipPhase
+  });
+
+  const isBoneDry =
+    precipitation < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM &&
+    precipProbability < 15;
+  const isWetActive = prelimSplit.isWetActive;
+
+  const precipType: PrecipType = !isWetActive
+    ? "none"
+    : pt.precipType === "snow" ||
+        potentialPrecipPhase === "snow" ||
+        (prelimSplit.airSnowCm >= PRECIP_WETNESS_CONTRACT.SNOW_FLURRY_ACTIVE_CM &&
+          pt.precipType !== "rain")
+      ? "snow"
+      : "rain";
+
+  const precipPhase: PrecipPhase = !isWetActive
+    ? "none"
+    : pt.precipPhase && pt.precipPhase !== "none"
+      ? pt.precipPhase
+      : precipType === "snow"
+        ? "snow"
+        : "rain";
+
+  const split =
+    precipPhase === potentialPrecipPhase
+      ? prelimSplit
+      : computeCanonicalPrecipSplit({
+          precipitationMm: precipitation,
+          precipProbabilityPct: precipProbability,
+          airSnowCm: pt.airSnowCm,
+          groundSnowCm: pt.groundSnowCm,
+          roadSnowCm: pt.roadSnowCm,
+          snowSlr: pt.snowSlr,
+          precipPhase
+        });
+
+  const rawAirSnowProbPct = Math.max(
+    0,
+    Math.min(100, Math.round(Number(pt.airSnowProbPct ?? 0) || 0))
+  );
+  const airSnowProbPct = isBoneDry
+    ? 0
+    : !isWetActive
+      ? Math.min(rawAirSnowProbPct, precipProbability)
+      : rawAirSnowProbPct;
+
+  const lightningProbPct = Math.max(
+    0,
+    Math.min(99, Math.round(Number(pt.lightningProbPct ?? 0) || 0))
+  );
+  const isThundersnow = Boolean(pt.isThundersnow);
+
+  const sky = sanitizeDryWeatherSky({
+    isWet: isWetActive,
+    rawCode: pt.weatherCode,
+    rawCondition: pt.condition,
+    cloudCover: pt.cloudCover,
+    lightningProbPct,
+    isThundersnow,
+    precipPhase,
+    precipitationMm: precipitation
+  });
+
+  const snowLineM = pt.snowLineElevationM ?? null;
+  const snowpackDepthCm = Math.max(0, pt.snowpackDepthCm ?? 0);
+  const showSnowLine = isBoneDry
+    ? false
+    : isSnowLinePhysicallyRelevant({
+        snowLineElevationM: snowLineM,
+        baseElevationM,
+        temperatureC: pt.temperature,
+        temp850hPa: pt.temp850hPa,
+        precipMmHr: precipitation,
+        precipProbabilityPct: precipProbability,
+        airSnowProbPct,
+        snowpackDepthCm
+      });
+
+  return {
+    hourLabel: pt.hourLabel,
+    dayLabel: pt.dayLabel,
+    temperature: pt.temperature,
+    solarElevationDeg: pt.solarElevationDeg,
+    windSpeed: pt.windSpeed,
+    precipitation,
+    liquidRainMm: split.liquidRainMm,
+    snowSweMm: split.snowSweMm,
+    precipProbability,
+    isWetActive,
+    precipType,
+    precipPhase,
+    potentialPrecipPhase,
+    airSnowCm: split.airSnowCm,
+    groundSnowCm: split.groundSnowCm,
+    airSnowProbPct,
+    snowLineM,
+    showSnowLine: Boolean(showSnowLine && snowLineM !== null),
+    weatherCode: sky.weatherCode,
+    condition: sky.condition,
+    lightningProbPct
+  };
 }
 
 function formatWindowSnowPair(
@@ -111,25 +323,28 @@ function formatWindowSnowPair(
   groundCm: number,
   unit: UnitSystem
 ): string {
-  if (unit === "imperial") {
-    return `Hava ${(airCm / 2.54).toFixed(1)} · Yer ${(groundCm / 2.54).toFixed(1)} in`;
-  }
-  return `Hava ${airCm.toFixed(1)} · Yer ${groundCm.toFixed(1)} cm`;
+  return `Hava ${formatSnowDepth(airCm, unit)} · Yer ${formatSnowDepth(groundCm, unit)}`;
 }
 
-function formatHoveredHourlyRate(pt: HourlyPoint, unit: UnitSystem): string {
-  const airSnow = pt.airSnowCm ?? 0;
-  const groundSnow = pt.groundSnowCm ?? 0;
-  if (airSnow >= 0.05 || (pt.precipPhase === "snow" && pt.precipitation >= 0.05)) {
-    if (unit === "imperial") {
-      return `Saatlik: ❄ H ${(airSnow / 2.54).toFixed(2)} / Y ${(groundSnow / 2.54).toFixed(2)} in/sa`;
-    }
-    return `Saatlik: ❄ H ${airSnow.toFixed(1)} / Y ${groundSnow.toFixed(1)} cm/sa`;
+function formatCanonicalHourlyRate(
+  sem: ScrubberPointSemantics,
+  unit: UnitSystem
+): string {
+  if (!sem.isWetActive) {
+    return `Saatlik: ${formatPrecip(0, unit, { per: "hour" })}`;
   }
-  if (unit === "imperial") {
-    return `Saatlik: ${(pt.precipitation / 25.4).toFixed(2)} in/sa`;
+  if (sem.airSnowCm > 0 || sem.precipPhase === "snow") {
+    const sweSuffix =
+      sem.snowSweMm > 0 ? ` (SWE ${formatPrecip(sem.snowSweMm, unit)})` : "";
+    return `Saatlik: ❄ Hava ${formatSnowDepth(sem.airSnowCm, unit, {
+      per: "hour"
+    })} / Zemin ${formatSnowDepth(sem.groundSnowCm, unit, {
+      per: "hour"
+    })}${sweSuffix}`;
   }
-  return `Saatlik: ${pt.precipitation.toFixed(1)} mm/sa`;
+  const activeLiquid =
+    sem.liquidRainMm > 0 ? sem.liquidRainMm : sem.precipitation;
+  return `Saatlik: ${formatPrecip(activeLiquid, unit, { per: "hour" })}`;
 }
 
 function TimeScrubberBase({
@@ -139,7 +354,10 @@ function TimeScrubberBase({
   unit,
   horizonHours,
   onHorizonChange,
-  canonicalNow
+  canonicalNow,
+  bundle,
+  temporalView,
+  baseElevationM
 }: TimeScrubberProps) {
   const [playing, setPlaying] = useState(false);
   const [preferredHorizon, setPreferredHorizon] = useState<ScrubberHorizon>(
@@ -176,12 +394,16 @@ function TimeScrubberBase({
       ? minHorizonForActiveFrame
       : preferredHorizon;
 
+  const effectiveCanonicalNow = canonicalNow ?? bundle?.current;
+  const effectiveBaseElevM =
+    baseElevationM ?? bundle?.location.elevation ?? 100;
+
   const normalizedHourly = useMemo(() => {
-    if (!canonicalNow || hourly.length === 0) return hourly;
+    if (!effectiveCanonicalNow || hourly.length === 0) return hourly;
     const copy = hourly.slice();
-    copy[0] = mergeCanonicalNowIntoHour0(hourly[0], canonicalNow);
+    copy[0] = mergeCanonicalNowIntoHour0(hourly[0], effectiveCanonicalNow);
     return copy;
-  }, [hourly, canonicalNow]);
+  }, [hourly, effectiveCanonicalNow]);
 
   const slice = useMemo(
     () => normalizedHourly.slice(0, Math.min(horizon, normalizedHourly.length)),
@@ -189,40 +411,62 @@ function TimeScrubberBase({
   );
 
   const maxIdx = Math.max(0, slice.length - 1);
-  const clampedIdx = Math.min(frameIndex, maxIdx);
-  const active = slice[clampedIdx];
-  const hovered = hoverIdx !== null ? slice[Math.min(hoverIdx, maxIdx)] : null;
+  const clampedIdx = Math.min(Math.max(0, frameIndex), maxIdx);
+
+  const sliceSemantics = useMemo(
+    () =>
+      slice.map((pt) => resolveScrubberPointSemantics(pt, effectiveBaseElevM)),
+    [slice, effectiveBaseElevM]
+  );
+
+  const activeSem = useMemo<ScrubberPointSemantics | null>(() => {
+    if (slice.length === 0) return null;
+    if (temporalView && temporalView.frameIndex === clampedIdx) {
+      return telemetryToScrubberSemantics(temporalView.telemetry);
+    }
+    if (bundle) {
+      return telemetryToScrubberSemantics(
+        resolveActiveTemporalView(bundle, clampedIdx).telemetry
+      );
+    }
+    return sliceSemantics[clampedIdx] ?? null;
+  }, [bundle, clampedIdx, slice.length, sliceSemantics, temporalView]);
+
+  const clampedHoverIdx =
+    hoverIdx !== null ? Math.min(Math.max(0, hoverIdx), maxIdx) : null;
+
+  const hoveredSem = useMemo<ScrubberPointSemantics | null>(() => {
+    if (clampedHoverIdx === null || slice.length === 0) return null;
+    if (clampedHoverIdx === clampedIdx && activeSem) return activeSem;
+    if (bundle) {
+      return telemetryToScrubberSemantics(
+        resolveActiveTemporalView(bundle, clampedHoverIdx).telemetry
+      );
+    }
+    return sliceSemantics[clampedHoverIdx] ?? null;
+  }, [activeSem, bundle, clampedHoverIdx, clampedIdx, slice.length, sliceSemantics]);
 
   const windowTotals = useMemo(() => {
     let rainMm = 0;
+    let snowSweMm = 0;
     let airSnowCm = 0;
     let groundSnowCm = 0;
-    let maxAirSnowProbPct = 0;
 
-    for (const pt of slice) {
-      const aSnow = pt.airSnowCm ?? 0;
-      const gSnow = pt.groundSnowCm ?? 0;
-      airSnowCm += aSnow;
-      groundSnowCm += gSnow;
-      if ((pt.airSnowProbPct ?? 0) > maxAirSnowProbPct) {
-        maxAirSnowProbPct = pt.airSnowProbPct ?? 0;
-      }
-
-      if (pt.precipPhase === "snow" && aSnow > 0) {
-        continue;
-      }
-      const slr = pt.snowSlr && pt.snowSlr > 0 ? pt.snowSlr : 10;
-      const snowSweMm = aSnow > 0 ? (aSnow * 10) / slr : 0;
-      rainMm += Math.max(0, (pt.precipitation ?? 0) - snowSweMm);
+    for (const sem of sliceSemantics) {
+      if (!sem.isWetActive) continue;
+      rainMm += sem.liquidRainMm;
+      snowSweMm += sem.snowSweMm;
+      airSnowCm += sem.airSnowCm;
+      groundSnowCm += sem.groundSnowCm;
     }
 
     return {
-      rainMm,
-      airSnowCm,
-      groundSnowCm,
-      maxAirSnowProbPct
+      rainMm: Number(rainMm.toFixed(2)),
+      snowSweMm: Number(snowSweMm.toFixed(2)),
+      airSnowCm: Number(airSnowCm.toFixed(2)),
+      groundSnowCm: Number(groundSnowCm.toFixed(2))
     };
-  }, [slice]);
+  }, [sliceSemantics]);
 
   useEffect(() => {
     if (!playing || slice.length <= 1) return;
@@ -239,7 +483,7 @@ function TimeScrubberBase({
   const stepX = width / Math.max(1, slice.length - 1);
 
   const curveGeometry = useMemo(() => {
-    if (slice.length < 2) {
+    if (sliceSemantics.length < 2) {
       return {
         tempPath: "",
         areaPath: "",
@@ -257,14 +501,14 @@ function TimeScrubberBase({
         }>
       };
     }
-    const temps = slice.map((h) => h.temperature);
+    const temps = sliceSemantics.map((s) => s.temperature);
     const minT = Math.min(...temps) - 1;
     const maxT = Math.max(...temps) + 1;
     const spanT = Math.max(1, maxT - minT);
 
-    const pts = slice.map((h, i) => ({
+    const pts = sliceSemantics.map((s, i) => ({
       x: i * stepX,
-      y: height - 8 - ((h.temperature - minT) / spanT) * (height - 16)
+      y: height - 8 - ((s.temperature - minT) / spanT) * (height - 16)
     }));
     const tempPath = buildSmoothCurvePath(pts, 0.2);
     const areaPath = `${tempPath} L${width},${height} L0,${height} Z`;
@@ -290,13 +534,21 @@ function TimeScrubberBase({
       idx: number;
     }> = [];
 
-    for (let i = 0; i < slice.length; i++) {
-      const h = slice[i];
-      const barH = (h.precipProbability / 100) * (height - 12);
+    for (let i = 0; i < sliceSemantics.length; i++) {
+      const sem = sliceSemantics[i];
+      if (
+        !sem.isWetActive &&
+        sem.precipProbability < PRECIP_WETNESS_CONTRACT.GHOST_POP_MIN_PCT
+      ) {
+        continue;
+      }
+      const barH = (sem.precipProbability / 100) * (height - 12);
       if (barH <= 1) continue;
-      const vis = getPrecipPhaseVisual(h.precipPhase, h.precipType);
+      const vis = sem.isWetActive
+        ? getPrecipPhaseVisual(sem.precipPhase, sem.precipType)
+        : getPrecipPhaseVisual("none", "none");
       bars.push({
-        key: h.time,
+        key: slice[i]?.time ?? `${i}`,
         x: i * stepX - barW / 2,
         y: height - barH,
         w: barW,
@@ -309,17 +561,17 @@ function TimeScrubberBase({
     }
 
     return { tempPath, areaPath, ys: pts.map((p) => p.y), bars };
-  }, [horizon, slice, stepX]);
+  }, [horizon, slice, sliceSemantics, stepX]);
 
-  if (slice.length < 2 || !active) return null;
+  if (slice.length < 2 || !activeSem) return null;
 
   const activePctX = (clampedIdx / Math.max(1, slice.length - 1)) * 100;
   const activePctY =
     ((curveGeometry.ys[clampedIdx] ?? height / 2) / height) * 100;
 
   const hoverPctX =
-    hoverIdx !== null
-      ? (Math.min(hoverIdx, maxIdx) / Math.max(1, slice.length - 1)) * 100
+    clampedHoverIdx !== null
+      ? (clampedHoverIdx / Math.max(1, slice.length - 1)) * 100
       : null;
 
   const pickIndexFromClientX = (el: HTMLDivElement, clientX: number): number => {
@@ -355,11 +607,35 @@ function TimeScrubberBase({
   );
 
   const horizonLabel = horizon === 240 ? "10g" : `${slice.length}s`;
-  const activeTempStr = formatTemperature(active.temperature, unit);
+  const activeTempStr = formatTemperature(activeSem.temperature, unit);
   const ariaValueText =
     clampedIdx === 0
-      ? `Şimdi (${active.hourLabel}), ${activeTempStr}, ${active.condition}`
-      : `${active.dayLabel} ${active.hourLabel}, ${activeTempStr}, ${active.condition}`;
+      ? `Şimdi (${activeSem.hourLabel}), ${activeTempStr}, ${activeSem.condition}`
+      : `${activeSem.dayLabel} ${activeSem.hourLabel}, ${activeTempStr}, ${activeSem.condition}`;
+
+  const activeRateSummary = (() => {
+    if (!activeSem.isWetActive) {
+      return `${formatPrecip(0, unit)} · PoP %${activeSem.precipProbability}`;
+    }
+    if (activeSem.airSnowCm > 0 || activeSem.precipPhase === "snow") {
+      const sweStr =
+        activeSem.snowSweMm > 0
+          ? ` · SWE ${formatPrecip(activeSem.snowSweMm, unit)}`
+          : "";
+      const liqStr =
+        activeSem.liquidRainMm > 0
+          ? ` · Yağmur ${formatPrecip(activeSem.liquidRainMm, unit)}`
+          : "";
+      return `Hava ${formatSnowDepth(activeSem.airSnowCm, unit, {
+        per: "hour"
+      })} · Zemin ${formatSnowDepth(activeSem.groundSnowCm, unit, {
+        per: "hour"
+      })}${sweStr}${liqStr} · PoP %${activeSem.precipProbability}`;
+    }
+    const liqMm =
+      activeSem.liquidRainMm > 0 ? activeSem.liquidRainMm : activeSem.precipitation;
+    return `${formatPrecip(liqMm, unit)} · PoP %${activeSem.precipProbability}`;
+  })();
 
   return (
     <div className="surface-panel w-full px-4 py-3.5 sm:px-5 space-y-2.5">
@@ -429,20 +705,28 @@ function TimeScrubberBase({
                 </div>
               )}
             </div>
-            <p className="flex items-center gap-1.5 text-xs text-ink-muted truncate">
+            <p className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
               <AnimatedWeatherIcon
-                code={active.weatherCode}
-                isNight={active.solarElevationDeg < -3}
-                precipPhase={active.precipPhase}
-                intensityMm={active.precipitation}
-                windSpeedKmh={active.windSpeed}
+                code={activeSem.weatherCode}
+                isNight={activeSem.solarElevationDeg < -3}
+                precipPhase={activeSem.isWetActive ? activeSem.precipPhase : "none"}
+                intensityMm={activeSem.isWetActive ? activeSem.precipitation : 0}
+                windSpeedKmh={activeSem.windSpeed}
                 phaseSeed={clampedIdx}
                 className="h-4 w-4 shrink-0"
               />
               <span className="truncate">
                 {clampedIdx === 0
-                  ? `Şimdi · ${active.condition}`
-                  : `${active.dayLabel} ${active.hourLabel} · ${active.condition}`}
+                  ? `Şimdi · ${activeSem.condition}`
+                  : `${activeSem.dayLabel} ${activeSem.hourLabel} · ${activeSem.condition}`}
+                {" · "}
+                {activeRateSummary}
+                {activeSem.airSnowProbPct > 0
+                  ? ` · Kar İhtimali %${activeSem.airSnowProbPct}`
+                  : ""}
+                {activeSem.showSnowLine && activeSem.snowLineM !== null
+                  ? ` · Kar Sınırı: ${formatElevation(activeSem.snowLineM, unit)}`
+                  : ""}
               </span>
             </p>
           </div>
@@ -471,13 +755,11 @@ function TimeScrubberBase({
             >
               <CloudRain className="h-3.5 w-3.5 shrink-0" />
               <span>
-                {horizonLabel} Toplam:{" "}
-                {formatWindowRainTotal(windowTotals.rainMm, unit)}
+                {horizonLabel} Toplam: {formatPrecip(windowTotals.rainMm, unit)}
               </span>
             </span>
           )}
-          {(windowTotals.airSnowCm >= 0.1 ||
-            windowTotals.maxAirSnowProbPct >= 25) && (
+          {windowTotals.airSnowCm >= 0.1 && (
             <span
               title={`${horizonLabel} penceresi toplam havada yağan / zeminde tutan kar`}
               className="flex items-center gap-1 rounded-lg border border-sky-300/30 bg-sky-400/12 px-2.5 py-1 text-[11px] sm:text-xs text-sky-100"
@@ -494,13 +776,13 @@ function TimeScrubberBase({
             </span>
           )}
           <span className="rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1 text-ink-primary">
-            {active.hourLabel} · <AnimatedNumber value={activeTempStr} />
+            {activeSem.hourLabel} · <AnimatedNumber value={activeTempStr} />
           </span>
         </div>
       </div>
 
       <div className="relative pt-6">
-        {hovered && hoverPctX !== null && (
+        {hoveredSem && hoverPctX !== null && (
           <div
             className="atmos-hud-glass pointer-events-none absolute top-0 z-20 -translate-x-1/2 max-w-[calc(100%-1rem)] flex items-center gap-1.5 whitespace-normal sm:whitespace-nowrap rounded-lg px-2 sm:px-2.5 py-0.5 font-mono text-[10px] sm:text-[11px] leading-tight text-ink-primary tabular"
             style={{
@@ -508,21 +790,24 @@ function TimeScrubberBase({
             }}
           >
             <AnimatedWeatherIcon
-              code={hovered.weatherCode}
-              isNight={hovered.solarElevationDeg < -3}
-              precipPhase={hovered.precipPhase}
-              intensityMm={hovered.precipitation}
-              phaseSeed={hoverIdx ?? 0}
+              code={hoveredSem.weatherCode}
+              isNight={hoveredSem.solarElevationDeg < -3}
+              precipPhase={hoveredSem.isWetActive ? hoveredSem.precipPhase : "none"}
+              intensityMm={hoveredSem.isWetActive ? hoveredSem.precipitation : 0}
+              phaseSeed={clampedHoverIdx ?? 0}
               animated={false}
               className="h-3.5 w-3.5 shrink-0"
             />
             <span className="min-w-0 break-words sm:truncate">
-              {hovered.dayLabel} {hovered.hourLabel} ·{" "}
-              {formatTemperature(hovered.temperature, unit)} · %
-              {hovered.precipProbability} ·{" "}
-              {formatHoveredHourlyRate(hovered, unit)}
-              {(hovered.lightningProbPct ?? 0) >= 25
-                ? ` · ⚡%${hovered.lightningProbPct}`
+              {hoveredSem.dayLabel} {hoveredSem.hourLabel} ·{" "}
+              {formatTemperature(hoveredSem.temperature, unit)} ·{" "}
+              {hoveredSem.condition} · %{hoveredSem.precipProbability} ·{" "}
+              {formatCanonicalHourlyRate(hoveredSem, unit)}
+              {hoveredSem.showSnowLine && hoveredSem.snowLineM !== null
+                ? ` · Kar Sınırı ${formatElevation(hoveredSem.snowLineM, unit)}`
+                : ""}
+              {hoveredSem.lightningProbPct >= 25
+                ? ` · ⚡%${hoveredSem.lightningProbPct}`
                 : ""}
             </span>
           </div>
@@ -607,7 +892,7 @@ function TimeScrubberBase({
             </defs>
 
             {curveGeometry.bars.map((b) => {
-              const isFocus = b.idx === clampedIdx || b.idx === hoverIdx;
+              const isFocus = b.idx === clampedIdx || b.idx === clampedHoverIdx;
               return (
                 <rect
                   key={b.key}

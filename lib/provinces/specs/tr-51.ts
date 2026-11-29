@@ -1,5 +1,6 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
 import type { ProvinceSpec } from "../types";
 
 const CLIM_TR_51 = TR81_CLIMATOLOGY_1991_2020["TR-51"];
@@ -13,7 +14,7 @@ export const TR_51_ALADAGLAR_GULEK_REGIME = Object.freeze({
 });
 
 /**
- * ATMOS v5.0 — Wave 3B (REG-14) Bespoke Microclimate Spec: TR-51 Niğde
+ * ATMOS v5.0 — Wave 3B/3C (REG-14) Bespoke Microclimate Spec: TR-51 Niğde
  *
  * Key Physical Mechanisms:
  *  1. Aladağlar (`3,756 m` Demirkazık) & Bolkar Mountains W/NW Alpine Snow Wall:
@@ -24,11 +25,12 @@ export const TR_51_ALADAGLAR_GULEK_REGIME = Object.freeze({
  *     Funnels bidirectional NNE–SSW winds (`speedMultiplier: 1.45`, `gustMultiplier: 1.62`) through
  *     the northern exit of Cilician Gates (`Gülek Boğazı`), producing heavy pass snow/blizzards
  *     and turbulent nocturnal inversion breakup.
- *  3. Strict Zero-METAR Isolation (`icaoWhitelist: []`):
+ *  3. Strict Zero-METAR Isolation (`icaoWhitelist: []`) & Alpine Siberian QC Bounds:
  *     Blocks Kayseri (`LTAU`), Nevşehir (`LTAZ`), and low-elevation Adana (`LTAF`) from leaking
- *     across the Aladağlar/Bolkar/Erciyes divides.
+ *     across the Aladağlar/Bolkar/Erciyes divides, while preserving high alpine frost readings
+ *     (`minPlausibleTempC: -36.5`, `maxPlausibleMslpHpa: 1057`).
  */
-const SPEC_TR_51: ProvinceSpec = {
+const SPEC_TR_51 = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-51",
   plateCode: 51,
   slug: "nigde",
@@ -62,7 +64,7 @@ const SPEC_TR_51: ProvinceSpec = {
     {
       id: "tr-51-bor-ovasi",
       name: "Bor Kurak Ovası",
-      role: "coast",
+      role: "plain",
       lat: 37.9214,
       lon: 34.5528,
       elevationM: 1115
@@ -234,7 +236,7 @@ const SPEC_TR_51: ProvinceSpec = {
       nameTr: "Niğde Merkez (WMO 17250)",
       lat: 37.9587,
       lon: 34.6795,
-      demElevationM: 1211,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17250],
       subBasinId: "nigde_central_corridor",
       urbanFraction: 0.58,
       coldPoolSusceptibility: 0.62,
@@ -245,7 +247,7 @@ const SPEC_TR_51: ProvinceSpec = {
       nameTr: "Bor (Kurak Ova)",
       lat: 37.9214,
       lon: 34.5528,
-      demElevationM: 1215,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18502],
       subBasinId: "bor_altunhisar_arid_plain",
       urbanFraction: 0.38,
       coldPoolSusceptibility: 0.82,
@@ -257,7 +259,7 @@ const SPEC_TR_51: ProvinceSpec = {
       nameTr: "Altunhisar (Batı Bozkırı)",
       lat: 38.0015,
       lon: 34.3588,
-      demElevationM: 1185,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18501],
       subBasinId: "bor_altunhisar_arid_plain",
       urbanFraction: 0.2,
       coldPoolSusceptibility: 0.86,
@@ -269,7 +271,7 @@ const SPEC_TR_51: ProvinceSpec = {
       nameTr: "Ulukışla (Gülek Kuzey Çıkışı)",
       lat: 37.548,
       lon: 34.4867,
-      demElevationM: 1453,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17906],
       subBasinId: "ulukisla_gulek_north_gate",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.4,
@@ -281,7 +283,7 @@ const SPEC_TR_51: ProvinceSpec = {
       nameTr: "Çamardı (Aladağlar Batı Yamacı)",
       lat: 37.8358,
       lon: 34.9975,
-      demElevationM: 1603,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18214],
       subBasinId: "camardi_aladaglar_bolkar_alpine",
       urbanFraction: 0.16,
       coldPoolSusceptibility: 0.44,
@@ -293,7 +295,7 @@ const SPEC_TR_51: ProvinceSpec = {
       nameTr: "Çiftlik (Melendiz Yüksek Çanağı)",
       lat: 38.1431,
       lon: 34.4619,
-      demElevationM: 1630,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18503],
       subBasinId: "ciftlik_melendiz_caldera_basin",
       urbanFraction: 0.18,
       coldPoolSusceptibility: 0.9,
@@ -305,7 +307,7 @@ const SPEC_TR_51: ProvinceSpec = {
       nameTr: "Aladağlar / Bolkar Yüksek Kar İstasyonu",
       lat: 37.482,
       lon: 34.612,
-      demElevationM: 2240,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18899],
       subBasinId: "camardi_aladaglar_bolkar_alpine",
       urbanFraction: 0.02,
       coldPoolSusceptibility: 0.25,
@@ -530,13 +532,18 @@ const SPEC_TR_51: ProvinceSpec = {
     }
   ],
   qcAndMosBounds: {
-    minPlausibleTempC: -30,
+    minPlausibleTempC: -36.5,
     maxPlausibleTempC: 42,
     minPlausibleMslpHpa: 984,
-    maxPlausibleMslpHpa: 1046,
+    maxPlausibleMslpHpa: 1057,
     kalmanTempBiasCapC: 5.5
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 1.8,
+    referenceUrbanFraction: 0.58,
+    coldBasinAirportIcaos: Object.freeze([] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_51: ProvinceSpec = Object.freeze(SPEC_TR_51);
+export const PROVINCE_SPEC_TR_51: ProvinceSpec = SPEC_TR_51;
 export default PROVINCE_SPEC_TR_51;

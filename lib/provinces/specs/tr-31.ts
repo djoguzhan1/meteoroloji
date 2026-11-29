@@ -6,16 +6,19 @@ const HATAY_CLIM = TR81_CLIMATOLOGY_1991_2020["TR-31"];
 const HATAY_HYPSO = TR81_HYPSOMETRIC_PROFILES["TR-31"];
 
 /**
- * Bespoke Amanos (Nur) Mountains double-sided barrier & Belen/Yarıkkaya katabatic storm contract for `TR-31` Hatay.
+ * Bespoke Amanos (Nur) Mountains double-sided barrier, Belen/Yarıkkaya katabatic storm &
+ * Amik Lakebed Airport (`LTDA` / `17371`) frost-fog basin isolation contract for `TR-31` Hatay.
  * Strictly blocks Syrian aerodromes (`OSLK` Latakia, `OSAP` Aleppo) while locking `LTDA` Hatay Airport.
  */
 export const TR_31_AMANOS_BIFACIAL_CONTRACT = Object.freeze({
   amanosBozdagPeakM: 2240,
   belenPassElevationM: 750,
   amikBasinFloorM: 85,
+  ltdaAirportLakebedM: 80,
   yarikkayaSpeedMultiplier: 1.42,
   yarikkayaGustMultiplier: 1.55,
   allowedMetarIcaos: Object.freeze(["LTDA"] as const),
+  coldBasinAirportIcaos: Object.freeze(["LTDA"] as const),
   blockedForeignMetarIcaos: Object.freeze(["OSLK", "OSAP", "OSDI", "OLBA"] as const)
 });
 
@@ -28,7 +31,7 @@ const specTr31: ProvinceSpec = {
   climateRegion: "AKDENIZ",
   calibrationTier: "TIER_A_WMO",
   donorCluster: "MEDITERRANEAN_COASTAL_OROG",
-  icaoWhitelist: ["LTDA"],
+  icaoWhitelist: Object.freeze(["LTDA"]),
   domainBounds: {
     minLat: 35.8077,
     maxLat: 37.0082,
@@ -54,8 +57,8 @@ const specTr31: ProvinceSpec = {
       id: "hatay-iskenderun-coast-tr",
       name: "İskenderun / Arsuz Körfez Kıyısı",
       role: "coast",
-      lat: 36.5924,
-      lon: 36.1582,
+      lat: 36.5872,
+      lon: 36.1734,
       elevationM: 4
     },
     {
@@ -129,7 +132,7 @@ const specTr31: ProvinceSpec = {
       polygonOrBbox: {
         minLat: 35.8077,
         maxLat: 36.85,
-        minLon: 36.12,
+        minLon: 36.05,
         maxLon: 36.6953
       },
       elevationRangeM: [75, 480],
@@ -175,11 +178,35 @@ const specTr31: ProvinceSpec = {
       coldPoolSusceptibility: 0.52,
       verticalStratumRole: "basin_floor"
     },
+    LTDA: {
+      stationId: "LTDA",
+      nameTr: "Hatay Amik Ovası Havalimanı (LTDA · 80m Kurutulmuş Göl Tabanı)",
+      lat: 36.3628,
+      lon: 36.2822,
+      demElevationM: 80,
+      subBasinId: "amik_asi_reyhanli_basin",
+      urbanFraction: 0.08,
+      coldPoolSusceptibility: 0.9,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "17371": {
+      stationId: 17371,
+      nameTr: "Hatay Amik Ovası Havalimanı (WMO 17371 / LTDA)",
+      lat: 36.3628,
+      lon: 36.2822,
+      demElevationM: 80,
+      subBasinId: "amik_asi_reyhanli_basin",
+      urbanFraction: 0.08,
+      coldPoolSusceptibility: 0.9,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
     "17370": {
       stationId: 17370,
       nameTr: "İskenderun Kıyı (WMO 17370)",
-      lat: 36.5924,
-      lon: 36.1582,
+      lat: 36.5872,
+      lon: 36.1734,
       demElevationM: 4,
       subBasinId: "iskenderun_dortyol_coastal_strip",
       urbanFraction: 0.82,
@@ -214,8 +241,8 @@ const specTr31: ProvinceSpec = {
     "18858": {
       stationId: 18858,
       nameTr: "Hatay Arsuz",
-      lat: 36.24,
-      lon: 35.7833,
+      lat: 36.4119,
+      lon: 35.8919,
       demElevationM: 24,
       subBasinId: "iskenderun_dortyol_coastal_strip",
       urbanFraction: 0.38,
@@ -256,7 +283,8 @@ const specTr31: ProvinceSpec = {
       subBasinId: "amik_asi_reyhanli_basin",
       urbanFraction: 0.36,
       coldPoolSusceptibility: 0.76,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     }
   },
   verticalProfileSpec: {
@@ -486,8 +514,14 @@ const specTr31: ProvinceSpec = {
     minPlausibleMslpHpa: 984,
     maxPlausibleMslpHpa: 1042,
     kalmanTempBiasCapC: 5.5
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.3,
+    referenceUrbanFraction: 0.78,
+    coldBasinAirportIcaos: Object.freeze(["LTDA"] as const)
+  })
 };
 
-export const PROVINCE_SPEC_TR_31: ProvinceSpec = Object.freeze(specTr31);
+export const SPEC_TR_31: ProvinceSpec = Object.freeze(specTr31);
+export const PROVINCE_SPEC_TR_31: ProvinceSpec = SPEC_TR_31;
 export default PROVINCE_SPEC_TR_31;

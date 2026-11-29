@@ -15,7 +15,7 @@ export const TR_10_CALIBRATION_ANCHOR_META = Object.freeze({
   blockedNeighborIcaos: ["LTBR", "LTBH", "LTBJ"] as const
 });
 
-export const PROVINCE_SPEC_TR_10: ProvinceSpec = Object.freeze<ProvinceSpec>({
+export const SPEC_TR_10: ProvinceSpec = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-10",
   plateCode: 10,
   slug: "balikesir",
@@ -202,9 +202,22 @@ export const PROVINCE_SPEC_TR_10: ProvinceSpec = Object.freeze<ProvinceSpec>({
       lon: 27.9216,
       demElevationM: 102,
       subBasinId: "balikesir_susurluk_basin",
-      urbanFraction: 0.25,
-      coldPoolSusceptibility: 0.78,
-      verticalStratumRole: "basin_floor"
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.82,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    LTBF: {
+      stationId: "LTBF",
+      nameTr: "Balıkesir Merkez Havalimanı (LTBF / WMO 17150 Ova Ayazı)",
+      lat: 39.6083,
+      lon: 27.9216,
+      demElevationM: 102,
+      subBasinId: "balikesir_susurluk_basin",
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.82,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "17705": {
       stationId: 17705,
@@ -215,7 +228,20 @@ export const PROVINCE_SPEC_TR_10: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "balikesir_susurluk_basin",
       urbanFraction: 0.34,
       coldPoolSusceptibility: 0.72,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "17158": {
+      stationId: 17158,
+      nameTr: "Balya İç Batı Yamaç Kuşağı",
+      lat: 39.7486,
+      lon: 27.5833,
+      demElevationM: 631,
+      subBasinId: "balikesir_susurluk_basin",
+      urbanFraction: 0.18,
+      coldPoolSusceptibility: 0.42,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     },
     "17114": {
       stationId: 17114,
@@ -226,7 +252,8 @@ export const PROVINCE_SPEC_TR_10: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "bandirma_erdek_marmara_coast",
       urbanFraction: 0.62,
       coldPoolSusceptibility: 0.14,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17115": {
       stationId: 17115,
@@ -237,7 +264,20 @@ export const PROVINCE_SPEC_TR_10: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "bandirma_erdek_marmara_coast",
       urbanFraction: 0.26,
       coldPoolSusceptibility: 0.18,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    LTBG: {
+      stationId: "LTBG",
+      nameTr: "Bandırma Havalimanı (LTBG / Güney Marmara Poyraz Kıyısı)",
+      lat: 40.3066,
+      lon: 27.9738,
+      demElevationM: 42,
+      subBasinId: "bandirma_erdek_marmara_coast",
+      urbanFraction: 0.26,
+      coldPoolSusceptibility: 0.18,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17635": {
       stationId: 17635,
@@ -248,7 +288,8 @@ export const PROVINCE_SPEC_TR_10: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "bandirma_erdek_marmara_coast",
       urbanFraction: 0.38,
       coldPoolSusceptibility: 0.1,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17145": {
       stationId: 17145,
@@ -259,7 +300,8 @@ export const PROVINCE_SPEC_TR_10: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "edremit_ayvalik_aegean_bay",
       urbanFraction: 0.56,
       coldPoolSusceptibility: 0.2,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17143": {
       stationId: 17143,
@@ -270,7 +312,20 @@ export const PROVINCE_SPEC_TR_10: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "edremit_ayvalik_aegean_bay",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.24,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    LTFD: {
+      stationId: "LTFD",
+      nameTr: "Balıkesir Koca Seyit Havalimanı (LTFD / Edremit Körfez)",
+      lat: 39.5457,
+      lon: 27.0016,
+      demElevationM: 19,
+      subBasinId: "edremit_ayvalik_aegean_bay",
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.24,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17175": {
       stationId: 17175,
@@ -281,7 +336,8 @@ export const PROVINCE_SPEC_TR_10: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "edremit_ayvalik_aegean_bay",
       urbanFraction: 0.5,
       coldPoolSusceptibility: 0.1,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17700": {
       stationId: 17700,
@@ -378,7 +434,7 @@ export const PROVINCE_SPEC_TR_10: ProvinceSpec = Object.freeze<ProvinceSpec>({
       },
       onshoreWindSectorDeg: { fromDeg: 200, toDeg: 285 },
       effectiveFetchKm: 180,
-      convectiveInstabilityUpperHpa: 700,
+      convectiveInstabilityUpperHpa: 850,
       dekWatchDeltaTC: 13.0,
       dekHeavyDeltaTC: 16.0,
       seaBreezeSpec: {
@@ -580,7 +636,13 @@ export const PROVINCE_SPEC_TR_10: ProvinceSpec = Object.freeze<ProvinceSpec>({
     minPlausibleMslpHpa: 974,
     maxPlausibleMslpHpa: 1052,
     kalmanTempBiasCapC: 4.8
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.5,
+    referenceUrbanFraction: 0.62,
+    coldBasinAirportIcaos: Object.freeze(["LTBF"] as const)
+  })
 });
 
+export const PROVINCE_SPEC_TR_10: ProvinceSpec = SPEC_TR_10;
 export default PROVINCE_SPEC_TR_10;

@@ -6,24 +6,26 @@ const CLIM_TR_25 = TR81_CLIMATOLOGY_1991_2020["TR-25"];
 const HYPSO_TR_25 = TR81_HYPSOMETRIC_PROFILES["TR-25"];
 
 /**
- * ATMOS v5.0 — Wave 3C (REG-17) Bespoke Microclimate Spec: TR-25 Erzurum
+ * ATMOS v5.0 — Wave 3D (REG-IMPL-17) Bespoke Microclimate Spec: TR-25 Erzurum
  *
  * Key Synoptic & Microclimate Mechanisms (Siberian High Plateau — 700 hPa Reference):
  *  1. Karasu Basin Floor (`LTCE` / WMO `17096`, 1,758 m, `excludeFromCenterHeadline: true`,
  *     `coldPoolSusceptibility: 0.96`) vs. Erzurum City Center (`17095` Yakutiye / Palandöken
- *     Northern Foothill Thermal Belt, ~1,890–1,950 m):
+ *     Northern Foothill Thermal Belt, ~1,890–1,960 m):
  *     Under clear winter Siberian anticyclones over fresh snowpack (`snowDepthTriggerCm: 5`,
- *     `maxExtraRadiativeCoolingC: 7.5`), katabatic drainage plunges the Karasu floor to `-35°C`
- *     while the sloping Yakutiye–Palandöken foothill canopy stays `4–8°C` milder (`~-27°C..-30°C`).
- *  2. Palandöken – Ejder3200 (`3,176 m`) & Kargapazarı Alpine Wall (`maxPhysicalPeakM: 3,937 m`):
+ *     `maxExtraRadiativeCoolingC: 7.5`), katabatic drainage plunges the Karasu–Aziziye–Pasinler–Köprüköy
+ *     floor to `-35°C..-42°C` while the sloping Yakutiye–Palandöken foothill canopy stays `4–8°C` milder.
+ *  2. Palandöken – Ejder3200 (`3,176 m`), Konaklı (`2,492 m`) & Kargapazarı Alpine Wall (`maxPhysicalPeakM: 3,937 m`):
  *     Free-tropospheric alpine snow regime above the `Z_i = 2,138 m` cold-pool lid; `deltaPressureTopHpa: 700`
  *     avoids subterranean `850/925 hPa` artifacts since `1,900 m` already sits near `~805 hPa`.
- *  3. İspir – Tortum – Uzundere – Oltu Çoruh Canyon Micro-Mild Belt (`~1,050–1,350 m`):
- *     Strongly decoupled north of the Dumlu–Mescit–Kargapazarı divide (`barrierCouplingMatrix <= 0.18`
- *     against Erzurum basin sub-basins), sheltered from Karasu radiative frost and subject to
- *     southerly adiabatic Foehn descent down the Çoruh gorge.
+ *  3. İspir – Tortum – Uzundere – Oltu – Olur – Pazaryolu – Narman Çoruh Canyon Micro-Mild Belt (`~1,050–1,660 m`)
+ *     vs. Şenkaya Allahuekber Highland (`1,846 m`):
+ *     Çoruh gorge valleys are strongly decoupled north of the Dumlu–Mescit–Kargapazarı divide
+ *     (`barrierCouplingMatrix <= 0.18` against Karasu/Erzurum sub-basins), sheltered from Karasu radiative
+ *     frost and subject to southerly adiabatic Foehn descent down the Çoruh canyon, while high-altitude
+ *     Şenkaya (`1,846 m`) sits on the continental Allahuekber–Göle divide (`SENKAYA_ALLAHUEKBER_PLATEAU`).
  */
-const SPEC_TR_25: ProvinceEngineSpec = {
+const SPEC_TR_25: ProvinceEngineSpec = Object.freeze<ProvinceEngineSpec>({
   provinceCode: "TR-25",
   plateCode: 25,
   slug: "erzurum",
@@ -119,7 +121,7 @@ const SPEC_TR_25: ProvinceEngineSpec = {
     },
     {
       id: "KARASU_OVA_FLOOR",
-      labelTr: "Karasu – Aziziye (LTCE 1758 m) – Aşkale – Pasinler Radyasyonel Ayaz Tabanı",
+      labelTr: "Karasu – Aziziye (LTCE 1758 m) – Aşkale – Pasinler – Köprüköy Radyasyonel Ayaz Tabanı",
       polygonOrBbox: {
         minLat: 39.91,
         maxLat: 40.06,
@@ -132,23 +134,36 @@ const SPEC_TR_25: ProvinceEngineSpec = {
     },
     {
       id: "ISPIR_TORTUM_CORUH_VALLEY",
-      labelTr: "İspir – Tortum – Uzundere – Oltu Çoruh Mikro-Ilıman Kanyon Kuşağı (1050–1580 m)",
+      labelTr: "İspir – Tortum – Uzundere – Oltu – Olur – Pazaryolu – Narman Çoruh Mikro-Ilıman Kanyon Kuşağı (980–1680 m)",
       polygonOrBbox: {
         minLat: 40.26,
         maxLat: 40.92,
         minLon: 40.72,
-        maxLon: 42.38
+        maxLon: 42.22
       },
-      elevationRangeM: [980, 1620],
+      elevationRangeM: [980, 1680],
       defaultZone: "graben_valley",
       defaultUrbanFraction: 0.24
     },
     {
+      id: "SENKAYA_ALLAHUEKBER_PLATEAU",
+      labelTr: "Şenkaya – Akşar – Allahuekber Kuzeydoğu Yüksek Platosu (1720–2450 m)",
+      polygonOrBbox: {
+        minLat: 40.42,
+        maxLat: 40.78,
+        minLon: 42.23,
+        maxLon: 42.62
+      },
+      elevationRangeM: [1720, 2450],
+      defaultZone: "high_plateau",
+      defaultUrbanFraction: 0.2
+    },
+    {
       id: "HINIS_TEKMAN_KARAYAZI_PLATEAU",
-      labelTr: "Tekman – Karayazı – Hınıs – Çat – Horasan Güney/Doğu Yüksek Platosu",
+      labelTr: "Tekman – Karayazı – Hınıs – Karaçoban – Çat – Horasan Güney/Doğu Yüksek Platosu",
       polygonOrBbox: {
         minLat: 39.18,
-        maxLat: 40.12,
+        maxLat: 39.98,
         minLon: 40.88,
         maxLon: 42.58
       },
@@ -175,6 +190,7 @@ const SPEC_TR_25: ProvinceEngineSpec = {
       ERZURUM_FOOTHILL_THERMAL_BELT: 1.0,
       KARASU_OVA_FLOOR: 0.56,
       ISPIR_TORTUM_CORUH_VALLEY: 0.16,
+      SENKAYA_ALLAHUEKBER_PLATEAU: 0.36,
       HINIS_TEKMAN_KARAYAZI_PLATEAU: 0.42,
       PALANDOKEN_KARGAPAZARI_ALPINE: 0.48
     },
@@ -182,6 +198,7 @@ const SPEC_TR_25: ProvinceEngineSpec = {
       ERZURUM_FOOTHILL_THERMAL_BELT: 0.56,
       KARASU_OVA_FLOOR: 1.0,
       ISPIR_TORTUM_CORUH_VALLEY: 0.12,
+      SENKAYA_ALLAHUEKBER_PLATEAU: 0.32,
       HINIS_TEKMAN_KARAYAZI_PLATEAU: 0.38,
       PALANDOKEN_KARGAPAZARI_ALPINE: 0.24
     },
@@ -189,13 +206,23 @@ const SPEC_TR_25: ProvinceEngineSpec = {
       ERZURUM_FOOTHILL_THERMAL_BELT: 0.16,
       KARASU_OVA_FLOOR: 0.12,
       ISPIR_TORTUM_CORUH_VALLEY: 1.0,
+      SENKAYA_ALLAHUEKBER_PLATEAU: 0.24,
       HINIS_TEKMAN_KARAYAZI_PLATEAU: 0.14,
       PALANDOKEN_KARGAPAZARI_ALPINE: 0.18
+    },
+    SENKAYA_ALLAHUEKBER_PLATEAU: {
+      ERZURUM_FOOTHILL_THERMAL_BELT: 0.36,
+      KARASU_OVA_FLOOR: 0.32,
+      ISPIR_TORTUM_CORUH_VALLEY: 0.24,
+      SENKAYA_ALLAHUEKBER_PLATEAU: 1.0,
+      HINIS_TEKMAN_KARAYAZI_PLATEAU: 0.46,
+      PALANDOKEN_KARGAPAZARI_ALPINE: 0.4
     },
     HINIS_TEKMAN_KARAYAZI_PLATEAU: {
       ERZURUM_FOOTHILL_THERMAL_BELT: 0.42,
       KARASU_OVA_FLOOR: 0.38,
       ISPIR_TORTUM_CORUH_VALLEY: 0.14,
+      SENKAYA_ALLAHUEKBER_PLATEAU: 0.46,
       HINIS_TEKMAN_KARAYAZI_PLATEAU: 1.0,
       PALANDOKEN_KARGAPAZARI_ALPINE: 0.44
     },
@@ -203,6 +230,7 @@ const SPEC_TR_25: ProvinceEngineSpec = {
       ERZURUM_FOOTHILL_THERMAL_BELT: 0.48,
       KARASU_OVA_FLOOR: 0.24,
       ISPIR_TORTUM_CORUH_VALLEY: 0.18,
+      SENKAYA_ALLAHUEKBER_PLATEAU: 0.4,
       HINIS_TEKMAN_KARAYAZI_PLATEAU: 0.44,
       PALANDOKEN_KARGAPAZARI_ALPINE: 1.0
     }
@@ -279,6 +307,18 @@ const SPEC_TR_25: ProvinceEngineSpec = {
       verticalStratumRole: "basin_floor",
       excludeFromCenterHeadline: true
     },
+    "18366": {
+      stationId: 18366,
+      nameTr: "Köprüköy (Pasinler – Çobandede Tabanı)",
+      lat: 39.9908,
+      lon: 41.8522,
+      demElevationM: 1685,
+      subBasinId: "KARASU_OVA_FLOOR",
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.86,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
     "17777": {
       stationId: 17777,
       nameTr: "Palandöken Kayak Merkezi",
@@ -327,6 +367,18 @@ const SPEC_TR_25: ProvinceEngineSpec = {
       verticalStratumRole: "basin_floor",
       excludeFromCenterHeadline: true
     },
+    "18368": {
+      stationId: 18368,
+      nameTr: "Pazaryolu (Üst Çoruh Kanyonu)",
+      lat: 40.4203,
+      lon: 40.7892,
+      demElevationM: 1520,
+      subBasinId: "ISPIR_TORTUM_CORUH_VALLEY",
+      urbanFraction: 0.18,
+      coldPoolSusceptibility: 0.48,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
     "17660": {
       stationId: 17660,
       nameTr: "Uzundere (Tortum Vadisi)",
@@ -363,6 +415,42 @@ const SPEC_TR_25: ProvinceEngineSpec = {
       verticalStratumRole: "basin_floor",
       excludeFromCenterHeadline: true
     },
+    "18367": {
+      stationId: 18367,
+      nameTr: "Olur (Oltu – Çoruh Yan Vadisi)",
+      lat: 40.8336,
+      lon: 42.1272,
+      demElevationM: 1395,
+      subBasinId: "ISPIR_TORTUM_CORUH_VALLEY",
+      urbanFraction: 0.2,
+      coldPoolSusceptibility: 0.46,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "18202": {
+      stationId: 18202,
+      nameTr: "Narman",
+      lat: 40.3447,
+      lon: 41.8847,
+      demElevationM: 1660,
+      subBasinId: "ISPIR_TORTUM_CORUH_VALLEY",
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.56,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
+    "18369": {
+      stationId: 18369,
+      nameTr: "Şenkaya (Allahuekber Platosu)",
+      lat: 40.5728,
+      lon: 42.3433,
+      demElevationM: 1846,
+      subBasinId: "SENKAYA_ALLAHUEKBER_PLATEAU",
+      urbanFraction: 0.2,
+      coldPoolSusceptibility: 0.72,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    },
     "17690": {
       stationId: 17690,
       nameTr: "Horasan (Aras Vadisi)",
@@ -385,6 +473,30 @@ const SPEC_TR_25: ProvinceEngineSpec = {
       urbanFraction: 0.28,
       coldPoolSusceptibility: 0.76,
       verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "18365": {
+      stationId: 18365,
+      nameTr: "Karaçoban",
+      lat: 39.3475,
+      lon: 42.0997,
+      demElevationM: 1544,
+      subBasinId: "HINIS_TEKMAN_KARAYAZI_PLATEAU",
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.78,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "18203": {
+      stationId: 18203,
+      nameTr: "Çat",
+      lat: 39.6058,
+      lon: 40.975,
+      demElevationM: 1907,
+      subBasinId: "HINIS_TEKMAN_KARAYAZI_PLATEAU",
+      urbanFraction: 0.2,
+      coldPoolSusceptibility: 0.8,
+      verticalStratumRole: "mid_slope",
       excludeFromCenterHeadline: true
     },
     "18204": {
@@ -426,7 +538,8 @@ const SPEC_TR_25: ProvinceEngineSpec = {
       crestPressureHpa: 700,
       applicableSubBasins: [
         "KARASU_OVA_FLOOR",
-        "ERZURUM_FOOTHILL_THERMAL_BELT"
+        "ERZURUM_FOOTHILL_THERMAL_BELT",
+        "SENKAYA_ALLAHUEKBER_PLATEAU"
       ],
       foehnSpec: {
         enabled: true,
@@ -463,7 +576,7 @@ const SPEC_TR_25: ProvinceEngineSpec = {
         minCrossCrestSpeedMs: 11.0,
         minFroudeNumber: 0.85,
         sourcePlateauElevationM: 1950,
-        maxTargetElevationM: 1580,
+        maxTargetElevationM: 1665,
         maxWarmingCapC: 5.4,
         subCloudVirgaFactor: 0.66,
         wetCutoffMmHr: 1.5
@@ -655,7 +768,7 @@ const SPEC_TR_25: ProvinceEngineSpec = {
     maxPlausibleMslpHpa: 1066,
     kalmanTempBiasCapC: 4.5
   }
-};
+});
 
-export const PROVINCE_SPEC_TR_25: ProvinceEngineSpec = Object.freeze(SPEC_TR_25);
+export const PROVINCE_SPEC_TR_25: ProvinceEngineSpec = SPEC_TR_25;
 export default PROVINCE_SPEC_TR_25;

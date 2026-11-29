@@ -6,7 +6,7 @@ const ADANA_CLIM = TR81_CLIMATOLOGY_1991_2020["TR-01"];
 const ADANA_HYPSO = TR81_HYPSOMETRIC_PROFILES["TR-01"];
 
 /**
- * Bespoke summer sultry mugginess & Gülek Poyraz katabatic metadata for `TR-01` Adana.
+ * Bespoke summer sultry mugginess, Gülek Poyraz katabatic Foehn & Seyhan vs LTAG (İncirlik) UHI metadata for `TR-01` Adana.
  * Captures the extreme 3,733 m vertical relief from Çukurova Delta (23 m) to Aladağlar/Demirkazık (3,756 m).
  */
 export const TR_01_CUKUROVA_THERMAL_REGIME = Object.freeze({
@@ -15,6 +15,7 @@ export const TR_01_CUKUROVA_THERMAL_REGIME = Object.freeze({
   summerPeakSstC: 29.4,
   sultryDewPointThresholdC: 24.0,
   allowedMetarIcaos: Object.freeze(["LTAF", "LTAG"] as const),
+  coldBasinAirportIcaos: Object.freeze(["LTAG"] as const),
   blockedNeighborMetarIcaos: Object.freeze(["LTDB", "LTDA", "LTCN"] as const)
 });
 
@@ -27,7 +28,7 @@ const specTr01: ProvinceSpec = {
   climateRegion: "AKDENIZ",
   calibrationTier: "TIER_A_WMO",
   donorCluster: "MEDITERRANEAN_COASTAL_OROG",
-  icaoWhitelist: ["LTAF", "LTAG"],
+  icaoWhitelist: Object.freeze(["LTAF", "LTAG"]),
   domainBounds: {
     minLat: 36.5388,
     maxLat: 38.4045,
@@ -53,8 +54,8 @@ const specTr01: ProvinceSpec = {
       id: "adana-karatas-coast-tr",
       name: "Karataş / Yumurtalık Kıyı",
       role: "coast",
-      lat: 36.5683,
-      lon: 35.3894,
+      lat: 36.5755,
+      lon: 35.3898,
       elevationM: 12
     },
     {
@@ -119,7 +120,7 @@ const specTr01: ProvinceSpec = {
         maxLon: 35.26
       },
       elevationRangeM: [240, 1450],
-      defaultZone: "strait_corridor",
+      defaultZone: "mountain_slope",
       defaultUrbanFraction: 0.24
     },
     {
@@ -196,16 +197,52 @@ const specTr01: ProvinceSpec = {
       coldPoolSusceptibility: 0.3,
       verticalStratumRole: "basin_floor"
     },
+    LTAF: {
+      stationId: "LTAF",
+      nameTr: "Adana Şakirpaşa Havalimanı (LTAF)",
+      lat: 36.9822,
+      lon: 35.2804,
+      demElevationM: 20,
+      subBasinId: "cukurova_delta_plain",
+      urbanFraction: 0.76,
+      coldPoolSusceptibility: 0.3,
+      verticalStratumRole: "basin_floor"
+    },
+    LTAG: {
+      stationId: "LTAG",
+      nameTr: "Adana İncirlik Hava Üssü (LTAG · Doğu Çukurova Tarım Ovası)",
+      lat: 37.0021,
+      lon: 35.4259,
+      demElevationM: 50,
+      subBasinId: "cukurova_delta_plain",
+      urbanFraction: 0.16,
+      coldPoolSusceptibility: 0.72,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    "17350": {
+      stationId: 17350,
+      nameTr: "Adana İncirlik Meydan (WMO 17350 / LTAG)",
+      lat: 37.0021,
+      lon: 35.4259,
+      demElevationM: 50,
+      subBasinId: "cukurova_delta_plain",
+      urbanFraction: 0.16,
+      coldPoolSusceptibility: 0.72,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
     "17981": {
       stationId: 17981,
       nameTr: "Adana Karataş Sahil",
-      lat: 36.5683,
-      lon: 35.3894,
+      lat: 36.5755,
+      lon: 35.3898,
       demElevationM: 22,
       subBasinId: "karatas_yumurtalik_coast",
       urbanFraction: 0.26,
       coldPoolSusceptibility: 0.12,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17979": {
       stationId: 17979,
@@ -216,7 +253,8 @@ const specTr01: ProvinceSpec = {
       subBasinId: "karatas_yumurtalik_coast",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.14,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17934": {
       stationId: 17934,
@@ -441,8 +479,14 @@ const specTr01: ProvinceSpec = {
     minPlausibleMslpHpa: 982,
     maxPlausibleMslpHpa: 1044,
     kalmanTempBiasCapC: 5.5
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.6,
+    referenceUrbanFraction: 0.86,
+    coldBasinAirportIcaos: Object.freeze(["LTAG"] as const)
+  })
 };
 
-export const PROVINCE_SPEC_TR_01: ProvinceSpec = Object.freeze(specTr01);
+export const SPEC_TR_01: ProvinceSpec = Object.freeze(specTr01);
+export const PROVINCE_SPEC_TR_01: ProvinceSpec = SPEC_TR_01;
 export default PROVINCE_SPEC_TR_01;

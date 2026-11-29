@@ -13,14 +13,23 @@ import {
   Gauge,
   Globe,
   MapPin,
+  Mountain,
   Radio,
   RefreshCw,
+  Search,
+  Snowflake,
   Star,
+  Thermometer,
   Waves,
   Wind
 } from "lucide-react";
 import { useWeatherData, useWeatherStatus } from "@/context/WeatherContext";
 import {
+  canonicalizeCuratedTrId,
+  extractBundleProvinceCode,
+  extractLocationProvinceCode,
+  isClientCacheLocationCompatible,
+  normalizeProvinceCodeToken,
   readCachedWeatherBundleAsync,
   readCachedWeatherBundleSync,
   writeCachedWeatherBundle
@@ -49,12 +58,19 @@ import {
   PRESET_CITIES,
   windDirectionToCompass
 } from "@/lib/weather-client";
-import type { GeoLocation, MetarObservation, WeatherBundle } from "@/lib/weather-types";
+import type {
+  GeoLocation,
+  MetarObservation,
+  PrecipPhase,
+  UnitSystem,
+  WeatherBundle
+} from "@/lib/weather-types";
 import { atmosUiSfx } from "@/lib/ui-sfx";
 import type {
   DecodedTr81Province,
   DecodedTr81Topology,
   LiveRadarFrameState,
+  ReverseGeocodeResponsePayload,
   TrProvinceCenterMeta
 } from "./LiveRadarMap";
 import AnimatedNumber from "./AnimatedNumber";
@@ -89,6 +105,105 @@ const TR_PROVINCE_NAMES_BY_PLATE: readonly string[] = [
   "Trabzon", "Tunceli", "Şanlıurfa", "Uşak", "Van", "Yozgat", "Zonguldak", "Aksaray", "Bayburt", "Karaman",
   "Kırıkkale", "Batman", "Şırnak", "Bartın", "Ardahan", "Iğdır", "Yalova", "Karabük", "Kilis", "Osmaniye", "Düzce"
 ];
+
+const MARMARA_COASTAL_PROVINCE_CODES = new Set<string>([
+  "TR-10",
+  "TR-16",
+  "TR-17",
+  "TR-34",
+  "TR-41",
+  "TR-59",
+  "TR-77"
+]);
+
+const BURSA_EXCLUSIVE_TOKEN_RE =
+  /bursa|uludağ|uludag|17116|17676|ltbr|mudanya|gemlik|osmangazi|nilüfer|nilufer/i;
+
+const WORLD_PRECIP_PHASE_LABELS_TR: Readonly<Record<PrecipPhase, string>> = Object.freeze({
+  none: "Yağış Yok",
+  rain: "Yağmur",
+  snow: "Kar",
+  sleet: "Karla Karışık Yağmur",
+  freezing_rain: "Donan Yağmur",
+  hail: "Dolu"
+});
+
+export function formatWorldPrecipPhaseTr(phase: PrecipPhase | undefined): string {
+  if (!phase) return WORLD_PRECIP_PHASE_LABELS_TR.none;
+  return WORLD_PRECIP_PHASE_LABELS_TR[phase] ?? WORLD_PRECIP_PHASE_LABELS_TR.none;
+}
+
+export interface WorldPointTelemetrySummary {
+  temperatureC: number;
+  temperatureLabel: string;
+  apparentTemperatureC: number;
+  apparentTemperatureLabel: string;
+  condition: string;
+  weatherCode: number;
+  isNight: boolean;
+  isWetActive: boolean;
+  precipitationMm: number;
+  precipitationLabel: string;
+  precipProbabilityPct: number;
+  precipProbabilityLabel: string;
+  precipPhase: PrecipPhase;
+  precipPhaseLabelTr: string;
+  airSnowProbPct: number;
+  airSnowProbLabel: string | null;
+  showSnowLine: boolean;
+  snowLineM: number | null;
+  snowLineLabel: string | null;
+  freezingLevelM: number | null;
+  freezingLevelTitleTr: string;
+  freezingLevelLabel: string;
+}
+
+/**
+ * Computes the exact SSOT point-card telemetry for `WorldView` strictly from
+ * `resolveActiveTemporalView(pointBundle, 0)` (`telemetry`), guaranteeing 100%
+ * decimal-for-decimal parity with the primary Weather ("Hava") tab (`HeroSceneView`).
+ */
+export function resolveWorldPointTelemetrySummary(
+  pointBundle: WeatherBundle,
+  unit: UnitSystem = "metric"
+): WorldPointTelemetrySummary {
+  const temporal = resolveActiveTemporalView(pointBundle, 0);
+  const { telemetry, dayContext } = temporal;
+
+  const precipitationMm = telemetry.isWetActive ? telemetry.precipitation : 0;
+  const precipPhase: PrecipPhase = telemetry.isWetActive ? telemetry.precipPhase : "none";
+  const rawSnowLine = telemetry.snowLineM ?? telemetry.snowLineElevationM;
+  const snowLineM =
+    telemetry.showSnowLine && rawSnowLine !== null && Number.isFinite(rawSnowLine)
+      ? rawSnowLine
+      : null;
+
+  return {
+    temperatureC: telemetry.temperature,
+    temperatureLabel: formatTemperature(telemetry.temperature, unit),
+    apparentTemperatureC: telemetry.apparentTemperature,
+    apparentTemperatureLabel: formatTemperature(telemetry.apparentTemperature, unit),
+    condition: telemetry.condition,
+    weatherCode: telemetry.weatherCode,
+    isNight: dayContext.isNight,
+    isWetActive: telemetry.isWetActive,
+    precipitationMm,
+    precipitationLabel: formatPrecip(precipitationMm, unit),
+    precipProbabilityPct: telemetry.precipProbability,
+    precipProbabilityLabel: `PoP %${telemetry.precipProbability}`,
+    precipPhase,
+    precipPhaseLabelTr: formatWorldPrecipPhaseTr(precipPhase),
+    airSnowProbPct: telemetry.airSnowProbPct,
+    airSnowProbLabel:
+      telemetry.airSnowProbPct > 0 ? `Kar İhtimali %${telemetry.airSnowProbPct}` : null,
+    showSnowLine: telemetry.showSnowLine,
+    snowLineM,
+    snowLineLabel: snowLineM !== null ? formatElevation(snowLineM, unit) : null,
+    freezingLevelM: telemetry.freezingLevelM,
+    freezingLevelTitleTr: unit === "imperial" ? "32°F Sınırı" : "0°C Sınırı",
+    freezingLevelLabel: formatElevation(telemetry.freezingLevelM, unit)
+  };
+}
 
 function normalizeTrAsciiToken(raw: string): string {
   return raw
@@ -133,14 +248,21 @@ const CLIENT_ADMIN_TOKEN_TO_CODE: Readonly<Record<string, TrProvinceCode>> = (()
 const REJECTED_GEO_REGION_NAMES = new Set([
   "marmara",
   "marmara bolgesi",
+  "marmara region",
   "ege",
   "ege bolgesi",
+  "aegean",
+  "aegean region",
   "akdeniz",
   "akdeniz bolgesi",
+  "mediterranean",
+  "mediterranean region",
   "ic anadolu",
   "ic anadolu bolgesi",
+  "central anatolia",
   "karadeniz",
   "karadeniz bolgesi",
+  "black sea",
   "dogu anadolu",
   "dogu anadolu bolgesi",
   "guneydogu anadolu",
@@ -178,6 +300,376 @@ function isGeographicRegionLabel(raw: string | undefined): boolean {
   if (!raw) return false;
   const norm = normalizeTrAsciiToken(raw);
   return REJECTED_GEO_REGION_NAMES.has(norm) || norm.includes("bolgesi") || norm.includes("region");
+}
+
+/**
+ * Canonicalizes a location in `WorldView` while strictly preserving curated Turkish district/summit IDs
+ * (`tr-XX-*`), off-center DEM coordinate IDs (`coord_*`), `district`, `provinceCode`, `elevation`, and `timezone`.
+ */
+export function canonicalizeWorldPointLocation(rawLoc: GeoLocation): GeoLocation {
+  const canon = canonicalizeStationIdentity(rawLoc);
+  const rawTrimmedId = typeof rawLoc.id === "string" ? rawLoc.id.trim() : "";
+  const curatedTrId = canonicalizeCuratedTrId(rawTrimmedId);
+  const derivedPc =
+    normalizeProvinceCodeToken(rawLoc.provinceCode) ??
+    extractLocationProvinceCode(rawLoc);
+
+  if (
+    curatedTrId &&
+    curatedTrId !== "bursa-tr" &&
+    !curatedTrId.startsWith("bursa-")
+  ) {
+    return {
+      ...canon,
+      id: rawTrimmedId,
+      ...(rawLoc.name?.trim() ? { name: rawLoc.name.trim() } : {}),
+      ...(rawLoc.admin1 && !isGeographicRegionLabel(rawLoc.admin1)
+        ? { admin1: rawLoc.admin1.trim() }
+        : {}),
+      ...(rawLoc.district?.trim() ? { district: rawLoc.district.trim() } : {}),
+      ...(derivedPc ? { provinceCode: derivedPc } : {}),
+      ...(typeof rawLoc.elevation === "number" && Number.isFinite(rawLoc.elevation)
+        ? { elevation: Math.round(rawLoc.elevation) }
+        : {}),
+      ...(rawLoc.timezone?.trim() ? { timezone: rawLoc.timezone.trim() } : {})
+    };
+  }
+
+  if (
+    rawTrimmedId.startsWith("coord_") &&
+    canon.id !== "bursa-tr" &&
+    !canon.id.startsWith("bursa-")
+  ) {
+    return {
+      ...canon,
+      id: rawTrimmedId,
+      ...(rawLoc.name?.trim() ? { name: rawLoc.name.trim() } : {}),
+      ...(rawLoc.admin1 && !isGeographicRegionLabel(rawLoc.admin1)
+        ? { admin1: rawLoc.admin1.trim() }
+        : {}),
+      ...(rawLoc.district?.trim() ? { district: rawLoc.district.trim() } : {}),
+      ...(derivedPc ? { provinceCode: derivedPc } : {}),
+      ...(typeof rawLoc.elevation === "number" && Number.isFinite(rawLoc.elevation)
+        ? { elevation: Math.round(rawLoc.elevation) }
+        : {}),
+      ...(rawLoc.timezone?.trim() ? { timezone: rawLoc.timezone.trim() } : {})
+    };
+  }
+
+  return {
+    ...canon,
+    ...(rawLoc.district?.trim() && !canon.district
+      ? { district: rawLoc.district.trim() }
+      : {}),
+    ...(derivedPc && !canon.provinceCode ? { provinceCode: derivedPc } : {}),
+    ...(typeof rawLoc.elevation === "number" &&
+    Number.isFinite(rawLoc.elevation) &&
+    canon.elevation === undefined
+      ? { elevation: Math.round(rawLoc.elevation) }
+      : {}),
+    ...(rawLoc.timezone?.trim() && !canon.timezone
+      ? { timezone: rawLoc.timezone.trim() }
+      : {})
+  };
+}
+
+/**
+ * Losslessly maps `/api/reverse-geocode` JSON fields (`id`, `name`, `admin1`, `district`,
+ * `provinceCode`, `country`, `countryCode`, `elevation`, `timezone`) into `GeoLocation` for `WorldView`.
+ */
+export function mergeWorldReverseGeocodeLocation(params: {
+  lat: number;
+  lon: number;
+  payload?: ReverseGeocodeResponsePayload | null;
+  fallbackProvince?: { code: TrProvinceCode; nameTr: string } | null;
+}): GeoLocation {
+  const { lat, lon, payload, fallbackProvince } = params;
+  const fallbackCoordLabel = `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
+
+  const rawId =
+    typeof payload?.id === "string" && payload.id.trim().length > 0
+      ? payload.id.trim()
+      : `coord_${lat.toFixed(4)}_${lon.toFixed(4)}`;
+
+  const cleanName =
+    typeof payload?.name === "string" &&
+    payload.name.trim().length > 0 &&
+    !isGeographicRegionLabel(payload.name)
+      ? payload.name.trim()
+      : fallbackProvince?.nameTr ?? fallbackCoordLabel;
+
+  const cleanAdmin1 =
+    typeof payload?.admin1 === "string" &&
+    payload.admin1.trim().length > 0 &&
+    !isGeographicRegionLabel(payload.admin1)
+      ? payload.admin1.trim()
+      : fallbackProvince?.nameTr;
+
+  const cleanDistrict =
+    typeof payload?.district === "string" &&
+    payload.district.trim().length > 0 &&
+    !isGeographicRegionLabel(payload.district)
+      ? payload.district.trim()
+      : undefined;
+
+  const rawPayloadPc =
+    typeof payload?.provinceCode === "string"
+      ? payload.provinceCode.trim().toUpperCase()
+      : "";
+  const explicitPc =
+    isTrProvinceCode(rawPayloadPc) || rawPayloadPc === "GLOBAL"
+      ? rawPayloadPc
+      : undefined;
+
+  const rawPayloadCc =
+    typeof payload?.countryCode === "string" && payload.countryCode.trim().length > 0
+      ? payload.countryCode.trim().toUpperCase()
+      : undefined;
+
+  const resolvedProvinceCode =
+    explicitPc ??
+    fallbackProvince?.code ??
+    (rawPayloadCc && rawPayloadCc !== "TR" ? "GLOBAL" : undefined);
+
+  const resolvedCountryCode =
+    rawPayloadCc ??
+    (resolvedProvinceCode && isTrProvinceCode(resolvedProvinceCode) ? "TR" : undefined);
+
+  const resolvedCountry =
+    typeof payload?.country === "string" && payload.country.trim().length > 0
+      ? payload.country.trim()
+      : resolvedCountryCode === "TR" ||
+          (resolvedProvinceCode !== undefined && isTrProvinceCode(resolvedProvinceCode))
+        ? "Türkiye"
+        : "Koordinat";
+
+  const resolvedElevation =
+    typeof payload?.elevation === "number" && Number.isFinite(payload.elevation)
+      ? Math.round(payload.elevation)
+      : undefined;
+
+  const resolvedTimezone =
+    typeof payload?.timezone === "string" && payload.timezone.trim().length > 0
+      ? payload.timezone.trim()
+      : resolvedCountryCode === "TR" ||
+          (resolvedProvinceCode !== undefined && isTrProvinceCode(resolvedProvinceCode))
+        ? "Europe/Istanbul"
+        : undefined;
+
+  return canonicalizeWorldPointLocation({
+    id: rawId,
+    name: cleanName,
+    ...(cleanAdmin1 ? { admin1: cleanAdmin1 } : {}),
+    ...(cleanDistrict ? { district: cleanDistrict } : {}),
+    ...(resolvedProvinceCode ? { provinceCode: resolvedProvinceCode } : {}),
+    country: resolvedCountry,
+    ...(resolvedCountryCode ? { countryCode: resolvedCountryCode } : {}),
+    lat,
+    lon,
+    ...(resolvedElevation !== undefined ? { elevation: resolvedElevation } : {}),
+    ...(resolvedTimezone ? { timezone: resolvedTimezone } : {})
+  });
+}
+
+/**
+ * Enriches `selectedLoc` with verified `id`, `district`, `provinceCode`, `elevation`, and `timezone`
+ * from a strictly compatible `pointBundle`, ensuring `"Hava Durumunda Aç"` (`promoteLocationWithBundle`
+ * & `buildLocationHref("/", selectedLoc)`) never drops identity or elevation.
+ */
+export function enrichSelectedWorldLocation(
+  baseLoc: GeoLocation,
+  pointBundle: WeatherBundle | null,
+  resolvedProvinceCode?: TrProvinceCode | "GLOBAL" | null
+): GeoLocation {
+  const bLoc = pointBundle?.location;
+  const effectivePc =
+    normalizeProvinceCodeToken(baseLoc.provinceCode) ??
+    normalizeProvinceCodeToken(bLoc?.provinceCode) ??
+    (resolvedProvinceCode ?? undefined) ??
+    extractLocationProvinceCode(baseLoc);
+
+  const effectiveDistrict = baseLoc.district?.trim() || bLoc?.district?.trim();
+  const effectiveElevation =
+    typeof baseLoc.elevation === "number" && Number.isFinite(baseLoc.elevation)
+      ? Math.round(baseLoc.elevation)
+      : typeof bLoc?.elevation === "number" && Number.isFinite(bLoc.elevation)
+        ? Math.round(bLoc.elevation)
+        : undefined;
+  const effectiveTimezone =
+    baseLoc.timezone?.trim() || bLoc?.timezone?.trim() || pointBundle?.timezone;
+  const cleanAdmin1 =
+    baseLoc.admin1 && !isGeographicRegionLabel(baseLoc.admin1)
+      ? baseLoc.admin1
+      : bLoc?.admin1 && !isGeographicRegionLabel(bLoc.admin1)
+        ? bLoc.admin1
+        : undefined;
+
+  return {
+    ...baseLoc,
+    id: baseLoc.id || bLoc?.id || `${baseLoc.lat.toFixed(4)}_${baseLoc.lon.toFixed(4)}`,
+    ...(cleanAdmin1 ? { admin1: cleanAdmin1 } : {}),
+    ...(effectiveDistrict ? { district: effectiveDistrict } : {}),
+    ...(effectivePc ? { provinceCode: effectivePc } : {}),
+    country: baseLoc.country || bLoc?.country || "",
+    ...(baseLoc.countryCode ?? bLoc?.countryCode
+      ? { countryCode: baseLoc.countryCode ?? bLoc?.countryCode }
+      : {}),
+    ...(effectiveElevation !== undefined ? { elevation: effectiveElevation } : {}),
+    ...(effectiveTimezone ? { timezone: effectiveTimezone } : {})
+  };
+}
+
+export interface WorldPointSelectionSnapshot {
+  seq: number;
+  selectedLoc: GeoLocation;
+  pointBundle: WeatherBundle | null;
+  fetching: boolean;
+}
+
+/**
+ * Deterministic `AbortController` + monotonic sequence coordinator for rapid consecutive
+ * map coordinate picks in `WorldView`, ensuring a slower earlier response can NEVER overwrite
+ * a newer selected location or bundle.
+ */
+export function createWorldPointSelectionCoordinator(options: {
+  initialLocation: GeoLocation;
+  initialBundle?: WeatherBundle | null;
+  fetchImpl?: typeof fetch;
+  trTopo?: DecodedTr81Topology | null;
+  findProvinceAt?: (
+    topo: DecodedTr81Topology | null | undefined,
+    lat: number,
+    lon: number
+  ) => DecodedTr81Province | null;
+}) {
+  const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  let seq = 0;
+  let selectedLoc = canonicalizeWorldPointLocation(options.initialLocation);
+  let pointBundle: WeatherBundle | null =
+    options.initialBundle &&
+    isClientCacheLocationCompatible(
+      selectedLoc,
+      options.initialBundle.location,
+      extractBundleProvinceCode(options.initialBundle),
+      0.04
+    )
+      ? options.initialBundle
+      : null;
+  let fetching = false;
+  let activeController: AbortController | null = null;
+
+  const getSnapshot = (): WorldPointSelectionSnapshot => ({
+    seq,
+    selectedLoc,
+    pointBundle,
+    fetching
+  });
+
+  const pickCoords = async (lat: number, lon: number): Promise<WorldPointSelectionSnapshot> => {
+    activeController?.abort();
+    const controller = new AbortController();
+    activeController = controller;
+    const mySeq = ++seq;
+
+    const hitProv =
+      options.trTopo && options.findProvinceAt
+        ? options.findProvinceAt(options.trTopo, lat, lon)
+        : null;
+    const fallbackCoordLabel = `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
+
+    selectedLoc = {
+      id: `coord_${lat.toFixed(4)}_${lon.toFixed(4)}`,
+      name: hitProv ? `${hitProv.nameTr} (${fallbackCoordLabel})` : fallbackCoordLabel,
+      admin1: hitProv?.nameTr,
+      provinceCode: hitProv ? hitProv.code : options.trTopo ? "GLOBAL" : undefined,
+      country: hitProv ? "Türkiye" : "Koordinat",
+      countryCode: hitProv ? "TR" : undefined,
+      lat,
+      lon,
+      timezone: hitProv ? "Europe/Istanbul" : undefined
+    };
+    pointBundle = null;
+    fetching = true;
+
+    let geoPayload: ReverseGeocodeResponsePayload | null = null;
+    try {
+      const r = await fetchFn(
+        `/api/reverse-geocode?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}`,
+        { signal: controller.signal }
+      );
+      if (r.ok) {
+        geoPayload = (await r.json()) as ReverseGeocodeResponsePayload;
+      }
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return getSnapshot();
+      }
+    }
+
+    if (controller.signal.aborted || mySeq !== seq) {
+      return getSnapshot();
+    }
+
+    const loc = mergeWorldReverseGeocodeLocation({
+      lat,
+      lon,
+      payload: geoPayload,
+      fallbackProvince: hitProv ? { code: hitProv.code, nameTr: hitProv.nameTr } : null
+    });
+    selectedLoc = loc;
+
+    try {
+      const res = await fetchFn(buildWeatherApiUrl(loc), {
+        signal: controller.signal,
+        cache: "no-store"
+      });
+      if (controller.signal.aborted || mySeq !== seq) {
+        return getSnapshot();
+      }
+      if (res.ok) {
+        const data: WeatherBundle = await res.json();
+        if (controller.signal.aborted || mySeq !== seq) {
+          return getSnapshot();
+        }
+        const resolvedPc = isTrProvinceCode(data.location.provinceCode)
+          ? data.location.provinceCode
+          : (loc.provinceCode ?? data.location.provinceCode);
+        const merged: WeatherBundle = {
+          ...data,
+          location: {
+            ...data.location,
+            id: loc.id || data.location.id,
+            name: loc.name || data.location.name,
+            admin1:
+              loc.admin1 && !isGeographicRegionLabel(loc.admin1)
+                ? loc.admin1
+                : data.location.admin1,
+            district: loc.district ?? data.location.district,
+            provinceCode: resolvedPc,
+            country: loc.country || data.location.country,
+            countryCode: loc.countryCode ?? data.location.countryCode,
+            elevation: loc.elevation ?? data.location.elevation,
+            timezone: loc.timezone ?? data.location.timezone
+          }
+        };
+        selectedLoc = enrichSelectedWorldLocation(merged.location, merged);
+        pointBundle = merged;
+      }
+    } catch {
+      // ignore aborted or failed network calls in coordinator snapshot
+    } finally {
+      if (!controller.signal.aborted && mySeq === seq) {
+        fetching = false;
+      }
+    }
+
+    return getSnapshot();
+  };
+
+  return {
+    getSnapshot,
+    pickCoords
+  };
 }
 
 const BURSA_ONLY_STATION_IDS = new Set([
@@ -219,7 +711,11 @@ function isStationOwnedByActiveProvince(
   const code = String(st.icaoId || "").trim().toUpperCase();
   if (!code) return false;
   if (activeProvinceCode && isTrProvinceCode(activeProvinceCode)) {
-    if (BURSA_ONLY_STATION_IDS.has(code) && activeProvinceCode !== "TR-16") {
+    if (
+      activeProvinceCode !== "TR-16" &&
+      (BURSA_ONLY_STATION_IDS.has(code) ||
+        BURSA_EXCLUSIVE_TOKEN_RE.test(`${code} ${st.stationName ?? ""}`))
+    ) {
       return false;
     }
     const airportOwner = TR_AIRPORT_OWNER_BY_ICAO[code];
@@ -236,7 +732,10 @@ function isStationOwnedByActiveProvince(
     return true;
   }
   if (activeProvinceCode === "GLOBAL") {
-    return !BURSA_ONLY_STATION_IDS.has(code);
+    return (
+      !BURSA_ONLY_STATION_IDS.has(code) &&
+      !BURSA_EXCLUSIVE_TOKEN_RE.test(`${code} ${st.stationName ?? ""}`)
+    );
   }
   return true;
 }
@@ -254,7 +753,7 @@ function buildProvinceCenterLocation(meta: TrProvinceCenterMeta): GeoLocation {
     };
   }
   const slug = normalizeTrAsciiToken(meta.nameTr).replace(/[^a-z0-9]+/g, "-");
-  return canonicalizeStationIdentity({
+  return canonicalizeWorldPointLocation({
     id: meta.code === "TR-16" ? "bursa-tr" : `tr-${String(meta.plateNumber).padStart(2, "0")}-${slug}`,
     name: meta.nameTr,
     admin1: meta.nameTr,
@@ -324,6 +823,7 @@ export default function WorldView() {
     promoteLocationWithBundle,
     addFavorite,
     isFavorite,
+    setSearchOpen,
     unit
   } = useWeatherData();
   const { recoveryCount, isOffline } = useWeatherStatus();
@@ -394,35 +894,35 @@ export default function WorldView() {
 
   const isManualActive =
     manualPick !== null && manualPick.baseId === activeLocation.id;
-  const selectedLoc = isManualActive ? manualPick.loc : activeLocation;
+  const rawSelectedLoc = isManualActive ? manualPick.loc : activeLocation;
   const rawCandidateBundle = isManualActive ? manualPick.bundle : bundle;
 
-  // Strict location & province firewall: NEVER allow a previous city's bundle to linger on screen
+  // Strict location, district, province, and elevation (`|Δelev| <= 65 m`) firewall:
+  // NEVER allow a previous city's, district's, or plain/summit's bundle to linger on screen
   const pointBundle = useMemo(() => {
     if (!rawCandidateBundle) return null;
-    const directEq = areLocationsEquivalent(rawCandidateBundle.location, selectedLoc, 0.08);
-    const canonEq =
-      directEq ||
-      areLocationsEquivalent(
-        canonicalizeStationIdentity(rawCandidateBundle.location),
-        canonicalizeStationIdentity(selectedLoc),
-        0.08
-      );
-    if (!canonEq) return null;
+    const bundlePc = extractBundleProvinceCode(rawCandidateBundle);
     if (
-      selectedLoc.provinceCode &&
-      rawCandidateBundle.location.provinceCode &&
-      selectedLoc.provinceCode !== rawCandidateBundle.location.provinceCode
+      !isClientCacheLocationCompatible(
+        rawSelectedLoc,
+        rawCandidateBundle.location,
+        bundlePc,
+        0.04
+      )
     ) {
       return null;
     }
     return rawCandidateBundle;
-  }, [rawCandidateBundle, selectedLoc]);
+  }, [rawCandidateBundle, rawSelectedLoc]);
 
   // Resolve authoritative active province code (`TR-01`..`TR-81` or `"GLOBAL"`)
   const activeProvinceCode = useMemo((): TrProvinceCode | "GLOBAL" | null => {
+    if (rawSelectedLoc.countryCode && rawSelectedLoc.countryCode.toUpperCase() !== "TR") {
+      return "GLOBAL";
+    }
     const candidates = [
-      selectedLoc.provinceCode,
+      rawSelectedLoc.provinceCode,
+      extractLocationProvinceCode(rawSelectedLoc),
       pointBundle?.location.provinceCode,
       pointBundle?.hybrid.engineMeta?.provinceCode,
       pointBundle?.provinceSummary?.provinceCode
@@ -434,38 +934,50 @@ export default function WorldView() {
     if (radarGeo?.trTopo) {
       const polyHit = radarGeo.findProvinceAt(
         radarGeo.trTopo,
-        selectedLoc.lat,
-        selectedLoc.lon
+        rawSelectedLoc.lat,
+        rawSelectedLoc.lon
       );
       if (polyHit) return polyHit.code;
       if (
-        selectedLoc.lon < 25.4 ||
-        selectedLoc.lon > 45.0 ||
-        selectedLoc.lat < 35.7 ||
-        selectedLoc.lat > 42.3
+        rawSelectedLoc.lon < 25.4 ||
+        rawSelectedLoc.lon > 45.0 ||
+        rawSelectedLoc.lat < 35.7 ||
+        rawSelectedLoc.lat > 42.3
       ) {
         return "GLOBAL";
       }
     }
     return inferTrProvinceCodeFromText(
-      selectedLoc.admin1,
-      selectedLoc.name,
-      selectedLoc.countryCode
+      rawSelectedLoc.admin1,
+      rawSelectedLoc.name,
+      rawSelectedLoc.countryCode
     );
-  }, [selectedLoc, pointBundle, radarGeo]);
+  }, [rawSelectedLoc, pointBundle, radarGeo]);
+
+  const selectedLoc = useMemo(
+    () => enrichSelectedWorldLocation(rawSelectedLoc, pointBundle, activeProvinceCode),
+    [rawSelectedLoc, pointBundle, activeProvinceCode]
+  );
+
+  const isBursaActive = activeProvinceCode === "TR-16";
 
   const activeProvinceName = useMemo((): string | null => {
     if (activeProvinceCode && isTrProvinceCode(activeProvinceCode)) {
       const plate = Number(activeProvinceCode.slice(3));
-      return (
-        pointBundle?.provinceSummary?.provinceName ||
-        pointBundle?.hybrid.engineMeta?.provinceName ||
-        TR_PROVINCE_NAMES_BY_PLATE[plate] ||
-        null
-      );
+      const summaryName = pointBundle?.provinceSummary?.provinceName;
+      const metaName = pointBundle?.hybrid.engineMeta?.provinceName;
+      const safeSummary =
+        summaryName && (isBursaActive || !BURSA_EXCLUSIVE_TOKEN_RE.test(summaryName))
+          ? summaryName
+          : undefined;
+      const safeMeta =
+        metaName && (isBursaActive || !BURSA_EXCLUSIVE_TOKEN_RE.test(metaName))
+          ? metaName
+          : undefined;
+      return safeSummary || safeMeta || TR_PROVINCE_NAMES_BY_PLATE[plate] || null;
     }
     return null;
-  }, [activeProvinceCode, pointBundle]);
+  }, [activeProvinceCode, pointBundle, isBursaActive]);
 
   // 100% SSOT Data Parity with Weather ("Hava") tab via resolveActiveTemporalView(pointBundle, 0)
   const temporal = useMemo(
@@ -473,12 +985,21 @@ export default function WorldView() {
     [pointBundle]
   );
 
+  const pointTelemetry = useMemo(
+    () => (pointBundle ? resolveWorldPointTelemetrySummary(pointBundle, unit) : null),
+    [pointBundle, unit]
+  );
+
   const fetchPoint = useCallback(
     async (
       rawLoc: GeoLocation,
-      opts?: { forceRefresh?: boolean; sharedController?: AbortController }
+      opts?: {
+        forceRefresh?: boolean;
+        sharedController?: AbortController;
+        sharedSeq?: number;
+      }
     ) => {
-      const canon = canonicalizeStationIdentity(rawLoc);
+      const canon = canonicalizeWorldPointLocation(rawLoc);
       const polyHit =
         radarGeo?.trTopo && !canon.provinceCode
           ? radarGeo.findProvinceAt(radarGeo.trTopo, canon.lat, canon.lon)
@@ -503,15 +1024,19 @@ export default function WorldView() {
       const controller = opts?.sharedController ?? new AbortController();
       pointAbortRef.current = controller;
 
-      const seq = ++requestSeqRef.current;
+      const seq = opts?.sharedSeq ?? ++requestSeqRef.current;
       const baseId = activeLocation.id;
 
       // Zero duplicate request when selecting the active location whose context bundle is already live
       const matchesActiveLive =
         !opts?.forceRefresh &&
-        areLocationsEquivalent(loc, activeLocation) &&
+        isClientCacheLocationCompatible(loc, activeLocation) &&
         bundle !== null &&
-        areLocationsEquivalent(bundle.location, loc) &&
+        isClientCacheLocationCompatible(
+          loc,
+          bundle.location,
+          extractBundleProvinceCode(bundle)
+        ) &&
         (bundle.freshness?.status ?? "live") === "live";
 
       if (matchesActiveLive) {
@@ -521,14 +1046,23 @@ export default function WorldView() {
         return;
       }
 
-      // Strict city isolation: only prefill if existing bundle belongs to `loc`, or L4 vault has `loc`
+      // Strict city/district/elevation isolation: only prefill if existing bundle strictly matches `loc`
       const prevPick = manualPickRef.current;
       const sameAsPrevPick =
         prevPick !== null &&
         prevPick.bundle !== null &&
-        areLocationsEquivalent(prevPick.bundle.location, loc);
+        isClientCacheLocationCompatible(
+          loc,
+          prevPick.bundle.location,
+          extractBundleProvinceCode(prevPick.bundle)
+        );
       const sameAsContext =
-        bundle !== null && areLocationsEquivalent(bundle.location, loc);
+        bundle !== null &&
+        isClientCacheLocationCompatible(
+          loc,
+          bundle.location,
+          extractBundleProvinceCode(bundle)
+        );
 
       const initialPointBundle = sameAsPrevPick
         ? prevPick.bundle
@@ -556,6 +1090,9 @@ export default function WorldView() {
         }
         const data: WeatherBundle = await res.json();
         if (controller.signal.aborted || seq !== requestSeqRef.current) return;
+        const resolvedPc = isTrProvinceCode(data.location.provinceCode)
+          ? data.location.provinceCode
+          : (loc.provinceCode ?? data.location.provinceCode);
         const merged: WeatherBundle = {
           ...data,
           location: {
@@ -566,11 +1103,12 @@ export default function WorldView() {
               loc.admin1 && !isGeographicRegionLabel(loc.admin1)
                 ? loc.admin1
                 : data.location.admin1,
-            provinceCode: data.location.provinceCode ?? loc.provinceCode,
+            district: loc.district ?? data.location.district,
+            provinceCode: resolvedPc,
             country: loc.country || data.location.country,
             countryCode: loc.countryCode ?? data.location.countryCode,
             elevation: loc.elevation ?? data.location.elevation,
-            timezone: data.location.timezone ?? loc.timezone
+            timezone: loc.timezone ?? data.location.timezone
           }
         };
         if ((merged.freshness?.status ?? "live") === "live") {
@@ -701,42 +1239,14 @@ export default function WorldView() {
       setFetching(true);
       setPointError(null);
 
-      let name = hitProv ? hitProv.nameTr : fallbackCoordLabel;
-      let country = hitProv ? "Türkiye" : "Koordinat";
-      let admin1: string | undefined = hitProv?.nameTr;
-      let countryCode: string | undefined = hitProv ? "TR" : undefined;
-      let elevation: number | undefined;
-      let timezone: string | undefined = hitProv ? "Europe/Istanbul" : undefined;
-
+      let geoPayload: ReverseGeocodeResponsePayload | null = null;
       try {
         const r = await fetch(
           `/api/reverse-geocode?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}`,
           { signal: controller.signal }
         );
         if (r.ok) {
-          const geo = await r.json();
-          if (geo.name && !isGeographicRegionLabel(String(geo.name))) {
-            name = String(geo.name);
-          }
-          if (!hitProv) {
-            country = geo.country || country;
-            if (
-              typeof geo.admin1 === "string" &&
-              geo.admin1.trim() &&
-              !isGeographicRegionLabel(geo.admin1)
-            ) {
-              admin1 = geo.admin1.trim();
-            }
-            if (typeof geo.countryCode === "string" && geo.countryCode.trim()) {
-              countryCode = geo.countryCode.trim().toUpperCase();
-            }
-            if (typeof geo.timezone === "string" && geo.timezone.trim()) {
-              timezone = geo.timezone.trim();
-            }
-          }
-          if (typeof geo.elevation === "number" && Number.isFinite(geo.elevation)) {
-            elevation = Math.round(geo.elevation);
-          }
+          geoPayload = (await r.json()) as ReverseGeocodeResponsePayload;
         }
       } catch (err) {
         if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
@@ -745,19 +1255,13 @@ export default function WorldView() {
       }
       if (controller.signal.aborted || seq !== requestSeqRef.current) return;
 
-      const loc = canonicalizeStationIdentity({
-        id: `coord_${lat.toFixed(4)}_${lon.toFixed(4)}`,
-        name,
-        admin1,
-        provinceCode: hitProv ? hitProv.code : countryCode && countryCode !== "TR" ? "GLOBAL" : undefined,
-        country,
-        countryCode,
+      const loc = mergeWorldReverseGeocodeLocation({
         lat,
         lon,
-        elevation,
-        timezone
+        payload: geoPayload,
+        fallbackProvince: hitProv ? { code: hitProv.code, nameTr: hitProv.nameTr } : null
       });
-      await fetchPoint(loc, { sharedController: controller });
+      await fetchPoint(loc, { sharedController: controller, sharedSeq: seq });
     },
     [activeLocation.id, fetchPoint, radarGeo]
   );
@@ -773,18 +1277,35 @@ export default function WorldView() {
   // Strictly province-scoped active water body (`waterBodyLabelTr` & `seaOrLakeTempC`; Marmara fallback ONLY for TR-16)
   const activeWaterBody = useMemo(() => {
     if (!pointBundle) return null;
+    const isMarmaraCoast =
+      activeProvinceCode !== null &&
+      isTrProvinceCode(activeProvinceCode) &&
+      MARMARA_COASTAL_PROVINCE_CODES.has(activeProvinceCode);
+
     if (
       engineMeta?.waterBodyLabelTr &&
       typeof engineMeta.seaOrLakeTempC === "number" &&
       Number.isFinite(engineMeta.seaOrLakeTempC)
     ) {
-      return {
-        labelTr: engineMeta.waterBodyLabelTr,
-        tempC: engineMeta.seaOrLakeTempC
-      };
+      const candidateLabel = engineMeta.waterBodyLabelTr.trim();
+      const illegalBursa = !isBursaActive && BURSA_EXCLUSIVE_TOKEN_RE.test(candidateLabel);
+      const illegalMarmara = !isMarmaraCoast && /marmara/i.test(candidateLabel);
+      const illegalGlobalTrSea =
+        activeProvinceCode === "GLOBAL" &&
+        /marmara|karadeniz|ege\s+denizi|van\s+gölü/i.test(candidateLabel);
+      if (!illegalBursa && !illegalMarmara && !illegalGlobalTrSea) {
+        return {
+          labelTr: candidateLabel,
+          tempC: engineMeta.seaOrLakeTempC
+        };
+      }
     }
     const summaryBody = pointBundle.provinceSummary?.activeWaterBodies?.find(
-      (wb) => typeof wb.liveTempC === "number" && Number.isFinite(wb.liveTempC)
+      (wb) =>
+        typeof wb.liveTempC === "number" &&
+        Number.isFinite(wb.liveTempC) &&
+        (isBursaActive || !BURSA_EXCLUSIVE_TOKEN_RE.test(wb.labelTr)) &&
+        (isMarmaraCoast || !/marmara/i.test(wb.labelTr))
     );
     if (
       summaryBody &&
@@ -799,7 +1320,7 @@ export default function WorldView() {
       };
     }
     if (
-      activeProvinceCode === "TR-16" &&
+      isBursaActive &&
       typeof engineMeta?.marmaraSstC === "number" &&
       Number.isFinite(engineMeta.marmaraSstC)
     ) {
@@ -809,7 +1330,7 @@ export default function WorldView() {
       };
     }
     return null;
-  }, [pointBundle, engineMeta, activeProvinceCode]);
+  }, [pointBundle, engineMeta, activeProvinceCode, isBursaActive]);
 
   // Strictly province-scoped verification stations (`bundle?.hybrid?.verification?.stations`)
   const activeVerificationStations = useMemo(() => {
@@ -827,16 +1348,24 @@ export default function WorldView() {
     return summary.curatedSubLocations;
   }, [pointBundle?.provinceSummary, activeProvinceCode]);
 
+  // Reference city presets: omit hardcoded Bursa pin whenever a non-Bursa province or global city is active
+  const mapPresetCities = useMemo(() => {
+    if (isBursaActive) return GLOBE_CITIES;
+    return GLOBE_CITIES.filter(
+      (c) => c.id !== "bursa-tr" && c.provinceCode !== "TR-16"
+    );
+  }, [isBursaActive]);
+
   const quickStripCities = useMemo(() => {
-    const inPreset = GLOBE_CITIES.some((c) => areLocationsEquivalent(c, selectedLoc));
-    if (inPreset) return GLOBE_CITIES;
-    return [selectedLoc, ...GLOBE_CITIES];
-  }, [selectedLoc]);
+    const inPreset = mapPresetCities.some((c) => areLocationsEquivalent(c, selectedLoc));
+    if (inPreset) return mapPresetCities;
+    return [selectedLoc, ...mapPresetCities];
+  }, [mapPresetCities, selectedLoc]);
 
   const liveRainMmHr =
     typeof engineMeta?.currentRadarRainMmHr === "number" && engineMeta.radarAvailable
       ? engineMeta.currentRadarRainMmHr
-      : (temporal?.telemetry.precipitation ?? pointBundle?.current.precipitation ?? 0);
+      : (pointTelemetry?.precipitationMm ?? 0);
   const liveRadarDbz =
     typeof engineMeta?.currentRadarDbz === "number" ? engineMeta.currentRadarDbz : 0;
 
@@ -900,12 +1429,30 @@ export default function WorldView() {
     selectedLoc.elevation ?? pointBundle?.location.elevation;
 
   const adminSubtitle = useMemo(() => {
-    const cleanAdmin =
-      selectedLoc.admin1 && !isGeographicRegionLabel(selectedLoc.admin1)
-        ? selectedLoc.admin1
+    const rawAdmin = selectedLoc.admin1;
+    const safeAdmin =
+      rawAdmin &&
+      !isGeographicRegionLabel(rawAdmin) &&
+      (isBursaActive || !BURSA_EXCLUSIVE_TOKEN_RE.test(rawAdmin))
+        ? rawAdmin
         : activeProvinceName ?? undefined;
-    return [cleanAdmin, selectedLoc.country].filter(Boolean).join(" · ");
-  }, [selectedLoc.admin1, selectedLoc.country, activeProvinceName]);
+    const rawDistrict = selectedLoc.district?.trim();
+    const safeDistrict =
+      rawDistrict &&
+      (isBursaActive || !BURSA_EXCLUSIVE_TOKEN_RE.test(rawDistrict)) &&
+      normalizeTrAsciiToken(rawDistrict) !== normalizeTrAsciiToken(selectedLoc.name) &&
+      (!safeAdmin || normalizeTrAsciiToken(rawDistrict) !== normalizeTrAsciiToken(safeAdmin))
+        ? rawDistrict
+        : undefined;
+    return [safeDistrict, safeAdmin, selectedLoc.country].filter(Boolean).join(" · ");
+  }, [
+    selectedLoc.admin1,
+    selectedLoc.district,
+    selectedLoc.name,
+    selectedLoc.country,
+    activeProvinceName,
+    isBursaActive
+  ]);
 
   return (
     <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-6">
@@ -958,40 +1505,19 @@ export default function WorldView() {
         </div>
       </div>
 
-      {/* Tek Satır Kaydırılabilir Hızlı İstasyon Şeridi + 81 İl Seçici */}
+      {/* Tek Satır Kaydırılabilir Hızlı İstasyon Şeridi + 81 İl / İlçe Arama Tetikleyicisi */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-        {radarGeo && (
-          <label className="sr-only" htmlFor="world-tr81-select">
-            81 İl Hızlı Seçim
-          </label>
-        )}
-        {radarGeo && (
-          <select
-            id="world-tr81-select"
-            aria-label="81 İl Hızlı Seçim"
-            value={activeProvinceCode && isTrProvinceCode(activeProvinceCode) ? activeProvinceCode : ""}
-            onChange={(ev) => {
-              const code = ev.target.value;
-              if (isTrProvinceCode(code)) {
-                const meta = radarGeo.centersByCode[code];
-                if (meta) handlePickProvince(meta);
-              }
-            }}
-            className="shrink-0 rounded-lg border border-sky-400/30 bg-obsidian-900/95 px-2.5 py-1.5 font-mono text-xs font-medium text-sky-200 focus:border-sky-400 focus:outline-none"
-          >
-            <option value="">81 İl Seç...</option>
-            {Array.from({ length: 81 }, (_, idx) => {
-              const plate = idx + 1;
-              const code = `TR-${String(plate).padStart(2, "0")}` as TrProvinceCode;
-              const pName = TR_PROVINCE_NAMES_BY_PLATE[plate];
-              return (
-                <option key={code} value={code}>
-                  {String(plate).padStart(2, "0")} · {pName}
-                </option>
-              );
-            })}
-          </select>
-        )}
+        <button
+          type="button"
+          onClick={() => {
+            atmosUiSfx.playNavTick();
+            setSearchOpen(true);
+          }}
+          className="atmos-btn inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-sky-400/30 bg-obsidian-900/95 px-2.5 py-1.5 font-mono text-xs font-medium text-sky-200 hover:border-sky-400"
+        >
+          <Search className="h-3.5 w-3.5 text-sky-300" />
+          <span>81 İl & İlçe Seç</span>
+        </button>
 
         {quickStripCities.map((city) => {
           const active = areLocationsEquivalent(selectedLoc, city);
@@ -1027,7 +1553,7 @@ export default function WorldView() {
               activeWaterBody={activeWaterBody}
               verificationStations={activeVerificationStations}
               provinceSubLocations={activeProvinceSubLocations}
-              presetCities={GLOBE_CITIES}
+              presetCities={mapPresetCities}
               onPickCoords={(lat, lon) => void handlePickCoords(lat, lon)}
               onPickCity={(city) => void fetchPoint(city)}
               onPickProvince={handlePickProvince}
@@ -1045,7 +1571,7 @@ export default function WorldView() {
               selectedLon={selectedLoc.lon}
               homeLat={activeLocation.lat}
               homeLon={activeLocation.lon}
-              presetCities={GLOBE_CITIES}
+              presetCities={mapPresetCities}
               selectedCloudCover={temporal?.telemetry.cloudCover}
               onPickCoords={(lat, lon) => void handlePickCoords(lat, lon)}
               onPickCity={(city) => void fetchPoint(city)}
@@ -1104,8 +1630,9 @@ export default function WorldView() {
               <div className="flex flex-wrap items-center gap-1.5">
                 {activeProvinceSubLocations.map((sub) => {
                   const isSubSelected =
-                    Math.hypot(sub.lat - selectedLoc.lat, sub.lon - selectedLoc.lon) < 0.015 &&
-                    Math.abs((resolvedElevationM ?? sub.elevationM) - sub.elevationM) < 80;
+                    selectedLoc.id === sub.id ||
+                    (Math.hypot(sub.lat - selectedLoc.lat, sub.lon - selectedLoc.lon) < 0.015 &&
+                      Math.abs((resolvedElevationM ?? sub.elevationM) - sub.elevationM) < 65);
                   return (
                     <button
                       key={sub.id}
@@ -1116,6 +1643,7 @@ export default function WorldView() {
                           id: sub.id,
                           name: sub.name,
                           admin1: activeProvinceName ?? selectedLoc.admin1,
+                          ...(sub.id.endsWith("-merkez") ? {} : { district: sub.name }),
                           provinceCode:
                             activeProvinceCode && isTrProvinceCode(activeProvinceCode)
                               ? activeProvinceCode
@@ -1154,7 +1682,7 @@ export default function WorldView() {
               </div>
             )}
 
-            {pointBundle && temporal ? (
+            {pointBundle && temporal && pointTelemetry ? (
               <>
                 <div className="flex items-baseline justify-between gap-3 border-y border-white/[0.08] py-4">
                   <div className="flex items-center gap-3">
@@ -1168,6 +1696,8 @@ export default function WorldView() {
                         <AnimatedWeatherIcon
                           code={temporal.telemetry.weatherCode}
                           isNight={temporal.dayContext.isNight}
+                          precipPhase={pointTelemetry.precipPhase}
+                          intensityMm={pointTelemetry.precipitationMm}
                           className="h-5 w-5"
                         />
                         <span>{temporal.telemetry.condition}</span>
@@ -1191,6 +1721,59 @@ export default function WorldView() {
                       </span>
                     </div>
                   )}
+                </div>
+
+                {/* Hava Sekmesiyle %100 SSOT Yağış, PoP %, Faz, Kar Sınırı & Donma Sınırı Parite Şeridi */}
+                <div
+                  data-testid="world-point-ssot-telemetry"
+                  className="surface-tile p-3 space-y-1.5 font-mono text-xs tabular"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-ink-primary">
+                      Yağış:{" "}
+                      <strong
+                        className={
+                          pointTelemetry.isWetActive
+                            ? "text-[var(--atmos-accent)]"
+                            : "text-ink-primary"
+                        }
+                      >
+                        {pointTelemetry.precipitationLabel}
+                      </strong>
+                      {" · "}
+                      <span>{pointTelemetry.precipProbabilityLabel}</span>
+                    </span>
+                    <span className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[11px] text-ink-secondary">
+                      Faz: {pointTelemetry.precipPhaseLabelTr}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
+                    <span className="inline-flex items-center gap-1 text-ink-secondary">
+                      <Thermometer className="h-3 w-3 text-signal-sky" />
+                      <span>
+                        {pointTelemetry.freezingLevelTitleTr}:{" "}
+                        {formatElevation(temporal.telemetry.freezingLevelM, unit)}
+                      </span>
+                    </span>
+
+                    {(pointTelemetry.airSnowProbLabel !== null ||
+                      pointTelemetry.snowLineLabel !== null) && (
+                      <span className="inline-flex items-center gap-1 text-sky-200">
+                        <Snowflake className="h-3 w-3 text-sky-300" />
+                        <span>
+                          {pointTelemetry.airSnowProbLabel ?? ""}
+                          {pointTelemetry.airSnowProbLabel !== null &&
+                          pointTelemetry.snowLineLabel !== null
+                            ? " · "
+                            : ""}
+                          {pointTelemetry.snowLineLabel !== null
+                            ? `Kar Sınırı: ${pointTelemetry.snowLineLabel}`
+                            : ""}
+                        </span>
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {/* Aktif Su Kütlesi Sıcaklığı (`waterBodyLabelTr` & `seaOrLakeTempC`) */}
@@ -1237,7 +1820,7 @@ export default function WorldView() {
                         ? `Sürüklenme ${windDirectionToCompass(
                             engineMeta.radarAdvectionFromDeg
                           )} ${formatWindSpeed(engineMeta.radarAdvectionSpeedKmh, unit)}`
-                        : `Olasılık %${temporal.telemetry.precipProbability}`}
+                        : pointTelemetry.precipProbabilityLabel}
                     </span>
                   </div>
                   {syncedDopplerReadout.frameNote && (
@@ -1301,7 +1884,9 @@ export default function WorldView() {
                   </div>
 
                   <div className="surface-tile p-3 space-y-1">
-                    <span className="text-ink-muted">Hava Kalitesi</span>
+                    <span className="flex items-center gap-1.5 text-ink-muted">
+                      <Mountain className="h-3.5 w-3.5 text-ink-secondary" /> Hava Kalitesi
+                    </span>
                     <p className="font-mono text-base font-semibold text-ink-primary tabular">
                       EAQI {temporal.airQualityContext.data.europeanAqi}
                     </p>
@@ -1355,6 +1940,7 @@ export default function WorldView() {
           <div className="flex flex-col gap-2 sm:flex-row">
             <button
               type="button"
+              title="Ana Hava Ekranına Taşı"
               onClick={() => {
                 promoteLocationWithBundle(selectedLoc, pointBundle);
                 router.push(buildLocationHref("/", selectedLoc));

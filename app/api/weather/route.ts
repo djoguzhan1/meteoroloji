@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveProvinceCode } from "@/lib/provinces/geo-adm1-resolver";
+import { resolveTrCatalogEntryById } from "@/lib/geocode-server";
+import {
+  resolveProvinceCode,
+  TR_PROVINCE_NAMES_BY_CODE
+} from "@/lib/provinces/geo-adm1-resolver";
 import { isValidProvinceCode } from "@/lib/provinces/types";
 import { fetchWeatherBundle } from "@/lib/weather";
 import {
@@ -54,9 +58,24 @@ export async function GET(request: NextRequest) {
   const elevRaw = searchParams.get("elevation") ?? searchParams.get("elev");
   const parsedElev =
     elevRaw !== null && elevRaw.trim() !== "" ? Number(elevRaw) : undefined;
+  const hasValidParsedElev =
+    parsedElev !== undefined &&
+    Number.isFinite(parsedElev) &&
+    parsedElev >= -500 &&
+    parsedElev <= 9000;
 
-  const lat = hasLat ? Number(latRaw) : DEFAULT_LOCATION.lat;
-  const lon = hasLon ? Number(lonRaw) : DEFAULT_LOCATION.lon;
+  const catalogById = idRaw ? resolveTrCatalogEntryById(idRaw) : undefined;
+
+  const lat = hasLat
+    ? Number(latRaw)
+    : catalogById
+      ? catalogById.lat
+      : DEFAULT_LOCATION.lat;
+  const lon = hasLon
+    ? Number(lonRaw)
+    : catalogById
+      ? catalogById.lon
+      : DEFAULT_LOCATION.lon;
 
   if (
     !Number.isFinite(lat) ||
@@ -72,16 +91,22 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const effectiveAdmin1 =
-    admin1 || (!hasLat ? DEFAULT_LOCATION.admin1 : undefined);
-  const effectiveCc =
-    ccRaw || (!hasLat ? DEFAULT_LOCATION.countryCode : undefined);
+  const prelimAdmin1 =
+    admin1 ||
+    (!hasLat
+      ? catalogById
+        ? catalogById.provinceName
+        : DEFAULT_LOCATION.admin1
+      : undefined);
+  const prelimCc =
+    ccRaw ||
+    (!hasLat ? (catalogById ? "TR" : DEFAULT_LOCATION.countryCode) : undefined);
 
   const resolved = resolveProvinceCode({
     lat,
     lon,
-    admin1: effectiveAdmin1,
-    countryCode: effectiveCc
+    admin1: prelimAdmin1,
+    countryCode: prelimCc
   });
 
   // Explicit provinceCode (`pc` / `provinceCode`) cross-province mismatch firewall
@@ -103,33 +128,71 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  const matchedCatalog =
+    catalogById && catalogById.provinceCode === resolved.provinceCode
+      ? catalogById
+      : undefined;
+
+  const effectiveDistrict =
+    district ||
+    (matchedCatalog && matchedCatalog.kind !== "province_center"
+      ? matchedCatalog.name
+      : undefined);
+  const effectiveAdmin1 =
+    admin1 ||
+    (matchedCatalog
+      ? TR_PROVINCE_NAMES_BY_CODE[matchedCatalog.provinceCode]
+      : !hasLat
+        ? DEFAULT_LOCATION.admin1
+        : undefined);
+  const effectiveCc =
+    ccRaw ||
+    (matchedCatalog
+      ? "TR"
+      : !hasLat
+        ? DEFAULT_LOCATION.countryCode
+        : undefined);
+  const effectiveCountry =
+    country ||
+    (matchedCatalog
+      ? "Türkiye"
+      : !hasLat
+        ? DEFAULT_LOCATION.country
+        : "");
+  const effectiveElevation = hasValidParsedElev
+    ? Math.round(parsedElev)
+    : matchedCatalog
+      ? matchedCatalog.elevationM
+      : !hasLat
+        ? DEFAULT_LOCATION.elevation
+        : undefined;
+  const effectiveTz =
+    tzRaw ||
+    (matchedCatalog
+      ? "Europe/Istanbul"
+      : !hasLat
+        ? DEFAULT_LOCATION.timezone
+        : undefined);
+
   const baseLocation: GeoLocation = {
     id:
       idRaw ||
       (!hasLat ? DEFAULT_LOCATION.id : `${lat.toFixed(2)}_${lon.toFixed(2)}`),
     name:
       name ||
+      matchedCatalog?.name ||
       (!hasLat
         ? DEFAULT_LOCATION.name
         : `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`),
     admin1: effectiveAdmin1,
-    ...(district ? { district } : {}),
+    ...(effectiveDistrict ? { district: effectiveDistrict } : {}),
     provinceCode: resolved.provinceCode,
-    country: country || (!hasLat ? DEFAULT_LOCATION.country : ""),
+    country: effectiveCountry,
     ...(effectiveCc ? { countryCode: effectiveCc } : {}),
     lat,
     lon,
-    elevation:
-      parsedElev !== undefined && Number.isFinite(parsedElev)
-        ? Math.round(parsedElev)
-        : !hasLat
-          ? DEFAULT_LOCATION.elevation
-          : undefined,
-    ...(tzRaw
-      ? { timezone: tzRaw }
-      : !hasLat && DEFAULT_LOCATION.timezone
-        ? { timezone: DEFAULT_LOCATION.timezone }
-        : {})
+    elevation: effectiveElevation,
+    ...(effectiveTz ? { timezone: effectiveTz } : {})
   };
 
   // Strictly isolate Bursa canonical station normalization to TR-16 only
@@ -148,7 +211,13 @@ export async function GET(request: NextRequest) {
       location: {
         ...rawBundle.location,
         provinceCode: resolved.provinceCode,
-        ...(district && !rawBundle.location.district ? { district } : {})
+        ...(effectiveDistrict && !rawBundle.location.district
+          ? { district: effectiveDistrict }
+          : {}),
+        ...(location.elevation !== undefined &&
+        Number.isFinite(location.elevation)
+          ? { elevation: Math.round(location.elevation) }
+          : {})
       }
     };
     const freshnessStatus = bundle.freshness?.status ?? "live";

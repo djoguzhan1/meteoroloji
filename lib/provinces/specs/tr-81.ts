@@ -19,13 +19,15 @@ export const TR_81_BOWL_INVERSION_META = Object.freeze({
 });
 
 /**
- * Wave 3A (REG-08) — `TR-81` Düzce Bespoke Physical & Microclimatic Specification:
+ * Wave 3A/3B (REG-08) — `TR-81` Düzce Bespoke Physical & Microclimatic Specification:
  *  - Enclosed Düzce Alluvial Bowl (`valleyFloorM: 146`, `coldPoolDepthM: 320`, `clearNightInversionLapseCPerKm: +5.4`):
  *    Ringed on all four sides by Akçakoca/Kaplandede ridges (north), Bolu Dağı (`900–1650 m`, east),
  *    Elmacık/Kardüz (`1830 m`, south), and Çamdağı/Hendek hills (west), creating one of Türkiye's deepest
- *    winter radiation fog, stratus-lock, and PM2.5 cold-air pools.
- *  - North (Akçakoca `17015` + buoy `17435`): Exposed Western Black Sea DEK coastline sharply decoupled
- *    across Kaplandede pass (`barrierCoupling: 0.24` vs Düzce Bowl).
+ *    winter radiation fog, stratus-lock, and PM2.5 cold-air pools, coupled with `SPEC_TR_81.urbanHeatIsland`
+ *    (`maxNocturnalUhiC: 2.0`, `referenceUrbanFraction: 0.64`, `coldBasinAirportIcaos: []`) and Efteni/Gölyaka
+ *    rural frost-wetland isolation (`excludeFromCenterHeadline: true` on rural bowl stations).
+ *  - North (Akçakoca `17015` + buoy `17435`): Exposed Western Black Sea DEK coastline (`effectiveFetchKm: 450`)
+ *    sharply decoupled across Kaplandede pass (`barrierCoupling: 0.24` vs Düzce Bowl).
  *  - East (Kaynaşlı – Bolu Dağı Geçidi `900 m`): Persistent upslope advection fog, rime/glaze icing, and snow.
  *  - South (Gölyaka – Kardüz Yaylası `1830 m`): Heavy alpine snow wall (`maxPhysicalPeakM: 1830`).
  *  - Strict Zero-Leakage METAR Policy: `icaoWhitelist: []`; honest `TIER_B_DONOR_KALMAN` (`TIER_B_DONOR_ALARO`).
@@ -195,7 +197,8 @@ const SPEC_TR_81_ENGINE = Object.freeze({
       subBasinId: "TR81_DUZCE_ENCLOSED_BOWL",
       urbanFraction: 0.3,
       coldPoolSusceptibility: 0.95,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     }),
     "19212": Object.freeze({
       stationId: 19212,
@@ -206,7 +209,8 @@ const SPEC_TR_81_ENGINE = Object.freeze({
       subBasinId: "TR81_DUZCE_ENCLOSED_BOWL",
       urbanFraction: 0.36,
       coldPoolSusceptibility: 0.86,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     }),
     "19376": Object.freeze({
       stationId: 19376,
@@ -217,7 +221,8 @@ const SPEC_TR_81_ENGINE = Object.freeze({
       subBasinId: "TR81_DUZCE_ENCLOSED_BOWL",
       urbanFraction: 0.34,
       coldPoolSusceptibility: 0.82,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     }),
     "19213": Object.freeze({
       stationId: 19213,
@@ -228,7 +233,8 @@ const SPEC_TR_81_ENGINE = Object.freeze({
       subBasinId: "TR81_DUZCE_ENCLOSED_BOWL",
       urbanFraction: 0.38,
       coldPoolSusceptibility: 0.78,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     }),
     "17015": Object.freeze({
       stationId: 17015,
@@ -507,6 +513,11 @@ const SPEC_TR_81_ENGINE = Object.freeze({
     maxPlausibleMslpHpa: 1048,
     kalmanTempBiasCapC: 6.2
   }),
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.0,
+    referenceUrbanFraction: 0.64,
+    coldBasinAirportIcaos: Object.freeze([])
+  }),
   inversion: Object.freeze({
     valleyFloorM: 146,
     coldPoolDepthM: 320,
@@ -516,5 +527,6 @@ const SPEC_TR_81_ENGINE = Object.freeze({
   })
 } satisfies ProvinceEngineSpec);
 
-export const PROVINCE_SPEC_TR_81: ProvinceSpec = SPEC_TR_81_ENGINE;
+export const SPEC_TR_81: ProvinceSpec = SPEC_TR_81_ENGINE;
+export const PROVINCE_SPEC_TR_81: ProvinceSpec = SPEC_TR_81;
 export default PROVINCE_SPEC_TR_81;

@@ -16,6 +16,29 @@ import {
 } from "./weather-types";
 
 export * from "./weather-types";
+export type CityLocation = GeoLocation;
+export type ExtraApiQueryParams = Record<
+  string,
+  string | number | boolean | null | undefined
+>;
+export type CanonicalApiLocationInput = Pick<
+  CityLocation,
+  "name" | "lat" | "lon"
+> &
+  Partial<
+    Pick<
+      CityLocation,
+      | "elevation"
+      | "country"
+      | "countryCode"
+      | "admin1"
+      | "district"
+      | "id"
+      | "provinceCode"
+      | "timezone"
+    >
+  >;
+
 export {
   PRECIP_WETNESS_CONTRACT,
   isWetActiveSample,
@@ -50,6 +73,7 @@ export const DEFAULT_LOCATION: GeoLocation = {
   id: "bursa-tr",
   name: envCity,
   admin1: "Osmangazi · Merkez (WMO 17116)",
+  provinceCode: "TR-16",
   country: "Türkiye",
   countryCode: "TR",
   lat: Number.isFinite(envLat) ? envLat : BURSA_WMO_17116_LAT,
@@ -64,6 +88,8 @@ export const BURSA_CURATED_LOCATIONS: GeoLocation[] = [
     id: "bursa-nilufer-tr",
     name: "Nilüfer",
     admin1: "Bursa · Batı Ova (MGM 18386)",
+    district: "Nilüfer",
+    provinceCode: "TR-16",
     country: "Türkiye",
     countryCode: "TR",
     lat: 40.2286,
@@ -75,6 +101,8 @@ export const BURSA_CURATED_LOCATIONS: GeoLocation[] = [
     id: "bursa-osmangazi-etek-tr",
     name: "Osmangazi (Heykel / Çekirge)",
     admin1: "Bursa · Tarihi Etek",
+    district: "Osmangazi",
+    provinceCode: "TR-16",
     country: "Türkiye",
     countryCode: "TR",
     lat: 40.1965,
@@ -86,6 +114,8 @@ export const BURSA_CURATED_LOCATIONS: GeoLocation[] = [
     id: "bursa-yildirim-tr",
     name: "Yıldırım",
     admin1: "Bursa · Doğu Etek (MGM 18746)",
+    district: "Yıldırım",
+    provinceCode: "TR-16",
     country: "Türkiye",
     countryCode: "TR",
     lat: 40.1919,
@@ -97,6 +127,8 @@ export const BURSA_CURATED_LOCATIONS: GeoLocation[] = [
     id: "bursa-mudanya-tr",
     name: "Mudanya",
     admin1: "Bursa · Marmara Kıyısı (MGM 18385)",
+    district: "Mudanya",
+    provinceCode: "TR-16",
     country: "Türkiye",
     countryCode: "TR",
     lat: 40.3753,
@@ -108,6 +140,8 @@ export const BURSA_CURATED_LOCATIONS: GeoLocation[] = [
     id: "bursa-uludag-tr",
     name: "Uludağ (Oteller / Zirve)",
     admin1: "Bursa · Zirve Kuşağı (MGM 17676)",
+    district: "Uludağ",
+    provinceCode: "TR-16",
     country: "Türkiye",
     countryCode: "TR",
     lat: 40.1069,
@@ -119,6 +153,8 @@ export const BURSA_CURATED_LOCATIONS: GeoLocation[] = [
     id: "bursa-gemlik-tr",
     name: "Gemlik",
     admin1: "Bursa · Körfez",
+    district: "Gemlik",
+    provinceCode: "TR-16",
     country: "Türkiye",
     countryCode: "TR",
     lat: 40.4325,
@@ -130,6 +166,8 @@ export const BURSA_CURATED_LOCATIONS: GeoLocation[] = [
     id: "bursa-gursu-tr",
     name: "Gürsu",
     admin1: "Bursa · Doğu Ova",
+    district: "Gürsu",
+    provinceCode: "TR-16",
     country: "Türkiye",
     countryCode: "TR",
     lat: 40.2153,
@@ -141,6 +179,8 @@ export const BURSA_CURATED_LOCATIONS: GeoLocation[] = [
     id: "bursa-kestel-tr",
     name: "Kestel",
     admin1: "Bursa · Doğu Havza (MGM 18384)",
+    district: "Kestel",
+    provinceCode: "TR-16",
     country: "Türkiye",
     countryCode: "TR",
     lat: 40.1861,
@@ -152,6 +192,8 @@ export const BURSA_CURATED_LOCATIONS: GeoLocation[] = [
     id: "bursa-inegol-tr",
     name: "İnegöl",
     admin1: "Bursa · İç Havza",
+    district: "İnegöl",
+    provinceCode: "TR-16",
     country: "Türkiye",
     countryCode: "TR",
     lat: 40.0781,
@@ -175,6 +217,7 @@ function normalizeTrAscii(str: string): string {
 }
 
 const EXPLICIT_BURSA_SUBLOCATIONS = [
+  "osmangazi",
   "yildirim",
   "nilufer",
   "mudanya",
@@ -204,11 +247,27 @@ const EXPLICIT_BURSA_SUBLOCATIONS = [
  * Kullanıcının açıkça seçtiği ilçelere (Yıldırım, Nilüfer, Uludağ, Mudanya vb.) asla dokunmaz!
  */
 export function normalizeCanonicalBursaLocation(loc: GeoLocation): GeoLocation {
+  if (
+    loc.provinceCode &&
+    loc.provinceCode.trim().length > 0 &&
+    loc.provinceCode.trim().toUpperCase() !== "TR-16"
+  ) {
+    return loc;
+  }
+
   const nameKey = normalizeTrAscii(loc.name || "");
   const idKey = normalizeTrAscii(loc.id || "");
-  const hasExplicitSubloc = EXPLICIT_BURSA_SUBLOCATIONS.some(
-    (sub) => nameKey.includes(sub) || idKey.includes(sub)
-  );
+  const districtKey = normalizeTrAscii(loc.district || "");
+  const isExplicitCanonicalCenterId =
+    idKey === "bursa-tr" || idKey === "tr-16-bursa-merkez";
+  const hasExplicitSubloc =
+    !isExplicitCanonicalCenterId &&
+    EXPLICIT_BURSA_SUBLOCATIONS.some(
+      (sub) =>
+        nameKey.includes(sub) ||
+        idKey.includes(sub) ||
+        districtKey.includes(sub)
+    );
   if (hasExplicitSubloc) {
     return loc;
   }
@@ -232,6 +291,7 @@ export function normalizeCanonicalBursaLocation(loc: GeoLocation): GeoLocation {
       id: loc.id === "bursa-tr" ? "bursa-tr" : loc.id || "bursa-tr",
       name: loc.name?.trim() ? loc.name.trim() : "Bursa",
       admin1: "Osmangazi · Merkez (WMO 17116)",
+      provinceCode: "TR-16",
       country: loc.country || "Türkiye",
       countryCode: loc.countryCode || "TR",
       lat: BURSA_WMO_17116_LAT,
@@ -250,6 +310,7 @@ export const PRESET_CITIES: GeoLocation[] = [
     id: "istanbul-tr",
     name: "İstanbul",
     admin1: "İstanbul",
+    provinceCode: "TR-34",
     country: "Türkiye",
     countryCode: "TR",
     lat: 41.0082,
@@ -261,6 +322,7 @@ export const PRESET_CITIES: GeoLocation[] = [
     id: "ankara-tr",
     name: "Ankara",
     admin1: "Ankara",
+    provinceCode: "TR-06",
     country: "Türkiye",
     countryCode: "TR",
     lat: 39.9334,
@@ -272,6 +334,7 @@ export const PRESET_CITIES: GeoLocation[] = [
     id: "izmir-tr",
     name: "İzmir",
     admin1: "İzmir",
+    provinceCode: "TR-35",
     country: "Türkiye",
     countryCode: "TR",
     lat: 38.4237,
@@ -283,6 +346,7 @@ export const PRESET_CITIES: GeoLocation[] = [
     id: "trabzon-tr",
     name: "Trabzon",
     admin1: "Trabzon",
+    provinceCode: "TR-61",
     country: "Türkiye",
     countryCode: "TR",
     lat: 41.0027,
@@ -371,10 +435,14 @@ function isInBursaLowPlainCorridor(loc: Pick<GeoLocation, "lat" | "lon" | "eleva
  * - Bursa alçak ova koridorundaki (<= 165m) "Osmangazi" / "Bursa" / "Bursa Merkez" noktalarını
  *   (205m Heykel/Çekirge ve `bursa-osmangazi-etek-tr` hariç) `DEFAULT_LOCATION` ile birleştirir.
  * - `BURSA_CURATED_LOCATIONS` ve `GLOBE_CITIES` içinde hem yatay (<= 0.018°) hem dikey (< 65m)
- *   eşleşen istasyonların kanonik `id`, `elevation`, `admin1`, `timezone`, `countryCode` alanlarını korur.
+ *   eşleşen istasyonların kanonik `id`, `elevation`, `admin1`, `district`, `provinceCode`, `timezone`, `countryCode` alanlarını korur.
  */
 export function canonicalizeStationIdentity(raw: GeoLocation): GeoLocation {
   const norm = normalizeCanonicalBursaLocation(raw);
+
+  const rawPcNorm = raw.provinceCode?.trim().toUpperCase();
+  const normPcNorm = norm.provinceCode?.trim().toUpperCase();
+  const explicitPc = rawPcNorm || normPcNorm;
 
   const rawIdKey = normalizeTrAscii(raw.id || "");
   const normIdKey = normalizeTrAscii(norm.id || "");
@@ -402,12 +470,14 @@ export function canonicalizeStationIdentity(raw: GeoLocation): GeoLocation {
   if (
     !isHeykelOrEtek &&
     isBursaPlainName &&
+    (!explicitPc || explicitPc === "TR-16") &&
     (isInBursaLowPlainCorridor(raw) || isInBursaLowPlainCorridor(norm))
   ) {
     return {
       ...DEFAULT_LOCATION,
       id: "bursa-tr",
       name: "Bursa",
+      provinceCode: "TR-16",
       lat: BURSA_WMO_17116_LAT,
       lon: BURSA_WMO_17116_LON,
       elevation: BURSA_WMO_17116_ELEVATION_M
@@ -418,6 +488,14 @@ export function canonicalizeStationIdentity(raw: GeoLocation): GeoLocation {
   let bestDist = Infinity;
 
   for (const cand of CANONICAL_STATION_CATALOG) {
+    if (
+      explicitPc &&
+      cand.provinceCode &&
+      explicitPc !== cand.provinceCode.trim().toUpperCase()
+    ) {
+      continue;
+    }
+
     if (
       norm.id &&
       norm.id.startsWith("bursa-") &&
@@ -451,11 +529,15 @@ export function canonicalizeStationIdentity(raw: GeoLocation): GeoLocation {
   if (bestMatch) {
     const hasCustomName =
       Boolean(norm.name?.trim()) && !norm.name.includes("°");
+    const resolvedDistrict = norm.district?.trim() || bestMatch.district;
+    const resolvedPc = explicitPc || bestMatch.provinceCode;
     return {
       ...norm,
       id: bestMatch.id,
       name: hasCustomName ? norm.name.trim() : bestMatch.name,
       admin1: bestMatch.admin1 ?? norm.admin1,
+      ...(resolvedDistrict ? { district: resolvedDistrict } : {}),
+      ...(resolvedPc ? { provinceCode: resolvedPc } : {}),
       country: norm.country?.trim() ? norm.country.trim() : bestMatch.country,
       countryCode: bestMatch.countryCode ?? norm.countryCode,
       elevation:
@@ -467,26 +549,211 @@ export function canonicalizeStationIdentity(raw: GeoLocation): GeoLocation {
   return norm;
 }
 
+function normalizeApiProvinceCode(raw?: string | null): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim().toUpperCase();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function appendExtraQueryParams(
+  qs: URLSearchParams,
+  extraParams?: ExtraApiQueryParams
+): void {
+  if (!extraParams) return;
+  for (const [key, val] of Object.entries(extraParams)) {
+    if (val === undefined || val === null) continue;
+    if (typeof val === "number") {
+      if (Number.isFinite(val)) {
+        qs.set(key, String(val));
+      }
+    } else {
+      qs.set(key, String(val));
+    }
+  }
+}
+
+function canonicalizeApiLocationInput(loc: CanonicalApiLocationInput): GeoLocation {
+  const rawId = typeof loc.id === "string" ? loc.id.trim() : "";
+  const rawDistrict = typeof loc.district === "string" ? loc.district.trim() : "";
+  const rawPc = normalizeApiProvinceCode(loc.provinceCode);
+
+  const rawLoc: GeoLocation = {
+    id: rawId,
+    name: typeof loc.name === "string" ? loc.name : "",
+    ...(loc.admin1 !== undefined ? { admin1: loc.admin1 } : {}),
+    ...(rawDistrict ? { district: rawDistrict } : {}),
+    ...(rawPc ? { provinceCode: rawPc } : {}),
+    country: typeof loc.country === "string" ? loc.country : "",
+    ...(loc.countryCode !== undefined ? { countryCode: loc.countryCode } : {}),
+    lat: loc.lat,
+    lon: loc.lon,
+    ...(typeof loc.elevation === "number" && Number.isFinite(loc.elevation)
+      ? { elevation: loc.elevation }
+      : {}),
+    ...(loc.timezone !== undefined ? { timezone: loc.timezone } : {})
+  };
+
+  const c = canonicalizeStationIdentity(normalizeCanonicalBursaLocation(rawLoc));
+  return {
+    ...c,
+    ...(rawDistrict && !c.district ? { district: rawDistrict } : {}),
+    ...(rawPc && !c.provinceCode ? { provinceCode: rawPc } : {})
+  };
+}
+
 /**
- * Hero/WeatherContext, WorldView ve DashboardView için birebir aynı `/api/weather` URL'sini
+ * Hero/WeatherContext, WorldView ve DashboardView için tekil kanonik `/api/weather` URL'sini
  * ve sunucu L1 önbellek anahtarını üreten paylaşımlı yardımcı.
  */
-export function buildWeatherApiUrl(loc: GeoLocation): string {
-  const c = canonicalizeStationIdentity(normalizeCanonicalBursaLocation(loc));
+export function buildWeatherApiUrl(
+  loc: CanonicalApiLocationInput,
+  unit?: UnitSystem | string | null,
+  extraParams?: ExtraApiQueryParams
+): string;
+export function buildWeatherApiUrl(
+  loc: CanonicalApiLocationInput,
+  extraParams?: ExtraApiQueryParams
+): string;
+export function buildWeatherApiUrl(
+  loc: CanonicalApiLocationInput,
+  unitOrExtra?: UnitSystem | string | ExtraApiQueryParams | null,
+  extraParams?: ExtraApiQueryParams
+): string {
+  const c = canonicalizeApiLocationInput(loc);
+  const isSecondArgObject =
+    typeof unitOrExtra === "object" && unitOrExtra !== null;
+  const resolvedUnit =
+    typeof unitOrExtra === "string" && unitOrExtra.trim().length > 0
+      ? unitOrExtra.trim()
+      : "metric";
+  const resolvedExtra = isSecondArgObject
+    ? (unitOrExtra as ExtraApiQueryParams)
+    : extraParams;
+
   const qs = new URLSearchParams({
     lat: String(c.lat),
     lon: String(c.lon),
-    name: c.name,
-    country: c.country ?? ""
+    city: c.name ?? "",
+    name: c.name ?? "",
+    unit: resolvedUnit
   });
-  if (c.admin1) {
-    qs.set("admin1", c.admin1);
+
+  if (typeof c.elevation === "number" && Number.isFinite(c.elevation)) {
+    const elevStr = String(Math.round(c.elevation));
+    qs.set("elev", elevStr);
+    qs.set("elevation", elevStr);
   }
-  if (c.elevation !== undefined && Number.isFinite(c.elevation)) {
-    qs.set("elevation", String(Math.round(c.elevation)));
+  if (c.country?.trim()) {
+    qs.set("country", c.country.trim());
   }
+  if (c.countryCode?.trim()) {
+    qs.set("cc", c.countryCode.trim().toUpperCase());
+  }
+  if (c.admin1?.trim()) {
+    qs.set("admin1", c.admin1.trim());
+  }
+  if (c.district?.trim()) {
+    qs.set("district", c.district.trim());
+  }
+  if (c.id?.trim()) {
+    qs.set("id", c.id.trim());
+  }
+  if (c.timezone?.trim()) {
+    qs.set("tz", c.timezone.trim());
+  }
+  const pc = normalizeApiProvinceCode(c.provinceCode);
+  if (pc) {
+    qs.set("pc", pc);
+  }
+  appendExtraQueryParams(qs, resolvedExtra);
   return `/api/weather?${qs.toString()}`;
 }
+
+/**
+ * `WeatherContext.tsx` ile %100 uyumlu `/api/weather` kanonik URL inşacı yardımcısı/alias'ı.
+ */
+export function buildWeatherApiUrlWithProvince(
+  loc: CanonicalApiLocationInput,
+  unit?: UnitSystem | string | null,
+  extraParams?: ExtraApiQueryParams
+): string;
+export function buildWeatherApiUrlWithProvince(
+  loc: CanonicalApiLocationInput,
+  extraParams?: ExtraApiQueryParams
+): string;
+export function buildWeatherApiUrlWithProvince(
+  loc: CanonicalApiLocationInput,
+  unitOrExtra?: UnitSystem | string | ExtraApiQueryParams | null,
+  extraParams?: ExtraApiQueryParams
+): string {
+  if (typeof unitOrExtra === "object" && unitOrExtra !== null) {
+    return buildWeatherApiUrl(loc, unitOrExtra);
+  }
+  return buildWeatherApiUrl(loc, unitOrExtra, extraParams);
+}
+
+/**
+ * CapeLabView, ModelComparisonChart ve WeatherContext için tekil kanonik `/api/models` URL'sini
+ * tam rakım (`elev`) ve il/ilçe kimliği (`pc`, `district`, `id`, `admin1`, `country`) ile üreten yardımcı.
+ */
+export function buildModelsApiUrl(
+  loc: Pick<CityLocation, "name" | "lat" | "lon"> &
+    Partial<
+      Pick<
+        CityLocation,
+        | "elevation"
+        | "country"
+        | "countryCode"
+        | "admin1"
+        | "district"
+        | "id"
+        | "provinceCode"
+        | "timezone"
+      >
+    >,
+  extraParams?: Record<string, string | number | boolean | null | undefined>
+): string {
+  const c = canonicalizeApiLocationInput(loc);
+  const qs = new URLSearchParams({
+    lat: String(c.lat),
+    lon: String(c.lon),
+    city: c.name ?? ""
+  });
+  if (c.name?.trim()) {
+    qs.set("name", c.name.trim());
+  }
+  if (typeof c.elevation === "number" && Number.isFinite(c.elevation)) {
+    const elevStr = String(Math.round(c.elevation));
+    qs.set("elev", elevStr);
+    qs.set("elevation", elevStr);
+  }
+  if (c.country?.trim()) {
+    qs.set("country", c.country.trim());
+  }
+  if (c.countryCode?.trim()) {
+    qs.set("cc", c.countryCode.trim().toUpperCase());
+  }
+  if (c.admin1?.trim()) {
+    qs.set("admin1", c.admin1.trim());
+  }
+  if (c.district?.trim()) {
+    qs.set("district", c.district.trim());
+  }
+  if (c.id?.trim()) {
+    qs.set("id", c.id.trim());
+  }
+  if (c.timezone?.trim()) {
+    qs.set("tz", c.timezone.trim());
+  }
+  const pc = normalizeApiProvinceCode(c.provinceCode);
+  if (pc) {
+    qs.set("pc", pc);
+  }
+  appendExtraQueryParams(qs, extraParams);
+  return `/api/models?${qs.toString()}`;
+}
+
+export const buildModelsApiUrlWithProvince = buildModelsApiUrl;
 
 function fractionalYearRad(dateUtc: Date): number {
   const year = dateUtc.getUTCFullYear();

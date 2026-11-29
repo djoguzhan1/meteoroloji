@@ -9,15 +9,17 @@ const HYPSO_TR_35 = TR81_HYPSOMETRIC_PROFILES["TR-35"];
  * Wave 3A (REG-03) — `TR-35` İzmir Bespoke Physical & Microclimatic Specification:
  *  - Famous Afternoon İmbat Sea Breeze (`275°–315°` WNW–NW): cools Konak / Alsancak / Karşıyaka
  *    by up to `3.4°C` (`maxInlandPenetrationKm: 22`), decaying inland across Bornova / Buca.
- *  - Cumaovası (`LTBJ` / `17219`) Rural Basin Frost-Hollow vs Konak/Alsancak Urban Core UHI:
- *    decoupled via `barrierCouplingMatrix` (`0.14`) and `coldPoolSusceptibility: 0.90` +
- *    `excludeFromCenterHeadline: true` so clear winter night airport frost does not bias İzmir Bay.
- *  - Çeşme / Alaçatı / Karaburun Etesian & Poyraz Channel (`speedMultiplier: 1.38`),
+ *  - Cumaovası (`LTBJ` / `17219` at 125 m, `LTBK` Gaziemir) & Gediz Delta (`LTFA` Kaklıç / `LTBL` Çiğli)
+ *    Frost-Hollows vs Konak/Alsancak Urban Core UHI (`maxNocturnalUhiC: 2.9`, `referenceUrbanFraction: 0.88`):
+ *    decoupled via `barrierCouplingMatrix` (`0.14` & `0.22`), `coldBasinAirportIcaos: ["LTBJ", "LTFA"]`,
+ *    and `excludeFromCenterHeadline: true` so clear winter night airport radiative frost (`4–7 °C` colder)
+ *    never contaminates İzmir Bay.
+ *  - Çeşme / Alaçatı / Karaburun / Foça / Dikili / Aliağa Etesian & Poyraz Channel (`speedMultiplier: 1.38`),
  *    Yamanlar / Nif / Bozdağlar (`2159 m`) orographic wall, and intense southerly Mediterranean
  *    convective squalls (`coastalWaterspoutSusceptibility: 0.68`).
  *  - Strict METAR Whitelist: `icaoWhitelist: ["LTBJ"]` (blocks Chios `LGHI`, Samos `LGSM`, Lesbos `LGMT`).
  */
-export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
+export const SPEC_TR_35: ProvinceSpec = Object.freeze({
   provinceCode: "TR-35",
   plateCode: 35,
   slug: "izmir",
@@ -39,9 +41,9 @@ export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
     mgmSaatlikIstNo: 17220,
     mgmGunlukIstNo: 93501,
     wmoId: "17220",
-    lat: 38.4049,
-    lon: 27.1895,
-    demVerifiedElevationM: 29,
+    lat: 38.3949,
+    lon: 27.0819,
+    demVerifiedElevationM: 25,
     subBasinId: "TR35_INNER_BAY_URBAN_CORE",
     urbanFraction: 0.88,
     monthlyTmaxNormalsC: CLIM_TR_35.tmaxC,
@@ -95,22 +97,35 @@ export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
       labelTr: "İzmir İç Körfez Kentsel UHI & İmbat Çekirdeği (Konak – Karşıyaka – Balçova)",
       polygonOrBbox: Object.freeze({
         minLat: 38.35,
-        maxLat: 38.54,
+        maxLat: 38.5,
         minLon: 26.86,
-        maxLon: 27.22
+        maxLon: 27.193
       }),
       elevationRangeM: Object.freeze([0, 165] as const),
       defaultZone: "coastal_marine",
       defaultUrbanFraction: 0.86
     }),
     Object.freeze({
+      id: "TR35_GEDIZ_DELTA_MENEMEN_PLAIN",
+      labelTr: "Gediz Deltası – Kaklıç (LTFA) – Çiğli Sasalı – Menemen Alüvyon Çanağı",
+      polygonOrBbox: Object.freeze({
+        minLat: 38.502,
+        maxLat: 38.68,
+        minLon: 26.89,
+        maxLon: 27.15
+      }),
+      elevationRangeM: Object.freeze([0, 95] as const),
+      defaultZone: "graben_valley",
+      defaultUrbanFraction: 0.32
+    }),
+    Object.freeze({
       id: "TR35_CESME_KARABURUN_PENINSULA",
-      labelTr: "Çeşme – Karaburun – Urla – Foça Açık Ege Yarımadası",
+      labelTr: "Çeşme – Karaburun – Urla – Foça – Aliağa – Dikili Açık Ege Kıyısı",
       polygonOrBbox: Object.freeze({
         minLat: 38.12,
-        maxLat: 38.76,
+        maxLat: 39.18,
         minLon: 26.21,
-        maxLon: 26.88
+        maxLon: 26.99
       }),
       elevationRangeM: Object.freeze([0, 340] as const),
       defaultZone: "peninsula_exposed",
@@ -118,7 +133,7 @@ export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
     }),
     Object.freeze({
       id: "TR35_CUMAOVASI_MENDERES_BASIN",
-      labelTr: "Cumaovası (LTBJ) – Menderes – Torbalı – Selçuk Kırsal Ayaz Çanağı",
+      labelTr: "Cumaovası (LTBJ/LTBK) – Gaziemir – Menderes – Torbalı – Selçuk Kırsal Ayaz Çanağı",
       polygonOrBbox: Object.freeze({
         minLat: 37.9,
         maxLat: 38.34,
@@ -138,17 +153,17 @@ export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
         minLon: 27.18,
         maxLon: 27.52
       }),
-      elevationRangeM: Object.freeze([15, 380] as const),
+      elevationRangeM: Object.freeze([10, 380] as const),
       defaultZone: "graben_valley",
       defaultUrbanFraction: 0.64
     }),
     Object.freeze({
       id: "TR35_KUCUK_MENDERES_BAKIRCA_VALLEY",
-      labelTr: "Ödemiş – Tire – Bayındır – Bergama İç Graben Ovası",
+      labelTr: "Ödemiş – Tire – Bayındır – Kiraz – Beydağ – Bergama – Kınık İç Graben Ovası",
       polygonOrBbox: Object.freeze({
         minLat: 38.02,
         maxLat: 39.32,
-        minLon: 26.95,
+        minLon: 27.14,
         maxLon: 28.38
       }),
       elevationRangeM: Object.freeze([10, 420] as const),
@@ -172,14 +187,25 @@ export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
   barrierCouplingMatrix: Object.freeze({
     TR35_INNER_BAY_URBAN_CORE: Object.freeze({
       TR35_INNER_BAY_URBAN_CORE: 1.0,
+      TR35_GEDIZ_DELTA_MENEMEN_PLAIN: 0.22,
       TR35_CESME_KARABURUN_PENINSULA: 0.58,
       TR35_CUMAOVASI_MENDERES_BASIN: 0.14,
       TR35_BORNOVA_KEMALPASA_GAP: 0.64,
       TR35_KUCUK_MENDERES_BAKIRCA_VALLEY: 0.16,
       TR35_YAMANLAR_NIF_BOZDAG_MASSIF: 0.18
     }),
+    TR35_GEDIZ_DELTA_MENEMEN_PLAIN: Object.freeze({
+      TR35_INNER_BAY_URBAN_CORE: 0.22,
+      TR35_GEDIZ_DELTA_MENEMEN_PLAIN: 1.0,
+      TR35_CESME_KARABURUN_PENINSULA: 0.48,
+      TR35_CUMAOVASI_MENDERES_BASIN: 0.24,
+      TR35_BORNOVA_KEMALPASA_GAP: 0.34,
+      TR35_KUCUK_MENDERES_BAKIRCA_VALLEY: 0.46,
+      TR35_YAMANLAR_NIF_BOZDAG_MASSIF: 0.2
+    }),
     TR35_CESME_KARABURUN_PENINSULA: Object.freeze({
       TR35_INNER_BAY_URBAN_CORE: 0.58,
+      TR35_GEDIZ_DELTA_MENEMEN_PLAIN: 0.48,
       TR35_CESME_KARABURUN_PENINSULA: 1.0,
       TR35_CUMAOVASI_MENDERES_BASIN: 0.22,
       TR35_BORNOVA_KEMALPASA_GAP: 0.36,
@@ -188,6 +214,7 @@ export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
     }),
     TR35_CUMAOVASI_MENDERES_BASIN: Object.freeze({
       TR35_INNER_BAY_URBAN_CORE: 0.14,
+      TR35_GEDIZ_DELTA_MENEMEN_PLAIN: 0.24,
       TR35_CESME_KARABURUN_PENINSULA: 0.22,
       TR35_CUMAOVASI_MENDERES_BASIN: 1.0,
       TR35_BORNOVA_KEMALPASA_GAP: 0.34,
@@ -196,6 +223,7 @@ export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
     }),
     TR35_BORNOVA_KEMALPASA_GAP: Object.freeze({
       TR35_INNER_BAY_URBAN_CORE: 0.64,
+      TR35_GEDIZ_DELTA_MENEMEN_PLAIN: 0.34,
       TR35_CESME_KARABURUN_PENINSULA: 0.36,
       TR35_CUMAOVASI_MENDERES_BASIN: 0.34,
       TR35_BORNOVA_KEMALPASA_GAP: 1.0,
@@ -204,6 +232,7 @@ export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
     }),
     TR35_KUCUK_MENDERES_BAKIRCA_VALLEY: Object.freeze({
       TR35_INNER_BAY_URBAN_CORE: 0.16,
+      TR35_GEDIZ_DELTA_MENEMEN_PLAIN: 0.46,
       TR35_CESME_KARABURUN_PENINSULA: 0.18,
       TR35_CUMAOVASI_MENDERES_BASIN: 0.46,
       TR35_BORNOVA_KEMALPASA_GAP: 0.38,
@@ -212,6 +241,7 @@ export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
     }),
     TR35_YAMANLAR_NIF_BOZDAG_MASSIF: Object.freeze({
       TR35_INNER_BAY_URBAN_CORE: 0.18,
+      TR35_GEDIZ_DELTA_MENEMEN_PLAIN: 0.2,
       TR35_CESME_KARABURUN_PENINSULA: 0.14,
       TR35_CUMAOVASI_MENDERES_BASIN: 0.15,
       TR35_BORNOVA_KEMALPASA_GAP: 0.28,
@@ -252,6 +282,42 @@ export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
       subBasinId: "TR35_CUMAOVASI_MENDERES_BASIN",
       urbanFraction: 0.08,
       coldPoolSusceptibility: 0.9,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    }),
+    LTFA: Object.freeze({
+      stationId: "LTFA",
+      nameTr: "İzmir Kaklıç Hava Meydanı (Çiğli / Gediz Deltası)",
+      lat: 38.5178,
+      lon: 26.9742,
+      demElevationM: 5,
+      subBasinId: "TR35_GEDIZ_DELTA_MENEMEN_PLAIN",
+      urbanFraction: 0.12,
+      coldPoolSusceptibility: 0.82,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    }),
+    LTBK: Object.freeze({
+      stationId: "LTBK",
+      nameTr: "Gaziemir Hava Meydanı (Kuzey Cumaovası Eşiği)",
+      lat: 38.3191,
+      lon: 27.1594,
+      demElevationM: 133,
+      subBasinId: "TR35_CUMAOVASI_MENDERES_BASIN",
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.78,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    }),
+    LTBL: Object.freeze({
+      stationId: "LTBL",
+      nameTr: "Çiğli Hava Üssü (Sasalı Düzlüğü)",
+      lat: 38.513,
+      lon: 27.01,
+      demElevationM: 5,
+      subBasinId: "TR35_GEDIZ_DELTA_MENEMEN_PLAIN",
+      urbanFraction: 0.18,
+      coldPoolSusceptibility: 0.74,
       verticalStratumRole: "basin_floor",
       excludeFromCenterHeadline: true
     }),
@@ -324,6 +390,7 @@ export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
       ] as const),
       subBasinInfluenceWeights: Object.freeze({
         TR35_INNER_BAY_URBAN_CORE: 1.0,
+        TR35_GEDIZ_DELTA_MENEMEN_PLAIN: 0.68,
         TR35_CESME_KARABURUN_PENINSULA: 1.0,
         TR35_BORNOVA_KEMALPASA_GAP: 0.56,
         TR35_CUMAOVASI_MENDERES_BASIN: 0.34,
@@ -351,6 +418,7 @@ export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
       crestPressureHpa: 850,
       applicableSubBasins: Object.freeze([
         "TR35_INNER_BAY_URBAN_CORE",
+        "TR35_GEDIZ_DELTA_MENEMEN_PLAIN",
         "TR35_BORNOVA_KEMALPASA_GAP",
         "TR35_CUMAOVASI_MENDERES_BASIN",
         "TR35_YAMANLAR_NIF_BOZDAG_MASSIF"
@@ -428,9 +496,9 @@ export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
     Object.freeze({
       key: "konak_bay_center",
       labelTr: "Konak / Güzelyalı Körfez Merkez",
-      lat: 38.4049,
-      lon: 27.1895,
-      elevationM: 29,
+      lat: 38.3949,
+      lon: 27.0819,
+      elevationM: 25,
       role: "target"
     }),
     Object.freeze({
@@ -504,7 +572,14 @@ export const PROVINCE_SPEC_TR_35: ProvinceSpec = Object.freeze({
     minPlausibleMslpHpa: 978,
     maxPlausibleMslpHpa: 1044,
     kalmanTempBiasCapC: 4.8
+  }),
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.9,
+    referenceUrbanFraction: 0.88,
+    coldBasinAirportIcaos: Object.freeze(["LTBJ", "LTFA"])
   })
 });
+
+export const PROVINCE_SPEC_TR_35: ProvinceSpec = SPEC_TR_35;
 
 export default PROVINCE_SPEC_TR_35;

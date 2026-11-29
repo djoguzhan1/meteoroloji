@@ -14,7 +14,8 @@ export const TR_62_MUNZUR_OVACIK_META = Object.freeze({
   munzurPeakElevationM: 3462,
   ovacikSnowBowlElevationM: 1280,
   valleyConfluenceFloorM: 915,
-  allowedMetarIcaos: Object.freeze([] as const)
+  allowedMetarIcaos: Object.freeze([] as const),
+  coldBasinAirportIcaos: Object.freeze([] as const)
 });
 
 /**
@@ -24,10 +25,12 @@ export const TR_62_MUNZUR_OVACIK_META = Object.freeze({
  *    Southwesterly/southerly moist Mediterranean–Upper Euphrates airflow (`165°–245°`) ascends a `2,500 m`
  *    vertical barrier in less than `35 km`, driving extreme `upslopeSpec` precipitation enhancement (`1.82x` cap)
  *    that makes Ovacık & Munzur one of Türkiye's deepest inland snowpack basins (`> 1,200 mm/yr` liquid equiv).
- *  - Ovacık Snow-Bowl Nocturnal Inversion (`snowpackBoostFactor: 1.6`): Surrounded by 3,000 m+ limestone walls,
- *    fresh snow cover produces severe `-25..-32°C` clear-night radiative cooling.
- *  - Pertek (`18769`) & Çemişgezek (`17768`) Southern Keban Reservoir Shore (`fresh_lake`, `effectiveFetchKm: 16 < 25`
- *    — strictly zero open-sea DEK) and strict `icaoWhitelist: []` (`TIER_B_DONOR_KALMAN`).
+ *  - Ovacık (`1,280 m`) & Pülümür (`1,530–1,565 m`) Snow-Bowl Nocturnal Inversion & Siberian High Shield
+ *    (`AUD02-DEF-07`): Surrounded by `3,000–3,462 m` limestone walls, fresh snow cover produces severe
+ *    `-28..-37°C` clear-night radiative cooling (`minPlausibleTempC: -38 <= -36`, `maxPlausibleMslpHpa: 1056.5`).
+ *  - Pertek (`18769`) & Çemişgezek (`17768`) Northern Keban Reservoir Shore (`fresh_lake`,
+ *    `convectiveInstabilityUpperHpa: 850`, `effectiveFetchKm: 16 <= 22` — strictly zero open-sea DEK)
+ *    and strict `icaoWhitelist: []` (`TIER_B_DONOR_KALMAN`).
  */
 const SPEC_TR_62_ENGINE = Object.freeze({
   provinceCode: "TR-62",
@@ -122,7 +125,7 @@ const SPEC_TR_62_ENGINE = Object.freeze({
     }),
     Object.freeze({
       id: "TR62_OVACIK_HIGH_SNOW_BOWL",
-      labelTr: "Ovacık Yüksek Kar Çanağı (1250–1500 m) ve Hozat – Nazımiye – Pülümür Etekleri",
+      labelTr: "Ovacık Yüksek Kar Çanağı (1250–1500 m) ve Hozat – Nazımiye – Pülümür (1530 m) Etekleri",
       polygonOrBbox: Object.freeze({
         minLat: 39.08,
         maxLat: 39.52,
@@ -200,8 +203,8 @@ const SPEC_TR_62_ENGINE = Object.freeze({
     "18586": Object.freeze({
       stationId: 18586,
       nameTr: "Pülümür Yüksek Boğaz Vadisi (1565 m)",
-      lat: 39.4844,
-      lon: 39.8914,
+      lat: 39.4847,
+      lon: 39.8942,
       demElevationM: 1565,
       subBasinId: "TR62_OVACIK_HIGH_SNOW_BOWL",
       urbanFraction: 0.16,
@@ -307,11 +310,11 @@ const SPEC_TR_62_ENGINE = Object.freeze({
         TR62_MUNZUR_MERCAN_3462M_WALL: 0.04
       }),
       onshoreWindSectorDeg: Object.freeze({ fromDeg: 165, toDeg: 240 }),
-      // Strictly < 25 km: freshwater reservoir moderation only, NEVER open-sea DEK!
+      // Strictly <= 22 km fresh_lake + 850 hPa: freshwater reservoir moderation only, NEVER open-sea DEK!
       effectiveFetchKm: 16,
-      convectiveInstabilityUpperHpa: 700,
-      dekWatchDeltaTC: 22.0,
-      dekHeavyDeltaTC: 26.0,
+      convectiveInstabilityUpperHpa: 850,
+      dekWatchDeltaTC: 24.0,
+      dekHeavyDeltaTC: 28.0,
       seaBreezeSpec: Object.freeze({
         activeMonths: Object.freeze([6, 9] as const),
         sectorDeg: Object.freeze({ fromDeg: 175, toDeg: 235 }),
@@ -421,8 +424,8 @@ const SPEC_TR_62_ENGINE = Object.freeze({
     Object.freeze({
       key: "pulumur_north_pass",
       labelTr: "Pülümür Kuzeydoğu Geçit Vadisi (1565 m)",
-      lat: 39.4844,
-      lon: 39.8914,
+      lat: 39.4847,
+      lon: 39.8942,
       elevationM: 1565,
       role: "orographic_wall"
     }),
@@ -468,10 +471,10 @@ const SPEC_TR_62_ENGINE = Object.freeze({
     })
   ]),
   qcAndMosBounds: Object.freeze({
-    minPlausibleTempC: -33,
+    minPlausibleTempC: -38,
     maxPlausibleTempC: 43,
     minPlausibleMslpHpa: 975,
-    maxPlausibleMslpHpa: 1050,
+    maxPlausibleMslpHpa: 1056.5,
     kalmanTempBiasCapC: 7.0
   }),
   inversion: Object.freeze({
@@ -480,8 +483,14 @@ const SPEC_TR_62_ENGINE = Object.freeze({
     clearNightInversionLapseCPerKm: 4.9,
     snowpackBoostFactor: 1.6,
     enclosureIndex: 0.91
+  }),
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 1.6,
+    referenceUrbanFraction: 0.48,
+    coldBasinAirportIcaos: Object.freeze([])
   })
 } satisfies ProvinceEngineSpec);
 
-export const PROVINCE_SPEC_TR_62: ProvinceSpec = SPEC_TR_62_ENGINE;
+export const SPEC_TR_62: ProvinceSpec = SPEC_TR_62_ENGINE;
+export const PROVINCE_SPEC_TR_62: ProvinceSpec = SPEC_TR_62;
 export default PROVINCE_SPEC_TR_62;

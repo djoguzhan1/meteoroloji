@@ -5,11 +5,19 @@ import {
   parseLocationFromSearchParams
 } from "./location-url";
 import {
+  findNearestTrCatalogEntry,
   foldTrCatalog,
-  searchTrNationalCatalog
+  getTrCatalogByProvince,
+  getTrCatalogEntryById,
+  searchTrNationalCatalog,
+  TR_NATIONAL_CATALOG
 } from "./provinces/catalog-1102";
-import { resolveProvinceCode } from "./provinces/geo-adm1-resolver";
 import {
+  resolveProvinceCode,
+  TR_PROVINCE_NAMES_BY_CODE
+} from "./provinces/geo-adm1-resolver";
+import {
+  isTrProvinceCode,
   isValidProvinceCode,
   type CatalogLocationEntry
 } from "./provinces/types";
@@ -35,6 +43,87 @@ export const GEO_STALE_MS = 48 * 60 * 60 * 1000; // 48 hours
 const BURSA_CURATED_BY_ID: ReadonlyMap<string, GeoLocation> = new Map(
   BURSA_CURATED_LOCATIONS.map((loc) => [loc.id, loc])
 );
+
+function padPlate(plate: number): string {
+  return plate < 10 ? `0${plate}` : String(plate);
+}
+
+function slugifyCatalogToken(raw: string): string {
+  return foldTrCatalog(raw).replace(/\s+/g, "-");
+}
+
+/**
+ * Fast O(1) lookup table over the 1,102-entry national catalog supporting both canonical IDs
+ * (`tr-41-gebze`, `tr-38-erciyes-zirve`, `bursa-uludag-tr`) and deterministic alias slugs
+ * (such as `tr-38-erciyes-kayak` -> Tekir Kapı 2,215 m / Erciyes Kayak Merkezi).
+ */
+const TR_CATALOG_BY_EXTENDED_ID: ReadonlyMap<string, CatalogLocationEntry> = (() => {
+  const map = new Map<string, CatalogLocationEntry>();
+
+  for (let i = 0; i < TR_NATIONAL_CATALOG.length; i++) {
+    const entry = TR_NATIONAL_CATALOG[i];
+    map.set(entry.id.toLowerCase(), entry);
+  }
+
+  // Curated Tekir Kapı ski-gate alias (`tr-38-erciyes-kayak`, 2215 m per TR-38 physical spec)
+  const erciyesBase = getTrCatalogEntryById("tr-38-erciyes-zirve");
+  if (erciyesBase) {
+    map.set(
+      "tr-38-erciyes-kayak",
+      Object.freeze({
+        ...erciyesBase,
+        id: "tr-38-erciyes-kayak",
+        elevationM: 2215
+      })
+    );
+  }
+
+  for (let i = 0; i < TR_NATIONAL_CATALOG.length; i++) {
+    const entry = TR_NATIONAL_CATALOG[i];
+    const platePadded = padPlate(entry.plateNumber);
+    const naturalSlug = slugifyCatalogToken(entry.name);
+    if (naturalSlug) {
+      const naturalId = `tr-${platePadded}-${naturalSlug}`;
+      if (!map.has(naturalId)) {
+        map.set(naturalId, entry);
+      }
+    }
+    if (entry.aliases) {
+      for (let a = 0; a < entry.aliases.length; a++) {
+        const rawAlias = entry.aliases[a].trim();
+        if (!rawAlias) continue;
+        const lowerAlias = rawAlias.toLowerCase();
+        if (
+          (lowerAlias.startsWith("tr-") || lowerAlias.startsWith("bursa-")) &&
+          !map.has(lowerAlias)
+        ) {
+          map.set(lowerAlias, entry);
+        }
+        const aliasSlug = slugifyCatalogToken(rawAlias);
+        if (aliasSlug) {
+          const aliasId = `tr-${platePadded}-${aliasSlug}`;
+          if (!map.has(aliasId)) {
+            map.set(aliasId, entry);
+          }
+        }
+      }
+    }
+  }
+
+  return map;
+})();
+
+export function resolveTrCatalogEntryById(
+  id: string | null | undefined
+): CatalogLocationEntry | undefined {
+  if (!id || typeof id !== "string") return undefined;
+  const trimmed = id.trim();
+  if (!trimmed) return undefined;
+  return (
+    getTrCatalogEntryById(trimmed) ??
+    TR_CATALOG_BY_EXTENDED_ID.get(trimmed.toLowerCase())
+  );
+}
 
 export function resetGeocodeCacheForTests(): void {
   geoCache.clear();
@@ -78,7 +167,17 @@ function matchesCountryHint(loc: GeoLocation, hintNorm: string): boolean {
 
 function stampLocationProvinceCode(loc: GeoLocation): GeoLocation {
   if (loc.provinceCode && isValidProvinceCode(loc.provinceCode)) {
-    return loc;
+    const resolved = resolveProvinceCode({
+      lat: loc.lat,
+      lon: loc.lon,
+      admin1: loc.admin1,
+      countryCode: loc.countryCode,
+      explicitProvinceCode: loc.provinceCode
+    });
+    return {
+      ...loc,
+      provinceCode: resolved.provinceCode
+    };
   }
   const resolved = resolveProvinceCode({
     lat: loc.lat,
@@ -91,6 +190,50 @@ function stampLocationProvinceCode(loc: GeoLocation): GeoLocation {
     provinceCode: resolved.provinceCode
   };
 }
+
+interface PreindexedGeoItem {
+  readonly location: GeoLocation;
+  readonly nameNorm: string;
+  readonly admin1Norm: string;
+  readonly countryNorm: string;
+  readonly ccNorm: string;
+  readonly idHeadNorm: string;
+}
+
+const PREINDEXED_BURSA_CURATED: readonly PreindexedGeoItem[] =
+  BURSA_CURATED_LOCATIONS.map((raw) => {
+    const location: GeoLocation = {
+      ...canonicalizeStationIdentity(raw),
+      provinceCode: "TR-16"
+    };
+    return {
+      location,
+      nameNorm: normQuery(location.name),
+      admin1Norm: normQuery(location.admin1 ?? ""),
+      countryNorm: "turkiye",
+      ccNorm: "tr",
+      idHeadNorm: normQuery(location.id.split("-")[0] ?? "")
+    };
+  });
+
+const PREINDEXED_GLOBE_CITIES: readonly PreindexedGeoItem[] = GLOBE_CITIES.map(
+  (raw) => {
+    const canonical = canonicalizeStationIdentity(raw);
+    const ccUpper = (canonical.countryCode ?? "").toUpperCase();
+    const location: GeoLocation =
+      ccUpper && ccUpper !== "TR"
+        ? { ...canonical, provinceCode: "GLOBAL" }
+        : stampLocationProvinceCode(canonical);
+    return {
+      location,
+      nameNorm: normQuery(location.name),
+      admin1Norm: normQuery(location.admin1 ?? ""),
+      countryNorm: normQuery(location.country ?? ""),
+      ccNorm: normQuery(location.countryCode ?? ""),
+      idHeadNorm: normQuery(location.id.split("-")[0] ?? "")
+    };
+  }
+);
 
 function catalogEntryToGeoLocation(entry: CatalogLocationEntry): GeoLocation {
   const curatedBursa = BURSA_CURATED_BY_ID.get(entry.id);
@@ -130,6 +273,174 @@ function catalogEntryToGeoLocation(entry: CatalogLocationEntry): GeoLocation {
     elevation: entry.elevationM,
     timezone: "Europe/Istanbul"
   };
+}
+
+function isGenericCoordinateId(id: string | undefined): boolean {
+  if (!id) return true;
+  const trimmed = id.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith("coord_")) return true;
+  return /^-?\d+(?:\.\d+)?_-?\d+(?:\.\d+)?$/.test(trimmed);
+}
+
+/**
+ * Enriches URL (`?lat=...&lon=...`) and `atmos_loc` cookie locations against the 1,102-entry
+ * national catalog without mutating explicit user coordinates or foreign (`GLOBAL`) locations:
+ * 1) Known catalog ID (`tr-XX-*` or `bursa-*`) within the same province (`|Δlat| <= 0.05 && |Δlon| <= 0.05`):
+ *    backfills missing `elevation`, `district`, `admin1`, `country`, `countryCode`, and `timezone`.
+ * 2) Generic coordinate ID (`40.19_29.06`, `coord_*`, etc.) inside `TR-01..TR-81` with missing `elevation`:
+ *    backfills `elevationM` and `district` when a verified catalog entry lies within `<= 2.0 km` in the same province.
+ */
+export function enrichGeoLocationWithTrCatalog(rawLoc: GeoLocation): GeoLocation {
+  const stamped = stampLocationProvinceCode(rawLoc);
+  if (!stamped.provinceCode || !isTrProvinceCode(stamped.provinceCode)) {
+    return stamped;
+  }
+
+  const trCode = stamped.provinceCode;
+  const hasValidElev =
+    typeof stamped.elevation === "number" && Number.isFinite(stamped.elevation);
+
+  const catalogById = resolveTrCatalogEntryById(stamped.id);
+  if (
+    catalogById &&
+    catalogById.provinceCode === trCode &&
+    Math.abs(stamped.lat - catalogById.lat) <= 0.05 &&
+    Math.abs(stamped.lon - catalogById.lon) <= 0.05
+  ) {
+    const canonicalEntryLoc = catalogEntryToGeoLocation(catalogById);
+    const hasCoordinatePlaceholderName =
+      !stamped.name || stamped.name.includes("°");
+    return {
+      ...stamped,
+      name: hasCoordinatePlaceholderName ? canonicalEntryLoc.name : stamped.name,
+      admin1: stamped.admin1 || canonicalEntryLoc.admin1,
+      ...(stamped.district
+        ? { district: stamped.district }
+        : canonicalEntryLoc.district
+          ? { district: canonicalEntryLoc.district }
+          : {}),
+      provinceCode: trCode,
+      country: stamped.country || "Türkiye",
+      countryCode: stamped.countryCode || "TR",
+      elevation: hasValidElev ? Math.round(stamped.elevation!) : catalogById.elevationM,
+      timezone: stamped.timezone || "Europe/Istanbul"
+    };
+  }
+
+  if (isGenericCoordinateId(stamped.id)) {
+    const toRad = Math.PI / 180;
+    const haversineDistKm = (lat1: number, lon1: number, lat2: number, lon2: number): number => {
+      const dLat = (lat2 - lat1) * toRad;
+      const dLon = (lon2 - lon1) * toRad;
+      const sinLat = Math.sin(dLat * 0.5);
+      const sinLon = Math.sin(dLon * 0.5);
+      const a =
+        sinLat * sinLat +
+        Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * sinLon * sinLon;
+      return 2 * 6371 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    };
+
+    const normStampDistrict = stamped.district ? foldTrCatalog(stamped.district) : "";
+    const normStampName =
+      stamped.name && !stamped.name.includes("°") ? foldTrCatalog(stamped.name) : "";
+    const provinceEntries = getTrCatalogByProvince(trCode);
+
+    let closeCandidates = provinceEntries.filter((entry) => {
+      const distKm = haversineDistKm(stamped.lat, stamped.lon, entry.lat, entry.lon);
+      if (distKm > 0.5) return false;
+      if (hasValidElev && Math.abs(stamped.elevation! - entry.elevationM) > 25) {
+        return false;
+      }
+      if (normStampDistrict) {
+        const entryNameNorm = foldTrCatalog(entry.name);
+        const aliasMatch = (entry.aliases ?? []).some(
+          (al) => foldTrCatalog(al) === normStampDistrict
+        );
+        if (entry.kind === "province_center") {
+          return (
+            normStampDistrict === "merkez" ||
+            normStampDistrict === foldTrCatalog(entry.provinceName)
+          );
+        }
+        return entryNameNorm === normStampDistrict || aliasMatch;
+      }
+      return true;
+    });
+
+    if (closeCandidates.length > 1 && normStampName) {
+      const exactByName = closeCandidates.filter((entry) => {
+        const entryNameNorm = foldTrCatalog(entry.name);
+        if (normStampDistrict) {
+          return entry.kind !== "province_center" && entryNameNorm === normStampName;
+        }
+        if (entry.kind === "province_center" && foldTrCatalog(entry.provinceName) === normStampName) {
+          return true;
+        }
+        return entryNameNorm === normStampName;
+      });
+      if (exactByName.length === 1) {
+        closeCandidates = exactByName;
+      } else if (!normStampDistrict) {
+        const centerOnly = exactByName.filter((e) => e.kind === "province_center");
+        if (centerOnly.length === 1) {
+          closeCandidates = centerOnly;
+        }
+      }
+    }
+
+    if (closeCandidates.length === 1) {
+      const nearest = closeCandidates[0];
+      const canonicalNear = catalogEntryToGeoLocation(nearest);
+      const hasCoordinatePlaceholderName = !stamped.name || stamped.name.includes("°");
+      const restoredDistrict =
+        stamped.district ||
+        (nearest.kind !== "province_center" ? canonicalNear.district ?? nearest.name : undefined);
+      return {
+        ...stamped,
+        id: nearest.id,
+        name: hasCoordinatePlaceholderName ? canonicalNear.name : stamped.name,
+        admin1:
+          stamped.admin1 ||
+          canonicalNear.admin1 ||
+          TR_PROVINCE_NAMES_BY_CODE[trCode],
+        ...(restoredDistrict ? { district: restoredDistrict } : {}),
+        provinceCode: trCode,
+        country: stamped.country || "Türkiye",
+        countryCode: stamped.countryCode || "TR",
+        elevation: hasValidElev ? stamped.elevation : nearest.elevationM,
+        timezone: stamped.timezone || "Europe/Istanbul"
+      };
+    }
+
+    if (!hasValidElev) {
+      const nearest = findNearestTrCatalogEntry(stamped.lat, stamped.lon, {
+        provinceCode: trCode,
+        maxDistKm: 2.0
+      });
+      if (nearest) {
+        const canonicalNear = catalogEntryToGeoLocation(nearest);
+        const fallbackDistrict =
+          stamped.district ||
+          (nearest.kind !== "province_center" ? nearest.name : undefined);
+        return {
+          ...stamped,
+          admin1:
+            stamped.admin1 ||
+            canonicalNear.admin1 ||
+            TR_PROVINCE_NAMES_BY_CODE[trCode],
+          ...(fallbackDistrict ? { district: fallbackDistrict } : {}),
+          provinceCode: trCode,
+          country: stamped.country || "Türkiye",
+          countryCode: stamped.countryCode || "TR",
+          elevation: nearest.elevationM,
+          timezone: stamped.timezone || "Europe/Istanbul"
+        };
+      }
+    }
+  }
+
+  return stamped;
 }
 
 function hasStrongTurkishAnchor(
@@ -211,25 +522,44 @@ function isExactOrCompoundTrCatalogHit(
 function matchCuratedBursaLocations(qNorm: string, hintNorm: string): GeoLocation[] {
   if (!qNorm || !isTurkishOrEmptyCountryHint(hintNorm)) return [];
   if (qNorm === "bursa" || qNorm === "bursa merkez") {
-    return BURSA_CURATED_LOCATIONS.slice(0, 6);
+    const out: GeoLocation[] = [];
+    const lim = Math.min(6, PREINDEXED_BURSA_CURATED.length);
+    for (let i = 0; i < lim; i++) {
+      out.push(PREINDEXED_BURSA_CURATED[i].location);
+    }
+    return out;
   }
-  return BURSA_CURATED_LOCATIONS.filter((loc) => {
-    const n = normQuery(loc.name);
-    const a = normQuery(loc.admin1 ?? "");
-    return n.includes(qNorm) || a.includes(qNorm);
-  });
+  const out: GeoLocation[] = [];
+  for (let i = 0; i < PREINDEXED_BURSA_CURATED.length; i++) {
+    const item = PREINDEXED_BURSA_CURATED[i];
+    if (item.nameNorm.includes(qNorm) || item.admin1Norm.includes(qNorm)) {
+      out.push(item.location);
+    }
+  }
+  return out;
 }
 
 function matchGlobeCities(qNorm: string, hintNorm: string): GeoLocation[] {
   if (!qNorm) return [];
-  return GLOBE_CITIES.filter((c) => {
-    if (hintNorm && !matchesCountryHint(c, hintNorm)) return false;
-    return (
-      normQuery(c.name).includes(qNorm) ||
-      normQuery(c.country).includes(qNorm) ||
-      normQuery(c.id.split("-")[0] ?? "").includes(qNorm)
-    );
-  }).map((c) => stampLocationProvinceCode(canonicalizeStationIdentity(c)));
+  const out: GeoLocation[] = [];
+  for (let i = 0; i < PREINDEXED_GLOBE_CITIES.length; i++) {
+    const item = PREINDEXED_GLOBE_CITIES[i];
+    if (hintNorm) {
+      const hintMatch =
+        hintNorm.length === 2
+          ? item.ccNorm === hintNorm
+          : item.countryNorm.includes(hintNorm) || item.ccNorm === hintNorm;
+      if (!hintMatch) continue;
+    }
+    if (
+      item.nameNorm.includes(qNorm) ||
+      item.countryNorm.includes(qNorm) ||
+      item.idHeadNorm.includes(qNorm)
+    ) {
+      out.push(item.location);
+    }
+  }
+  return out;
 }
 
 function isCuratedTurkishCatalogId(id: string | undefined): boolean {
@@ -309,9 +639,7 @@ export async function resolveGeocodeQuery(
 ): Promise<GeoLocation[]> {
   const q = (query ?? "").trim();
   if (q.length < 2) {
-    return GLOBE_CITIES.slice(0, 6).map((c) =>
-      stampLocationProvinceCode(canonicalizeStationIdentity(c))
-    );
+    return PREINDEXED_GLOBE_CITIES.slice(0, 6).map((c) => c.location);
   }
 
   const qNorm = normQuery(q);
@@ -325,9 +653,7 @@ export async function resolveGeocodeQuery(
 
   const trEligible = isTurkishOrEmptyCountryHint(hintNorm);
   const curatedMatches = trEligible
-    ? matchCuratedBursaLocations(qNorm, hintNorm).map((loc) =>
-        stampLocationProvinceCode(canonicalizeStationIdentity(loc))
-      )
+    ? matchCuratedBursaLocations(qNorm, hintNorm)
     : [];
 
   const rawTrCatalogEntries = trEligible
@@ -416,10 +742,10 @@ export async function resolveGeocodeQuery(
           resolved.provinceCode === "TR-16"
             ? canonicalizeStationIdentity(candidate)
             : candidate;
-        return {
+        return enrichGeoLocationWithTrCatalog({
           ...normalized,
           provinceCode: resolved.provinceCode
-        };
+        });
       }
     );
 
@@ -458,7 +784,7 @@ export async function resolveInitialServerLocation(input: {
 
   if (parsedUrl.kind === "coords") {
     return {
-      location: stampLocationProvinceCode(parsedUrl.location),
+      location: enrichGeoLocationWithTrCatalog(parsedUrl.location),
       fromUrl: true
     };
   }
@@ -471,8 +797,8 @@ export async function resolveInitialServerLocation(input: {
     if (matches[0]) {
       const top = matches[0];
       const canonical = isCuratedTurkishCatalogId(top.id)
-        ? stampLocationProvinceCode(top)
-        : stampLocationProvinceCode(canonicalizeStationIdentity(top));
+        ? enrichGeoLocationWithTrCatalog(top)
+        : enrichGeoLocationWithTrCatalog(canonicalizeStationIdentity(top));
       return {
         location: canonical,
         fromUrl: true
@@ -487,7 +813,7 @@ export async function resolveInitialServerLocation(input: {
   const cookieLoc = parseLocationCookieValue(input.cookieVal);
   if (cookieLoc) {
     return {
-      location: stampLocationProvinceCode(cookieLoc),
+      location: enrichGeoLocationWithTrCatalog(cookieLoc),
       fromUrl: false
     };
   }

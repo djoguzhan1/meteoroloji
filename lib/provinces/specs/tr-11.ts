@@ -15,7 +15,7 @@ const HYPSO_TR_11 = TR81_HYPSOMETRIC_PROFILES["TR-11"];
  *  - Calibration Tier: `TIER_B_DONOR_KALMAN` (`wmoId` intentionally omitted — explicitly rejects
  *    the Meteostat `17120` Ankara/Akıncı archive trap while retaining MGM live `mgmIstNo: 17120`).
  */
-export const PROVINCE_SPEC_TR_11: ProvinceSpec = Object.freeze({
+export const SPEC_TR_11: ProvinceSpec = Object.freeze({
   provinceCode: "TR-11",
   plateCode: 11,
   slug: "bilecik",
@@ -203,7 +203,8 @@ export const PROVINCE_SPEC_TR_11: ProvinceSpec = Object.freeze({
       subBasinId: "TR11_BOZUYUK_PAZARYERI_PLATEAU",
       urbanFraction: 0.52,
       coldPoolSusceptibility: 0.78,
-      verticalStratumRole: "mid_slope"
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     }),
     "17701": Object.freeze({
       stationId: 17701,
@@ -214,7 +215,8 @@ export const PROVINCE_SPEC_TR_11: ProvinceSpec = Object.freeze({
       subBasinId: "TR11_BOZUYUK_PAZARYERI_PLATEAU",
       urbanFraction: 0.26,
       coldPoolSusceptibility: 0.86,
-      verticalStratumRole: "mid_slope"
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     }),
     "17703": Object.freeze({
       stationId: 17703,
@@ -226,6 +228,29 @@ export const PROVINCE_SPEC_TR_11: ProvinceSpec = Object.freeze({
       urbanFraction: 0.36,
       coldPoolSusceptibility: 0.48,
       verticalStratumRole: "mid_slope"
+    }),
+    "18086": Object.freeze({
+      stationId: 18086,
+      nameTr: "Gölpazarı Havzası",
+      lat: 40.275,
+      lon: 30.3297,
+      demElevationM: 537,
+      subBasinId: "TR11_BILECIK_MID_BENCH",
+      urbanFraction: 0.34,
+      coldPoolSusceptibility: 0.5,
+      verticalStratumRole: "basin_floor"
+    }),
+    "18381": Object.freeze({
+      stationId: 18381,
+      nameTr: "Yenipazar Doğu Eşiği",
+      lat: 40.1678,
+      lon: 30.5186,
+      demElevationM: 668,
+      subBasinId: "TR11_BILECIK_MID_BENCH",
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.54,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     })
   }),
   verticalProfileSpec: Object.freeze({
@@ -387,7 +412,14 @@ export const PROVINCE_SPEC_TR_11: ProvinceSpec = Object.freeze({
     minPlausibleMslpHpa: 972,
     maxPlausibleMslpHpa: 1052,
     kalmanTempBiasCapC: 5.8
+  }),
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 1.5,
+    referenceUrbanFraction: 0.56,
+    coldBasinAirportIcaos: Object.freeze([])
   })
 });
+
+export const PROVINCE_SPEC_TR_11: ProvinceSpec = SPEC_TR_11;
 
 export default PROVINCE_SPEC_TR_11;

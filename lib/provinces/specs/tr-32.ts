@@ -17,11 +17,12 @@ export const TR_32_BESPOKE_MODIFIERS = Object.freeze({
  *
  * Fiziksel Karakteristikler:
  *  - Eğirdir Gölü (917 m) ve Beyşehir Gölü batı kıyısı tatlı su kütleleri elma/meyve bahçelerinde
- *    gece radyasyon donunu tamponlar; ancak `effectiveFetchKm < 35` olduğu için aşırı DEK üretmez.
+ *    gece radyasyon donunu tamponlar; ancak `convectiveInstabilityUpperHpa: 850` ve `effectiveFetchKm <= 22`
+ *    olduğu için 360° tüm kış rüzgâr yönlerinde sahte DEK üretmez (`status === "none"`).
  *  - Antalya Körfezi'nden Köprüçay ve Aksu olukları boyunca kuzeye tırmanan güneyli (165°–215°)
  *    nemli akış Davraz (2635 m), Sütçüler ve Dedegöl (2992 m) güney yamaçlarında ağır yağış/kar bırakır.
- *  - Süleyman Demirel Meydan (`LTFC`, 864 m Keçiborlu kapalı çanağı) gece kırsal ayaz tuzağına karşı
- *    şehir merkezinden (`1050 m`) ayrıştırılır.
+ *  - Süleyman Demirel Meydan (`LTFC`, 864 m Keçiborlu kapalı çanağı) `urbanHeatIsland.coldBasinAirportIcaos: ["LTFC"]`
+ *    ve `excludeFromCenterHeadline: true` ile gece kırsal ayaz tuzağına karşı şehir merkezinden (`1050 m`) ayrıştırılır.
  */
 export const PROVINCE_SPEC_TR_32: ProvinceSpec = {
   provinceCode: "TR-32",
@@ -318,8 +319,8 @@ export const PROVINCE_SPEC_TR_32: ProvinceSpec = {
         DAVRAZ_DEDEGOL_ALPINE: 0.04
       },
       onshoreWindSectorDeg: { fromDeg: 330, toDeg: 85 },
-      effectiveFetchKm: 28,
-      convectiveInstabilityUpperHpa: 700,
+      effectiveFetchKm: 22,
+      convectiveInstabilityUpperHpa: 850,
       dekWatchDeltaTC: 16.5,
       dekHeavyDeltaTC: 21.5,
       seaBreezeSpec: {
@@ -351,8 +352,8 @@ export const PROVINCE_SPEC_TR_32: ProvinceSpec = {
         DAVRAZ_DEDEGOL_ALPINE: 0.08
       },
       onshoreWindSectorDeg: { fromDeg: 90, toDeg: 185 },
-      effectiveFetchKm: 26,
-      convectiveInstabilityUpperHpa: 700,
+      effectiveFetchKm: 20,
+      convectiveInstabilityUpperHpa: 850,
       dekWatchDeltaTC: 17.0,
       dekHeavyDeltaTC: 22.0,
       seaBreezeSpec: {
@@ -553,7 +554,13 @@ export const PROVINCE_SPEC_TR_32: ProvinceSpec = {
     minPlausibleMslpHpa: 978,
     maxPlausibleMslpHpa: 1046,
     kalmanTempBiasCapC: 5.8
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.5,
+    referenceUrbanFraction: 0.66,
+    coldBasinAirportIcaos: Object.freeze(["LTFC"] as const)
+  })
 };
 
+export const SPEC_TR_32: ProvinceSpec = PROVINCE_SPEC_TR_32;
 export default PROVINCE_SPEC_TR_32;

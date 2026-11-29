@@ -65,7 +65,9 @@ import {
   windDirectionToCompass
 } from "@/lib/weather-client";
 import type {
+  AtmosEngineMeta,
   GeoLocation,
+  HybridSourceAttribution,
   PrecipPhase,
   UnitSystem,
   WeatherBundle
@@ -172,9 +174,23 @@ const SUB_LOCATION_ROLE_LABEL_TR: Record<SubLocationRole, string> = {
   summit: "Zirve"
 };
 
-interface HeroProvinceIdentity {
+const MARMARA_COASTAL_PROVINCE_CODES = new Set<string>([
+  "TR-10",
+  "TR-16",
+  "TR-17",
+  "TR-34",
+  "TR-41",
+  "TR-59",
+  "TR-77"
+]);
+
+const BURSA_EXCLUSIVE_TOKEN_RE =
+  /bursa|uludağ|uludag|17116|ltbr|mudanya|gemlik|osmangazi|nilüfer|nilufer/i;
+
+export interface HeroProvinceIdentity {
   isBursaProvince: boolean;
   isTrNonBursaProvince: boolean;
+  isMarmaraCoastalProvince: boolean;
   provinceCode: string | null;
   provinceName: string;
   calibrationTier: ResolvedHeroCalibrationTier;
@@ -184,21 +200,29 @@ function isTrPlateProvinceCode(code: unknown): code is string {
   return typeof code === "string" && /^TR-(?:0[1-9]|[1-7][0-9]|8[01])$/.test(code);
 }
 
-function resolveHeroProvinceIdentity(
+export function resolveHeroProvinceIdentity(
   bundle: WeatherBundle,
   activeLocation: GeoLocation
 ): HeroProvinceIdentity {
   const provinceSummary = bundle.provinceSummary ?? null;
   const engineMeta = bundle.hybrid?.engineMeta;
-  const rawCode =
-    provinceSummary?.provinceCode ??
-    engineMeta?.provinceCode ??
-    bundle.location.provinceCode ??
-    activeLocation.provinceCode;
+  const locCc = bundle.location.countryCode?.trim().toUpperCase();
+  const isNonTrCountry = Boolean(locCc && locCc !== "TR");
 
-  const hasTrCode = isTrPlateProvinceCode(rawCode);
   const isExplicitGlobal =
-    rawCode === "GLOBAL" || engineMeta?.calibrationTier === "GLOBAL";
+    isNonTrCountry ||
+    bundle.location.provinceCode === "GLOBAL" ||
+    activeLocation.provinceCode === "GLOBAL" ||
+    (!provinceSummary && !bundle.location.provinceCode && engineMeta?.calibrationTier === "GLOBAL");
+
+  const rawCode = isExplicitGlobal
+    ? "GLOBAL"
+    : (provinceSummary?.provinceCode ??
+      bundle.location.provinceCode ??
+      engineMeta?.provinceCode ??
+      activeLocation.provinceCode);
+
+  const hasTrCode = !isExplicitGlobal && isTrPlateProvinceCode(rawCode);
 
   const isBursaProvince = hasTrCode
     ? rawCode === "TR-16"
@@ -208,8 +232,7 @@ function resolveHeroProvinceIdentity(
         engineMeta?.calibrationTier === "BURSA_FROZEN_V5" ||
         Boolean(bundle.location.id?.startsWith("bursa-")) ||
         Boolean(bundle.location.admin1?.includes("WMO 17116")) ||
-        ((bundle.location.countryCode?.toUpperCase() === "TR" ||
-          bundle.location.country === "Türkiye") &&
+        ((locCc === "TR" || bundle.location.country === "Türkiye") &&
           bundle.location.name.trim().toLocaleLowerCase("tr-TR") === "bursa");
 
   const isTrNonBursaProvince =
@@ -219,7 +242,7 @@ function resolveHeroProvinceIdentity(
       Boolean(provinceSummary) ||
       engineMeta?.calibrationTier === "TIER_A_EMPIRICAL_WMO" ||
       engineMeta?.calibrationTier === "TIER_B_DONOR_ALARO" ||
-      bundle.location.countryCode?.toUpperCase() === "TR" ||
+      locCc === "TR" ||
       bundle.location.country === "Türkiye");
 
   let calibrationTier: ResolvedHeroCalibrationTier;
@@ -253,29 +276,179 @@ function resolveHeroProvinceIdentity(
       ? rawCode
       : null;
 
+  const isMarmaraCoastalProvince =
+    isBursaProvince ||
+    (provinceCode !== null && MARMARA_COASTAL_PROVINCE_CODES.has(provinceCode));
+
+  const cleanEngineProvinceName =
+    !isExplicitGlobal &&
+    engineMeta?.provinceName &&
+    (isBursaProvince || !BURSA_EXCLUSIVE_TOKEN_RE.test(engineMeta.provinceName))
+      ? engineMeta.provinceName.trim()
+      : null;
+
+  const cleanAdminRoot =
+    isTrNonBursaProvince &&
+    bundle.location.admin1 &&
+    !BURSA_EXCLUSIVE_TOKEN_RE.test(bundle.location.admin1)
+      ? bundle.location.admin1.split("·")[0]?.trim() || null
+      : null;
+
   const provinceName = isBursaProvince
     ? "Bursa"
-    : (provinceSummary?.provinceName ??
-      engineMeta?.provinceName ??
-      (bundle.location.name || activeLocation.name));
+    : isExplicitGlobal
+      ? (bundle.location.name || activeLocation.name)
+      : (provinceSummary?.provinceName ??
+        cleanEngineProvinceName ??
+        cleanAdminRoot ??
+        (bundle.location.name || activeLocation.name));
 
   return {
     isBursaProvince,
     isTrNonBursaProvince,
+    isMarmaraCoastalProvince,
     provinceCode,
     provinceName,
     calibrationTier
   };
 }
 
-interface WaterBodyBadgeModel {
+function isFoehnMechanismActive(engineMeta?: AtmosEngineMeta): boolean {
+  if (!engineMeta) return false;
+  return (
+    /FOEHN/i.test(engineMeta.activeRegime ?? "") ||
+    /FOEHN/i.test(engineMeta.verticalMechanism ?? "")
+  );
+}
+
+export function resolveSafeRegimeLabel(
+  engineMeta: AtmosEngineMeta | undefined,
+  identity: HeroProvinceIdentity
+): string {
+  if (!engineMeta) {
+    return identity.calibrationTier === "GLOBAL"
+      ? "Çoklu Model Sinoptik Rejim"
+      : `${identity.provinceName} Mikroiklim & Fiziksel İrtifa Ağı`;
+  }
+
+  const rawLabel = (engineMeta.activeRegimeLabel ?? "").trim();
+  const foehnActive = isFoehnMechanismActive(engineMeta);
+  const hasFalseLodosFoehn =
+    !foehnActive && /lodos\s+f[öo]h?n/i.test(rawLabel);
+
+  if (identity.isBursaProvince) {
+    if (hasFalseLodosFoehn) return "Sinoptik Akış Rejimi";
+    return rawLabel || "Sinoptik Akış Rejimi";
+  }
+
+  if (identity.calibrationTier === "GLOBAL") {
+    const hasTrOrBursaLeak =
+      BURSA_EXCLUSIVE_TOKEN_RE.test(rawLabel) ||
+      /marmara|anadolu|karadeniz|ege|toros|ltbr|yenişehir/i.test(rawLabel) ||
+      hasFalseLodosFoehn;
+    if (!rawLabel || hasTrOrBursaLeak) {
+      return "Çoklu Model Sinoptik Rejim";
+    }
+    return rawLabel;
+  }
+
+  const hasBursaLeak =
+    BURSA_EXCLUSIVE_TOKEN_RE.test(rawLabel) ||
+    /ltbr\s+yenişehir|yenişehir\s+izole/i.test(rawLabel);
+  const hasMarmaraLeak =
+    !identity.isMarmaraCoastalProvince && /marmara/i.test(rawLabel);
+
+  if (!rawLabel || hasBursaLeak || hasMarmaraLeak || hasFalseLodosFoehn) {
+    const regimeCode = `${engineMeta.activeRegime ?? ""} ${engineMeta.verticalMechanism ?? ""}`;
+    if (foehnActive) {
+      return `${identity.provinceName} Fön / Rüzgaraltı Isınması`;
+    }
+    if (/INVERSION|COLD_POOL|FROST/i.test(regimeCode)) {
+      return `${identity.provinceName} Radyasyonel Soğuk Havuz / Enversiyon`;
+    }
+    if (/UPSLOPE|OROGRAPHIC/i.test(regimeCode)) {
+      return `${identity.provinceName} Orografik Yamaç Yükselimi`;
+    }
+    if (/SEA_EFFECT|DEK|LES/i.test(regimeCode)) {
+      return `${identity.provinceName} Deniz / Göl Etkisi Konveksiyonu`;
+    }
+    if (/VENTURI/i.test(regimeCode)) {
+      return `${identity.provinceName} Geçit / Venturi Akışı`;
+    }
+    return `${identity.provinceName} Sinoptik Akış Rejimi`;
+  }
+
+  return rawLabel;
+}
+
+function resolveSafeEngineVersion(
+  rawVersion: string | undefined,
+  identity: HeroProvinceIdentity
+): string {
+  const fallback = "ATMOS-Core v5.0";
+  if (!rawVersion) return fallback;
+  if (identity.isBursaProvince) return rawVersion;
+  if (BURSA_EXCLUSIVE_TOKEN_RE.test(rawVersion) || /17472/.test(rawVersion)) {
+    return identity.calibrationTier === "GLOBAL"
+      ? "ATMOS-Core v5.0 (Küresel NWP/AI Ensemble)"
+      : `ATMOS-Core v5.0 (${identity.provinceName} Kalibre)`;
+  }
+  return rawVersion;
+}
+
+function sanitizeAttributionText(
+  text: string,
+  identity: HeroProvinceIdentity,
+  foehnActive: boolean
+): string {
+  if (identity.isBursaProvince || !text) return text;
+  let out = text;
+  if (BURSA_EXCLUSIVE_TOKEN_RE.test(out)) {
+    out = out
+      .replace(/Uludağ\s+Lodos\s+F[öo]h?nü?/gi, `${identity.provinceName} Yamaç Akışı`)
+      .replace(/Bursa\s+Merkez\s*\(17116\)/gi, `${identity.provinceName} Merkez`)
+      .replace(/WMO\s*17116/gi, `${identity.provinceName} WMO`)
+      .replace(/Uludağ/gi, `${identity.provinceName} Zirve`)
+      .replace(/Bursa/gi, identity.provinceName)
+      .replace(/LTBR\s*(?:Yenişehir\s*)?(?:İzole|izole)?/gi, "Yerel METAR");
+  }
+  if (!identity.isMarmaraCoastalProvince && /marmara/i.test(out)) {
+    out = out
+      .replace(/Marmara\s+Denizi/gi, "Bölgesel Sınır Katmanı")
+      .replace(/Marmara\s+SST/gi, "Yüzey Akısı")
+      .replace(/Marmara\s+DEK/gi, "Orografik Konveksiyon")
+      .replace(/Marmara/gi, identity.provinceName);
+  }
+  if (!foehnActive && /lodos\s+f[öo]h?n/i.test(out)) {
+    out = out.replace(/Lodos\s+f[öo]h?nü?/gi, "rüzgaraltı adyabatik akış");
+  }
+  return out;
+}
+
+function resolveSafeAttributions(
+  attributions: ReadonlyArray<HybridSourceAttribution>,
+  identity: HeroProvinceIdentity,
+  engineMeta?: AtmosEngineMeta
+): HybridSourceAttribution[] {
+  if (identity.isBursaProvince) return [...attributions];
+  const foehnActive = isFoehnMechanismActive(engineMeta);
+  return attributions.map((item) => ({
+    parameter: sanitizeAttributionText(item.parameter, identity, foehnActive),
+    primaryEngine: sanitizeAttributionText(item.primaryEngine, identity, foehnActive),
+    weightsLabel: sanitizeAttributionText(item.weightsLabel, identity, foehnActive),
+    standardRef: sanitizeAttributionText(item.standardRef, identity, foehnActive),
+    reason: sanitizeAttributionText(item.reason, identity, foehnActive)
+  }));
+}
+
+export interface WaterBodyBadgeModel {
   shortLabelTr: string;
   tooltipTr: string;
   tempC: number;
   isLake: boolean;
 }
 
-function resolveWaterBodyBadge(
+export function resolveWaterBodyBadge(
   bundle: WeatherBundle,
   identity: HeroProvinceIdentity,
   unit: UnitSystem
@@ -292,17 +465,29 @@ function resolveWaterBodyBadge(
     Number.isFinite(engineMeta.seaOrLakeTempC) &&
     engineMeta.waterBodyLabelTr?.trim()
   ) {
-    tempC = engineMeta.seaOrLakeTempC;
-    rawLabel = engineMeta.waterBodyLabelTr.trim();
-    const matched = activeBodies.find(
-      (wb) =>
-        wb.labelTr === rawLabel ||
-        rawLabel?.toLocaleLowerCase("tr-TR").includes(wb.labelTr.slice(0, 12).toLocaleLowerCase("tr-TR"))
-    );
-    bodyKind = (matched ?? activeBodies[0])?.kind;
+    const candidateLabel = engineMeta.waterBodyLabelTr.trim();
+    const illegalMarmara =
+      !identity.isMarmaraCoastalProvince && /marmara/i.test(candidateLabel);
+    const illegalBursa =
+      !identity.isBursaProvince && /mudanya|gemlik|bursa/i.test(candidateLabel);
+    if (!illegalMarmara && !illegalBursa) {
+      tempC = engineMeta.seaOrLakeTempC;
+      rawLabel = candidateLabel;
+      const matched = activeBodies.find(
+        (wb) =>
+          wb.labelTr === rawLabel ||
+          rawLabel
+            ?.toLocaleLowerCase("tr-TR")
+            .includes(wb.labelTr.slice(0, 12).toLocaleLowerCase("tr-TR"))
+      );
+      bodyKind = (matched ?? activeBodies[0])?.kind;
+    }
   } else if (activeBodies.length > 0) {
     const liveWb = activeBodies.find(
-      (wb) => typeof wb.liveTempC === "number" && Number.isFinite(wb.liveTempC)
+      (wb) =>
+        typeof wb.liveTempC === "number" &&
+        Number.isFinite(wb.liveTempC) &&
+        (identity.isMarmaraCoastalProvince || !/marmara/i.test(wb.labelTr))
     );
     if (liveWb && typeof liveWb.liveTempC === "number") {
       tempC = liveWb.liveTempC;
@@ -332,14 +517,8 @@ function resolveWaterBodyBadge(
     bodyKind === "fresh_lake" ||
     /göl|baraj|rezervuar/i.test(baseName);
 
-  let compactLabel = baseName;
-  if (!isLake && !/\bSST\b/i.test(compactLabel)) {
-    compactLabel = compactLabel.replace(/\s+(?:Denizi|Suları|Açık Deniz)$/i, "").trim();
-    compactLabel = `${compactLabel} SST`;
-  }
-
   return {
-    shortLabelTr: localizeMetricProse(compactLabel, unit),
+    shortLabelTr: localizeMetricProse(baseName, unit),
     tooltipTr: localizeMetricProse(rawLabel, unit),
     tempC,
     isLake
@@ -355,6 +534,13 @@ interface QuickSubLocationOption {
   lon: number;
   elevationM: number;
   isCanonicalCenter?: boolean;
+}
+
+function stripEmbeddedMeterSuffix(label: string): string {
+  return label
+    .replace(/\s*[·,-]?\s*\d+\s*m(?=\)|\b)/gi, "")
+    .replace(/\(\s*\)/g, "")
+    .trim();
 }
 
 function buildQuickSubLocationOptions(
@@ -381,10 +567,14 @@ function buildQuickSubLocationOptions(
       provinceSummary.activeWaterBodies.some(
         (wb) => wb.kind === "open_sea" || wb.kind === "inland_sea"
       );
+    const cleanCenterTitle = stripEmbeddedMeterSuffix(center.stationLabel);
     items.push({
       id: center.id,
       displayLabel: `${provinceSummary.provinceName} Merkez`,
-      rawName: center.stationLabel,
+      rawName: `${localizeMetricProse(cleanCenterTitle, unit)} · ${formatElevation(
+        center.elevationM,
+        unit
+      )}`,
       role: hasMarineCoast ? "coast" : "plain",
       lat: center.lat,
       lon: center.lon,
@@ -396,10 +586,14 @@ function buildQuickSubLocationOptions(
   for (const sub of curated) {
     const cleanName =
       sub.name.replace(/\s*\([^)]*\)/g, "").trim() || sub.name.trim();
+    const cleanSubTitle = stripEmbeddedMeterSuffix(sub.name);
     items.push({
       id: sub.id,
       displayLabel: localizeMetricProse(cleanName, unit),
-      rawName: localizeMetricProse(sub.name, unit),
+      rawName: `${localizeMetricProse(cleanSubTitle, unit)} · ${formatElevation(
+        sub.elevationM,
+        unit
+      )}`,
       role: sub.role,
       lat: sub.lat,
       lon: sub.lon,
@@ -751,6 +945,18 @@ export default function HeroSceneView() {
     [bundle?.provinceSummary, unit]
   );
 
+  const safeAttributions = useMemo(
+    () =>
+      bundle?.hybrid && provinceIdentity
+        ? resolveSafeAttributions(
+            bundle.hybrid.attributions,
+            provinceIdentity,
+            bundle.hybrid.engineMeta
+          )
+        : [],
+    [bundle, provinceIdentity]
+  );
+
   if (!bundle || !temporalView || !provinceIdentity) {
     if (loading && !error) {
       return (
@@ -794,49 +1000,118 @@ export default function HeroSceneView() {
   const { telemetry, dayContext, stormChip } = temporalView;
   const provinceSummary = bundle.provinceSummary ?? null;
   const engineMeta = bundle.hybrid?.engineMeta;
-  const metarStation = bundle.hybrid?.verification?.station ?? null;
-  const metarStations =
-    bundle.hybrid?.verification?.stations ?? (metarStation ? [metarStation] : []);
+  const {
+    isBursaProvince,
+    isTrNonBursaProvince,
+    isMarmaraCoastalProvince,
+    provinceCode,
+    provinceName,
+    calibrationTier
+  } = provinceIdentity;
+
+  const rawMetarStation = bundle.hybrid?.verification?.station ?? null;
+  const rawMetarStations =
+    bundle.hybrid?.verification?.stations ??
+    (rawMetarStation ? [rawMetarStation] : []);
+  const metarStations = isBursaProvince
+    ? rawMetarStations
+    : rawMetarStations.filter(
+        (s) =>
+          s.icaoId !== "LTBR" &&
+          !BURSA_EXCLUSIVE_TOKEN_RE.test(s.stationName ?? "")
+      );
+  const metarStation = metarStations[0] ?? null;
+
   const calInfo = bundle.hybrid?.verification?.calibration;
   const verificationMode = bundle.hybrid?.verification?.mode ?? "wmo-prior";
   const isMgmMesh = verificationMode === "live-mgm-mesh";
   const isLiveStation =
     verificationMode === "live-station-48h" || verificationMode === "live-station-24h";
 
-  const { isBursaProvince, isTrNonBursaProvince, provinceCode, provinceName, calibrationTier } =
-    provinceIdentity;
+  const foehnActiveNow = isFoehnMechanismActive(engineMeta);
 
   const activeMicroclimateTags = (engineMeta?.activeMicroclimateTags ?? []).filter(
     (tag): tag is string =>
       typeof tag === "string" &&
       tag.trim().length > 0 &&
-      (isBursaProvince || !/bursa|uludağ|marmara|17116|ltbr/i.test(tag))
+      (isBursaProvince || !BURSA_EXCLUSIVE_TOKEN_RE.test(tag)) &&
+      (isMarmaraCoastalProvince || !/marmara/i.test(tag)) &&
+      (foehnActiveNow || !/lodos_foehn|lodos\s+f[öo]h?n/i.test(tag))
   );
 
   const nonBursaMgmSensorCount =
     engineMeta?.tier1OnlineCount ?? provinceSummary?.mgmMeshStationCount ?? 0;
+
+  const locName = (bundle.location.name || activeLocation.name || "").trim();
+  const locDistrict = (bundle.location.district || activeLocation.district || "").trim();
+  const locElevM =
+    typeof bundle.location.elevation === "number" &&
+    Number.isFinite(bundle.location.elevation)
+      ? bundle.location.elevation
+      : activeLocation.elevation;
+
+  const normProvinceLower = provinceName.toLocaleLowerCase("tr-TR");
+  const normLocNameLower = locName.toLocaleLowerCase("tr-TR");
+  const normLocDistrictLower = locDistrict.toLocaleLowerCase("tr-TR");
+
+  const hasDistinctSubLocation = Boolean(
+    (locDistrict && normLocDistrictLower !== normProvinceLower) ||
+      (locName && normLocNameLower !== normProvinceLower)
+  );
+
+  const subLocationLabel = (() => {
+    if (!hasDistinctSubLocation) return null;
+    if (
+      locDistrict &&
+      normLocDistrictLower !== normProvinceLower &&
+      locName &&
+      normLocNameLower !== normProvinceLower &&
+      !normLocNameLower.includes(normLocDistrictLower)
+    ) {
+      return `${locName} (${locDistrict})`;
+    }
+    if (locName && normLocNameLower !== normProvinceLower) {
+      return locName;
+    }
+    return locDistrict || null;
+  })();
+
+  const safeMgmDistrictMatched =
+    engineMeta?.mgmDistrictMatched &&
+    (isBursaProvince || !BURSA_EXCLUSIVE_TOKEN_RE.test(engineMeta.mgmDistrictMatched))
+      ? engineMeta.mgmDistrictMatched.trim()
+      : null;
 
   const heroShieldBadgeText = (() => {
     if (!bundle.hybrid) return "";
     const conf = bundle.hybrid.confidencePct;
     if (isBursaProvince) {
       return isMgmMesh
-        ? `ATMOS v5 · MGM ${metarStation?.stationName ?? "Bursa"}${
+        ? `ATMOS v5 · MGM ${metarStation?.stationName ?? subLocationLabel ?? "Bursa"}${
             metarStations.length > 1 ? ` +${metarStations.length - 1}` : ""
           } · %${conf}`
-        : isLiveStation
-          ? `ATMOS v5 · ${metarStation?.icaoId}${
+        : isLiveStation && metarStation?.icaoId
+          ? `ATMOS v5 · ${metarStation.icaoId}${
               metarStations.length > 1 ? `+${metarStations.length - 1}` : ""
             } · %${conf}`
           : `8-Model · %${conf}`;
     }
 
+    if (calibrationTier === "GLOBAL") {
+      return isLiveStation && metarStation?.icaoId
+        ? `ATMOS v5 · ${metarStation.icaoId}${
+            metarStations.length > 1 ? `+${metarStations.length - 1}` : ""
+          } · %${conf}`
+        : `8-Model · %${conf}`;
+    }
+
     if (isMgmMesh) {
       const stationLabel =
+        subLocationLabel ??
         metarStation?.stationName ??
-        engineMeta?.mgmDistrictMatched ??
+        safeMgmDistrictMatched ??
         provinceName;
-      return `ATMOS v5 · MGM ${stationLabel}${
+      return `ATMOS v5 · MGM ${localizeMetricProse(stationLabel, unit)}${
         metarStations.length > 1 ? ` +${metarStations.length - 1}` : ""
       } · %${conf}`;
     }
@@ -857,35 +1132,97 @@ export default function HeroSceneView() {
   })();
 
   const referenceStationBadgeText = (() => {
+    const elevSuffix =
+      locElevM !== undefined ? ` · ${formatElevation(locElevM, unit)}` : "";
+
     if (isBursaProvince) {
-      if (!bundle.location.admin1 && !engineMeta?.mgmDistrictMatched) return null;
-      return bundle.location.admin1?.includes("WMO 17116")
-        ? "Bursa Merkez (Osmangazi · WMO 17116)"
-        : engineMeta?.mgmDistrictMatched
-          ? `MGM ${engineMeta.mgmDistrictMatched}`
-          : (bundle.location.admin1 ?? null);
+      if (!hasDistinctSubLocation && bundle.location.admin1?.includes("WMO 17116")) {
+        return `Bursa Merkez (Osmangazi · WMO 17116)${elevSuffix}`;
+      }
+      if (subLocationLabel) {
+        const mgmPart =
+          safeMgmDistrictMatched &&
+          !subLocationLabel
+            .toLocaleLowerCase("tr-TR")
+            .includes(safeMgmDistrictMatched.toLocaleLowerCase("tr-TR"))
+            ? ` · MGM ${safeMgmDistrictMatched}`
+            : "";
+        return `Bursa · ${localizeMetricProse(subLocationLabel, unit)}${mgmPart}${elevSuffix}`;
+      }
+      if (safeMgmDistrictMatched) {
+        return `MGM ${safeMgmDistrictMatched}${elevSuffix}`;
+      }
+      return bundle.location.admin1
+        ? localizeMetricProse(bundle.location.admin1, unit)
+        : null;
+    }
+
+    if (calibrationTier === "GLOBAL") {
+      if (
+        bundle.location.admin1 &&
+        !BURSA_EXCLUSIVE_TOKEN_RE.test(bundle.location.admin1)
+      ) {
+        const cleanAdmin = bundle.location.admin1.trim();
+        if (cleanAdmin.toLocaleLowerCase("tr-TR") !== normLocNameLower) {
+          return `${localizeMetricProse(cleanAdmin, unit)}${elevSuffix}`;
+        }
+      }
+      return null;
     }
 
     const codePrefix = provinceCode ? `${provinceCode} · ` : "";
-    if (engineMeta?.mgmDistrictMatched) {
-      return `${codePrefix}MGM ${engineMeta.mgmDistrictMatched}`;
+    if (subLocationLabel) {
+      const mgmPart =
+        safeMgmDistrictMatched &&
+        !subLocationLabel
+          .toLocaleLowerCase("tr-TR")
+          .includes(safeMgmDistrictMatched.toLocaleLowerCase("tr-TR"))
+          ? ` (MGM ${localizeMetricProse(safeMgmDistrictMatched, unit)})`
+          : "";
+      return `${codePrefix}${provinceName} · ${localizeMetricProse(
+        subLocationLabel,
+        unit
+      )}${mgmPart}${elevSuffix}`;
     }
+
+    if (safeMgmDistrictMatched) {
+      return `${codePrefix}MGM ${localizeMetricProse(
+        safeMgmDistrictMatched,
+        unit
+      )}${elevSuffix}`;
+    }
+
     if (provinceSummary?.canonicalCenter?.stationLabel) {
-      const cleanAdmin = bundle.location.admin1?.trim();
-      if (
-        cleanAdmin &&
-        cleanAdmin.toLocaleLowerCase("tr-TR") !==
-          provinceSummary.provinceName.toLocaleLowerCase("tr-TR") &&
-        !/bursa|17116/i.test(cleanAdmin)
-      ) {
-        return `${codePrefix}${localizeMetricProse(cleanAdmin, unit)}`;
-      }
-      return `${codePrefix}${localizeMetricProse(provinceSummary.canonicalCenter.stationLabel, unit)}`;
+      const strippedStationLabel = stripEmbeddedMeterSuffix(
+        provinceSummary.canonicalCenter.stationLabel
+      );
+      return `${codePrefix}${localizeMetricProse(strippedStationLabel, unit)}${elevSuffix}`;
     }
-    if (bundle.location.admin1 && !/bursa|17116/i.test(bundle.location.admin1)) {
-      return `${codePrefix}${localizeMetricProse(bundle.location.admin1, unit)}`;
+
+    if (
+      bundle.location.admin1 &&
+      !BURSA_EXCLUSIVE_TOKEN_RE.test(bundle.location.admin1)
+    ) {
+      const cleanAdmin = bundle.location.admin1.trim();
+      if (cleanAdmin.toLocaleLowerCase("tr-TR") !== normLocNameLower) {
+        return `${codePrefix}${localizeMetricProse(cleanAdmin, unit)}${elevSuffix}`;
+      }
+    }
+
+    if (isTrNonBursaProvince && provinceCode) {
+      return `${codePrefix}${provinceName}${elevSuffix}`;
     }
     return null;
+  })();
+
+  const hibritTargetScopeLabel = (() => {
+    const baseTarget = subLocationLabel
+      ? `${provinceName} / ${localizeMetricProse(subLocationLabel, unit)}`
+      : provinceName;
+    if (locElevM !== undefined) {
+      return `${baseTarget} · ${formatElevation(locElevM, unit)}`;
+    }
+    return baseTarget;
   })();
 
   const hibritHeadingText = (() => {
@@ -897,16 +1234,25 @@ export default function HeroSceneView() {
           : "WMO Öncül Ağırlıklandırma & 8-Model Uzlaşı Tablosu";
     }
     if (calibrationTier === "TIER_A") {
-      return "2-Yıllık WMO SYNOP Ampirik L1-EMOS + Canlı MGM Ağı";
+      return `${provinceName} 2-Yıllık WMO SYNOP Ampirik L1-EMOS + Canlı MGM Ağı`;
     }
     if (calibrationTier === "TIER_B") {
       return localizeMetricProse(
-        "Fiziksel Simpleks + MGM ALARO 4.5 km + Canlı Kalman-MOS",
+        `${provinceName} Fiziksel Simpleks + MGM ALARO 4.5 km + Canlı Kalman-MOS`,
         unit
       );
     }
     return "8-Merkez Küresel NWP/AI Ensemble + METAR Kalman";
   })();
+
+  const safeEngineVersionText = localizeMetricProse(
+    resolveSafeEngineVersion(bundle.hybrid?.engineVersion, provinceIdentity),
+    unit
+  );
+  const safeRegimeLabelText = localizeMetricProse(
+    resolveSafeRegimeLabel(engineMeta, provinceIdentity),
+    unit
+  );
 
   const handleSelectSubLocation = (sub: QuickSubLocationOption) => {
     atmosUiSfx.playNavTick();
@@ -922,7 +1268,11 @@ export default function HeroSceneView() {
     const nextLoc: GeoLocation = {
       id: sub.id,
       name: sub.isCanonicalCenter ? provinceName : sub.displayLabel,
-      provinceCode: provinceSummary?.provinceCode ?? (provinceCode as GeoLocation["provinceCode"]) ?? undefined,
+      ...(sub.isCanonicalCenter ? {} : { district: sub.displayLabel }),
+      provinceCode:
+        provinceSummary?.provinceCode ??
+        (provinceCode as GeoLocation["provinceCode"]) ??
+        undefined,
       admin1: sub.isCanonicalCenter
         ? (provinceSummary?.canonicalCenter.stationLabel ?? provinceName)
         : `${provinceName} · ${SUB_LOCATION_ROLE_LABEL_TR[sub.role]}`,
@@ -936,11 +1286,18 @@ export default function HeroSceneView() {
     setActiveLocation(nextLoc);
   };
 
-  const hasActiveSnow =
-    telemetry.airSnowCm > 0 ||
-    telemetry.groundSnowCm > 0 ||
-    telemetry.precipPhase === "snow" ||
-    telemetry.airSnowProbPct >= 20;
+  const activeSnowLineM =
+    telemetry.showSnowLine &&
+    (telemetry.snowLineM ?? telemetry.snowLineElevationM) !== null &&
+    Number.isFinite(telemetry.snowLineM ?? telemetry.snowLineElevationM)
+      ? (telemetry.snowLineM ?? telemetry.snowLineElevationM)
+      : null;
+
+  const hasFallingSnow =
+    telemetry.isWetActive &&
+    (telemetry.airSnowCm > 0 ||
+      telemetry.groundSnowCm > 0 ||
+      telemetry.precipPhase === "snow");
 
   const isObservatoryPromoted = Boolean(
     bundle.snowAndLightning &&
@@ -962,7 +1319,11 @@ export default function HeroSceneView() {
       atmosUiSfx.playNavTick();
       el.scrollIntoView({ behavior: "smooth", block: "start" });
       if (typeof window !== "undefined" && window.history?.replaceState) {
-        window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}#${targetId}`);
+        window.history.replaceState(
+          window.history.state,
+          "",
+          `${window.location.pathname}${window.location.search}#${targetId}`
+        );
         if (typeof HashChangeEvent === "function") {
           window.dispatchEvent(new HashChangeEvent("hashchange"));
         }
@@ -1036,8 +1397,8 @@ export default function HeroSceneView() {
                 </span>
                 <span>
                   {statusTimeText}
-                  {bundle.location.elevation !== undefined
-                    ? ` · ${formatElevation(bundle.location.elevation, unit)}`
+                  {locElevM !== undefined
+                    ? ` · ${formatElevation(locElevM, unit)}`
                     : ""}
                 </span>
               </span>
@@ -1103,15 +1464,20 @@ export default function HeroSceneView() {
             <div>
               <div className="flex flex-wrap items-baseline gap-2.5">
                 <h1 className="font-display text-2xl font-semibold tracking-tight text-ink-primary sm:text-3xl drop-shadow-[0_2px_18px_rgba(0,0,0,0.5)]">
-                  {bundle.location.name || activeLocation.name}
+                  {locName}
+                  {locDistrict &&
+                  normLocDistrictLower !== normLocNameLower &&
+                  !normLocNameLower.includes(normLocDistrictLower)
+                    ? ` · ${locDistrict}`
+                    : ""}
                   {(bundle.location.country || activeLocation.country)
                     ? `, ${bundle.location.country || activeLocation.country}`
                     : ""}
                 </h1>
                 <span className="font-mono text-xs text-ink-muted tabular">
                   {formatLatLon(bundle.location.lat, bundle.location.lon)}
-                  {bundle.location.elevation !== undefined
-                    ? ` · ${formatElevation(bundle.location.elevation, unit)}`
+                  {locElevM !== undefined
+                    ? ` · ${formatElevation(locElevM, unit)}`
                     : ""}
                 </span>
                 {referenceStationBadgeText && (
@@ -1135,8 +1501,8 @@ export default function HeroSceneView() {
                     <WeatherGlyph
                       code={telemetry.weatherCode}
                       isNight={dayContext.isNight}
-                      precipPhase={telemetry.precipPhase}
-                      intensityMm={telemetry.precipitation}
+                      precipPhase={telemetry.isWetActive ? telemetry.precipPhase : "none"}
+                      intensityMm={telemetry.isWetActive ? telemetry.precipitation : 0}
                       phaseSeed={temporalView.frameIndex}
                       className="h-8 w-8"
                     />
@@ -1230,36 +1596,75 @@ export default function HeroSceneView() {
                 </span>
               </a>
 
-              {telemetry.precipConsensus && telemetry.precipConsensus.totalModels > 0 && (
-                <span className="rounded-lg border border-white/10 bg-[#080d18]/86 px-3 py-1.5">
-                  Yağış:{" "}
-                  <strong
-                    className={
-                      telemetry.precipConsensus.agreeingModels >= 3
-                        ? "text-[var(--atmos-accent)]"
-                        : "text-ink-primary"
-                    }
-                  >
-                    {telemetry.precipConsensus.agreeingModels}/{telemetry.precipConsensus.totalModels} model
-                  </strong>
-                  {p90OrMaxPrecip > 0 && (
-                    <span className="text-ink-muted">
+              <span className="rounded-lg border border-white/10 bg-[#080d18]/86 px-3 py-1.5">
+                Yağış:{" "}
+                <strong
+                  className={
+                    telemetry.isWetActive
+                      ? "text-[var(--atmos-accent)]"
+                      : "text-ink-primary"
+                  }
+                >
+                  {formatPrecip(
+                    telemetry.isWetActive ? telemetry.precipitation : 0,
+                    unit
+                  )}
+                </strong>
+                {telemetry.isWetActive &&
+                  telemetry.snowSweMm > 0 &&
+                  telemetry.liquidRainMm > 0 && (
+                    <span className="text-ink-secondary">
                       {" "}
-                      (P90 {formatPrecip(p90OrMaxPrecip, unit)})
+                      (Yağmur {formatPrecip(telemetry.liquidRainMm, unit)} · SWE{" "}
+                      {formatPrecip(telemetry.snowSweMm, unit)})
                     </span>
                   )}
+                {telemetry.isWetActive &&
+                  telemetry.snowSweMm > 0 &&
+                  telemetry.liquidRainMm <= 0 && (
+                    <span className="text-ink-secondary">
+                      {" "}
+                      (SWE {formatPrecip(telemetry.snowSweMm, unit)})
+                    </span>
+                  )}
+                {" · "}
+                <span className="text-ink-primary">
+                  PoP %{telemetry.precipProbability}
                 </span>
-              )}
+                {telemetry.precipConsensus &&
+                  telemetry.precipConsensus.totalModels > 0 && (
+                    <span className="text-ink-secondary">
+                      {" · "}
+                      <strong
+                        className={
+                          telemetry.precipConsensus.agreeingModels >= 3
+                            ? "text-[var(--atmos-accent)]"
+                            : "text-ink-primary"
+                        }
+                      >
+                        {telemetry.precipConsensus.agreeingModels}/
+                        {telemetry.precipConsensus.totalModels} model
+                      </strong>
+                      {telemetry.isWetActive && p90OrMaxPrecip > 0 && (
+                        <span className="text-ink-muted">
+                          {" "}
+                          (P90 {formatPrecip(p90OrMaxPrecip, unit)})
+                        </span>
+                      )}
+                    </span>
+                  )}
+              </span>
 
-              {(hasActiveSnow ||
-                (telemetry.showSnowLine && telemetry.snowLineElevationM !== null)) && (
+              {(hasFallingSnow ||
+                telemetry.airSnowProbPct > 0 ||
+                activeSnowLineM !== null) && (
                 <a
                   href="#kar-simsek"
                   onClick={(e) => handleAnchorJump(e, "kar-simsek")}
                   className="atmos-btn inline-flex items-center gap-1.5 rounded-lg border border-sky-400/25 bg-[#080d18]/88 px-3 py-1.5 text-sky-100 hover:border-sky-300/45"
                 >
                   <Snowflake className="h-3.5 w-3.5 text-sky-300" />
-                  {hasActiveSnow ? (
+                  {hasFallingSnow ? (
                     <span>
                       Saatlik:{" "}
                       <strong>
@@ -1269,14 +1674,27 @@ export default function HeroSceneView() {
                       <strong>
                         Zemin {formatSnowDepth(telemetry.groundSnowCm, unit, { per: "hour" })}
                       </strong>
-                      {telemetry.showSnowLine && telemetry.snowLineElevationM !== null
-                        ? ` · Kar Sınırı: ${formatElevation(telemetry.snowLineElevationM, unit)}`
+                      {telemetry.airSnowProbPct > 0
+                        ? ` · Kar İhtimali %${telemetry.airSnowProbPct}`
+                        : ""}
+                      {activeSnowLineM !== null
+                        ? ` · Kar Sınırı: ${formatElevation(activeSnowLineM, unit)}`
                         : ""}
                     </span>
                   ) : (
                     <span>
-                      Kar Sınırı:{" "}
-                      <strong>{formatElevation(telemetry.snowLineElevationM, unit)}</strong>
+                      {telemetry.airSnowProbPct > 0
+                        ? `Kar İhtimali %${telemetry.airSnowProbPct}`
+                        : ""}
+                      {telemetry.airSnowProbPct > 0 && activeSnowLineM !== null
+                        ? " · "
+                        : ""}
+                      {activeSnowLineM !== null ? (
+                        <>
+                          Kar Sınırı:{" "}
+                          <strong>{formatElevation(activeSnowLineM, unit)}</strong>
+                        </>
+                      ) : null}
                     </span>
                   )}
                 </a>
@@ -1289,7 +1707,7 @@ export default function HeroSceneView() {
                 >
                   <Waves className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
                   <span>
-                    {waterBodyBadge.shortLabelTr}:{" "}
+                    {waterBodyBadge.shortLabelTr} ·{" "}
                     <strong className="text-white">
                       {formatTemperature(waterBodyBadge.tempC, unit, {
                         decimals: 1,
@@ -1526,6 +1944,9 @@ export default function HeroSceneView() {
             horizonHours={hourlyHorizon}
             onHorizonChange={setHourlyHorizon}
             canonicalNow={bundle.current}
+            bundle={bundle}
+            temporalView={temporalView}
+            baseElevationM={locElevM}
           />
 
           <div className="flex items-center justify-between text-xs text-slate-200/85 drop-shadow-[0_1px_8px_rgba(0,0,0,0.85)]">
@@ -1588,7 +2009,7 @@ export default function HeroSceneView() {
           onHorizonChange={setHourlyHorizon}
           focusedDate={focusedDate}
           onFocusDate={setFocusedDate}
-          baseElevationM={bundle.location.elevation}
+          baseElevationM={locElevM}
           subHourOffsetFrac={bundle.current.subHourOffsetFrac}
         />
       </section>
@@ -1606,7 +2027,7 @@ export default function HeroSceneView() {
           unit={unit}
           selectedHourIndex={frameIndex}
           activeDateYmd={frameIndex > 0 ? dayContext.date : (focusedDate ?? dayContext.date)}
-          baseElevationM={bundle.location.elevation}
+          baseElevationM={locElevM}
           onJumpToHourIndex={handleJumpToDayHour}
         />
 
@@ -1697,13 +2118,17 @@ export default function HeroSceneView() {
             <div>
               <p className="flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.16em] text-signal-sky">
                 <Layers className="h-3.5 w-3.5" />
-                {bundle.hybrid.engineVersion ?? "ATMOS-Core v5.0"}
+                {safeEngineVersionText}
                 {bundle.hybrid.ensembleMembers ? ` + ${bundle.hybrid.ensembleMembers} EPS` : ""}
                 {!isBursaProvince && provinceCode ? ` · ${provinceCode}` : ""}
               </p>
               <h2 className="mt-0.5 font-display text-base font-semibold text-ink-primary">
                 {hibritHeadingText}
               </h2>
+              <p className="mt-0.5 font-mono text-[11px] text-ink-muted tabular">
+                Hedef Kalibrasyon: {hibritTargetScopeLabel}
+                {safeMgmDistrictMatched ? ` · MGM ${localizeMetricProse(safeMgmDistrictMatched, unit)}` : ""}
+              </p>
             </div>
 
             <div className="flex items-center gap-3">
@@ -1731,7 +2156,7 @@ export default function HeroSceneView() {
                 {engineMeta ? (
                   <>
                     <span className="font-semibold text-signal-sky">
-                      {localizeMetricProse(engineMeta.activeRegimeLabel, unit)}
+                      {safeRegimeLabelText}
                     </span>
                     <span className="text-ink-secondary">
                       · dProg/dt Kararlılık %{engineMeta.stabilityPct} ({Math.round(engineMeta.meanRunLockCount)} koşu kilitli)
@@ -1739,7 +2164,7 @@ export default function HeroSceneView() {
                   </>
                 ) : (
                   <span className="font-semibold text-signal-sky">
-                    {provinceName} Mikroiklim & Fiziksel İrtifa Ağı
+                    {safeRegimeLabelText}
                   </span>
                 )}
                 {isBursaProvince && engineMeta?.ltbrIsolated && (
@@ -1761,16 +2186,16 @@ export default function HeroSceneView() {
               <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
                 {waterBodyBadge && (
                   <span className="text-cyan-200">
-                    {waterBodyBadge.shortLabelTr}:{" "}
+                    {waterBodyBadge.shortLabelTr} ·{" "}
                     {formatTemperature(waterBodyBadge.tempC, unit, {
                       decimals: 1,
                       showUnit: true
                     })}
                   </span>
                 )}
-                {telemetry.showSnowLine && telemetry.snowLineElevationM !== null && (
+                {activeSnowLineM !== null && (
                   <span className="text-sky-200">
-                    Kar Sınırı: {formatElevation(telemetry.snowLineElevationM, unit)}
+                    Kar Sınırı: {formatElevation(activeSnowLineM, unit)}
                   </span>
                 )}
                 {engineMeta && engineMeta.nextRainOnsetMin !== null && (
@@ -1942,7 +2367,7 @@ export default function HeroSceneView() {
               onClick={() => setShowMethodology((v) => !v)}
               className="inline-flex items-center gap-1.5 text-xs text-ink-muted hover:text-ink-primary transition-colors"
             >
-              <span>Bilimsel metodoloji ve standart detayları ({bundle.hybrid.attributions.length})</span>
+              <span>Bilimsel metodoloji ve standart detayları ({safeAttributions.length})</span>
               {showMethodology ? (
                 <ChevronUp className="h-3.5 w-3.5" />
               ) : (
@@ -1952,7 +2377,7 @@ export default function HeroSceneView() {
 
             {showMethodology && (
               <div className="mt-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3 text-xs">
-                {bundle.hybrid.attributions.map((item) => (
+                {safeAttributions.map((item) => (
                   <div
                     key={item.parameter}
                     className="rounded-xl border border-white/[0.06] bg-obsidian-950/55 p-3 space-y-1"

@@ -8,7 +8,7 @@
     "start": "next start -p 3006",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --config vitest.config.mts",
     "verify:live": "node scripts/verify-forecast-accuracy.mjs",
     "benchmark:bursa": "node scripts/benchmark-bursa-365d.mjs",
     "benchmark:bursa:selftest": "node scripts/benchmark-bursa-365d.mjs --self-test"

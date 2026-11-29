@@ -16,7 +16,7 @@ function deepFreeze<T>(obj: T): T {
 }
 
 /**
- * ATMOS v5.0 — Wave 3C (REG-21) Bespoke Physical Regime Contract: `TR-79` Kilis
+ * ATMOS v5.0 — Wave 3D (REG-IMPL-21) Bespoke Physical Regime Contract: `TR-79` Kilis
  *
  * Captures the Mediterranean–Mesopotamian Olive Threshold (`~640 m`) & strict Tier-B isolation:
  *  1. Strict `TIER_B_DONOR_KALMAN` & Zero-ICAO METAR Firewall (`icaoWhitelist: []`):
@@ -25,10 +25,11 @@ function deepFreeze<T>(obj: T): T {
  *  2. Afrin / Hassa–İslahiye Mediterranean Breeze Corridor (`215°–265°`):
  *     Maritime-modified WSW airflow spilling across the Amik–Afrin saddle ventilates Kilis (~640 m),
  *     yielding a classic Mediterranean-transition olive microclimate (~3.3°C cooler summer Tmax
- *     than Şanlıurfa and ~2.0°C milder winter Tmin than the higher 854 m Gaziantep plateau).
+ *     than Şanlıurfa and ~2.0°C milder winter Tmin than the higher 854 m Gaziantep plateau),
+ *     represented cleanly via `role: "corridor"` (`waterBodies: []` — `AUD02-DEF-08` closed).
  *  3. Musabeyli – Polateli – Darmık/Kartal Dağı (1,264 m) Ridge vs Elbeyli – Aleppo/Resulayn
  *     Border Steppe (460–520 m): northern upslope enhancement on S/SW cyclones paired with
- *     high summer/spring Syrian steppe dust susceptibility (`0.88`).
+ *     high summer/spring Syrian steppe heat (`maxPlausibleTempC: 47`) and dust (`0.88`).
  */
 export const TR_79_KILIS_OLIVE_THRESHOLD_CONTRACT = deepFreeze({
   centerThresholdElevationM: 640,
@@ -316,7 +317,7 @@ const SPEC_TR_79: ProvinceSpec = {
       lat: 36.805,
       lon: 36.865,
       elevationM: 920,
-      role: "marine_upwind"
+      role: "corridor"
     },
     {
       key: "ORO_DARMIK_KARTAL_CREST",
@@ -377,10 +378,15 @@ const SPEC_TR_79: ProvinceSpec = {
   ],
   qcAndMosBounds: {
     minPlausibleTempC: -18,
-    maxPlausibleTempC: 46,
+    maxPlausibleTempC: 47,
     minPlausibleMslpHpa: 982,
     maxPlausibleMslpHpa: 1044,
     kalmanTempBiasCapC: 5.0
+  },
+  urbanHeatIsland: {
+    maxNocturnalUhiC: 2.0,
+    referenceUrbanFraction: 0.64,
+    coldBasinAirportIcaos: []
   }
 };
 

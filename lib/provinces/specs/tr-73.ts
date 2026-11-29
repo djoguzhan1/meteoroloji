@@ -1,5 +1,6 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
 import type { ProvinceSpec } from "../types";
 
 const SIRNAK_CLIM = TR81_CLIMATOLOGY_1991_2020["TR-73"];
@@ -7,12 +8,13 @@ const SIRNAK_HYPSO = TR81_HYPSOMETRIC_PROFILES["TR-73"];
 
 /**
  * Bespoke >1000 m vertical escarpment & hyper-arid Tigris plain decoupling contract for `TR-73` Şırnak:
- * 1) Cizre–Silopi (`LTCV`, `~375–498 m` Tigris Mesopotamian Plain — historic official Cizre heat benchmark
- *    `+49.1°C`, `maxPlausibleTempC: 51`, near-zero winter snow) strictly isolated from center headline (`excludeFromCenterHeadline: true`),
- * 2) Şırnak Merkez (`1350–1400 m` Cudi / Namaz Dağı northern ridge),
- * 3) Uludere–Beytüşşebap (`1450–3356 m` Tanintanin / Kato / Altındağlar heavy winter snow belt),
+ * 1) Cizre–Silopi (`LTCV` + `17949`, `~375–621 m` Tigris Mesopotamian Plain — historic official Cizre heat benchmark
+ *    `+49.1°C`, `maxPlausibleTempC: 51`, near-zero winter snow) strictly isolated from center headline
+ *    (`excludeFromCenterHeadline: true`, `coldBasinAirportIcaos: ["LTCV"]`),
+ * 2) Şırnak Merkez (`1350 m` Cudi / Namaz Dağı northern ridge, `OMGİ 17287`),
+ * 3) Uludere–Beytüşşebap (`1190–3356 m` Tanintanin / Kato / Altındağlar heavy winter snow belt, `minPlausibleTempC: -36`),
  * 4) Strict topographic decoupling (`barrierCouplingMatrix <= 0.14`) between the Cizre–Silopi Tigris plain
- *    and both Şırnak Merkez (`0.11`) and Uludere–Beytüşşebap (`0.04`).
+ *    and both Şırnak Merkez (`0.11`) and Uludere–Beytüşşebap (`0.04`), with Tigris plain inversion floor anchored at `380 m`.
  */
 export const TR_73_VERTICAL_ESCARPMENT_CONTRACT = Object.freeze({
   cizreTigrisPlainElevationRangeM: Object.freeze([375, 498] as const),
@@ -32,7 +34,7 @@ export const TR_73_VERTICAL_ESCARPMENT_CONTRACT = Object.freeze({
   ] as const)
 });
 
-const specTr73: ProvinceSpec = {
+export const SPEC_TR_73 = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-73",
   plateCode: 73,
   slug: "sirnak",
@@ -65,7 +67,7 @@ const specTr73: ProvinceSpec = {
     {
       id: "cizre-silopi-dicle-ova-tr",
       name: "Cizre – Silopi Dicle Mezopotamya Ovası (LTCV · 400m)",
-      role: "coast",
+      role: "plain",
       lat: 37.3326,
       lon: 42.2027,
       elevationM: 400
@@ -106,14 +108,14 @@ const specTr73: ProvinceSpec = {
   subBasins: [
     {
       id: "cizre_silopi_tigris_plain",
-      labelTr: "Cizre – Silopi – Habur (LTCV · 375–498m) Dicle Mezopotamya Hiper-Sıcak Ovası",
+      labelTr: "Cizre – Silopi – Habur (LTCV · 375–621m) Dicle Mezopotamya Hiper-Sıcak Ovası",
       polygonOrBbox: {
         minLat: 37.1052,
         maxLat: 37.41,
-        minLon: 42.0,
+        minLon: 42.04,
         maxLon: 42.66
       },
-      elevationRangeM: [350, 560],
+      elevationRangeM: [350, 635],
       defaultZone: "arid_steppe",
       defaultUrbanFraction: 0.56
     },
@@ -124,7 +126,7 @@ const specTr73: ProvinceSpec = {
         minLat: 37.22,
         maxLat: 37.56,
         minLon: 41.5455,
-        maxLon: 42.22
+        maxLon: 42.04
       },
       elevationRangeM: [560, 960],
       defaultZone: "high_plateau",
@@ -189,9 +191,9 @@ const specTr73: ProvinceSpec = {
       nameTr: "Şırnak Merkez (Cudi/Namaz Kuzey Sırtı · 1350m)",
       lat: 37.5209,
       lon: 42.4523,
-      demElevationM: 1350,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17287],
       subBasinId: "sirnak_cudi_namaz_ridge",
-      urbanFraction: 0.64,
+      urbanFraction: 0.62,
       coldPoolSusceptibility: 0.26,
       verticalStratumRole: "mid_slope"
     },
@@ -200,7 +202,7 @@ const specTr73: ProvinceSpec = {
       nameTr: "Şırnak Cizre (Dicle Mezopotamya Ovası · +49.1°C Rekor Havzası)",
       lat: 37.3326,
       lon: 42.2027,
-      demElevationM: 400,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17950],
       subBasinId: "cizre_silopi_tigris_plain",
       urbanFraction: 0.62,
       coldPoolSusceptibility: 0.44,
@@ -212,7 +214,7 @@ const specTr73: ProvinceSpec = {
       nameTr: "Şırnak Şerafettin Elçi Havalimanı OMGİ (LTCV · Cizre Ovası 621m)",
       lat: 37.3639,
       lon: 42.0597,
-      demElevationM: 621,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17949],
       subBasinId: "cizre_silopi_tigris_plain",
       urbanFraction: 0.18,
       coldPoolSusceptibility: 0.46,
@@ -224,7 +226,7 @@ const specTr73: ProvinceSpec = {
       nameTr: "Şırnak Şerafettin Elçi Havalimanı METAR (LTCV · Cizre Düzlüğü, Merkezden ~730m Alçak!)",
       lat: 37.3639,
       lon: 42.0597,
-      demElevationM: 621,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17949],
       subBasinId: "cizre_silopi_tigris_plain",
       urbanFraction: 0.18,
       coldPoolSusceptibility: 0.46,
@@ -236,7 +238,7 @@ const specTr73: ProvinceSpec = {
       nameTr: "Şırnak Silopi (Habur – Cudi Güney Etek Ovası · 498m)",
       lat: 37.2308,
       lon: 42.4864,
-      demElevationM: 498,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18344],
       subBasinId: "cizre_silopi_tigris_plain",
       urbanFraction: 0.52,
       coldPoolSusceptibility: 0.38,
@@ -248,7 +250,7 @@ const specTr73: ProvinceSpec = {
       nameTr: "Şırnak İdil (Bazalt Platosu · 790m)",
       lat: 37.3389,
       lon: 41.8897,
-      demElevationM: 790,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18343],
       subBasinId: "idil_guclukonak_basalt_step",
       urbanFraction: 0.42,
       coldPoolSusceptibility: 0.34,
@@ -260,7 +262,7 @@ const specTr73: ProvinceSpec = {
       nameTr: "Şırnak Güçlükonak (Dicle Boğaz Sırtı · 811m)",
       lat: 37.4689,
       lon: 41.9203,
-      demElevationM: 811,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18336],
       subBasinId: "idil_guclukonak_basalt_step",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.32,
@@ -272,7 +274,7 @@ const specTr73: ProvinceSpec = {
       nameTr: "Şırnak Uludere (Tanintanin Batı Yamacı · 1190m)",
       lat: 37.4475,
       lon: 42.8453,
-      demElevationM: 1190,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18175],
       subBasinId: "uludere_beytussebap_alpine_snow",
       urbanFraction: 0.28,
       coldPoolSusceptibility: 0.48,
@@ -284,7 +286,7 @@ const specTr73: ProvinceSpec = {
       nameTr: "Şırnak Beytüşşebap (Habur Çayı / Kato – Altındağlar Kar Havzası · 1450m)",
       lat: 37.5756,
       lon: 43.1608,
-      demElevationM: 1450,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18342],
       subBasinId: "uludere_beytussebap_alpine_snow",
       urbanFraction: 0.22,
       coldPoolSusceptibility: 0.86,
@@ -391,8 +393,8 @@ const specTr73: ProvinceSpec = {
     }
   ],
   inversionAndWedgeSpec: {
-    basinFloorElevationM: 1450,
-    coldPoolMaxDepthM: 420,
+    basinFloorElevationM: 380,
+    coldPoolMaxDepthM: 380,
     topographicEnclosureIndex: 0.84,
     deltaPressureTopHpa: 750,
     snowAlbedoFeedback: {
@@ -488,13 +490,18 @@ const specTr73: ProvinceSpec = {
     }
   ],
   qcAndMosBounds: {
-    minPlausibleTempC: -28,
+    minPlausibleTempC: -36,
     maxPlausibleTempC: 51,
     minPlausibleMslpHpa: 978,
-    maxPlausibleMslpHpa: 1050,
+    maxPlausibleMslpHpa: 1056.5,
     kalmanTempBiasCapC: 8.0
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.0,
+    referenceUrbanFraction: 0.62,
+    coldBasinAirportIcaos: Object.freeze(["LTCV"] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_73: ProvinceSpec = Object.freeze(specTr73);
+export const PROVINCE_SPEC_TR_73: ProvinceSpec = SPEC_TR_73;
 export default PROVINCE_SPEC_TR_73;

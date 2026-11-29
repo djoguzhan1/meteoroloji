@@ -1,6 +1,11 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
-import type { ProvinceSpec } from "../types";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
+import type {
+  ProvinceCustomColumnPhysicsAdjustment,
+  ProvinceCustomColumnPhysicsContext,
+  ProvinceSpec
+} from "../types";
 
 export const TR_07_BESPOKE_PRECIP_AND_FOEHN_LIMITS = Object.freeze({
   upslopePrecipMultiplier: 1.62,
@@ -10,10 +15,12 @@ export const TR_07_BESPOKE_PRECIP_AND_FOEHN_LIMITS = Object.freeze({
   alpineWetSnowBandM: Object.freeze([1850, 2500] as const),
   elmaliKorkuteliBasinBandM: Object.freeze([1020, 1150] as const),
   allowedMetarIcaos: Object.freeze(["LTAI", "LTFG"] as const),
+  coldBasinAirportIcaos: Object.freeze(["LTAI", "LTFG"] as const),
   forbiddenForeignIcaos: Object.freeze(["LGKJ", "LGRP"] as const)
 });
 
 function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
   return Math.max(lo, Math.min(hi, v));
 }
 
@@ -25,6 +32,220 @@ export function isWindInCircularSector(
   const from = ((sector.fromDeg % 360) + 360) % 360;
   const to = ((sector.toDeg % 360) + 360) % 360;
   return from <= to ? d >= from && d <= to : d >= from || d <= to;
+}
+
+/**
+ * Live column-physics hook (`SPEC_TR_07.customColumnPhysicsHook`) invoked by
+ * `runProvinceCustomColumnPhysicsHook` across all Antalya sub-basins:
+ *  1) Elmalı / Korkuteli (`1000+ m`) enclosed polje: nocturnal radiative frost & winter snow-line lowering.
+ *  2) Southerly / Southeasterly (`135°–235°`) Mediterranean cyclonic inflow: strictly rejects false Lodos
+ *     Foehn drying and enforces severe Gulf convergence + Beydağları / Geyik (Akseki–İbradı) upslope
+ *     precipitation amplification (`precipMultiplier: 1.20..1.85`, `ANTALYA_GULF_TAURUS_UPSLOPE`) plus
+ *     simultaneous `1850–2500 m` alpine wet-snow dynamic cooling.
+ *  3) Northerly Poyraz (`345°–40°` / `335°–45°`) cross-Taurus descent: genuine adiabatic Foehn warming
+ *     (`tempDeltaC > 0`) and katabatic RH collapse (`rhDeltaPct < 0`) along the coastal strip.
+ */
+function evaluateAntalyaCustomColumnPhysics(
+  ctx: ProvinceCustomColumnPhysicsContext
+): ProvinceCustomColumnPhysicsAdjustment | null {
+  const w850Safe = Number.isFinite(ctx.wind850SpeedKmh) ? ctx.wind850SpeedKmh : 0;
+  const w10Safe = Number.isFinite(ctx.wind10mSpeedKmh) ? ctx.wind10mSpeedKmh : 0;
+  const synopticDirDeg = w850Safe >= 8 ? ctx.wind850DirDeg : ctx.wind10mDirDeg;
+  const effWindKmh = Math.max(w850Safe, w10Safe * 1.3);
+  const monthIdx = clamp(Math.round(ctx.month) - 1, 0, 11);
+  const defaultSstC = [
+    19.8, 19.2, 19.0, 19.9, 22.4, 25.8,
+    28.4, 29.0, 27.8, 25.2, 22.5, 20.6
+  ][monthIdx];
+  const sstC = ctx.seaOrLakeTempC ?? defaultSstC;
+
+  const isElmaliKorkuteliPolje =
+    ctx.subBasinId === "elmali_korkuteli_basin" ||
+    (!ctx.subBasinId &&
+      !ctx.isCoastal &&
+      ctx.targetElevationM >= 960 &&
+      ctx.targetElevationM <= 1550 &&
+      ctx.targetLon <= 30.32 &&
+      ctx.targetLat >= 36.56);
+
+  // 1) Elmalı / Korkuteli (1000+ m) Toros ardı kapalı polje: gece ayazı & kış kar sınırı düşüşü
+  if (isElmaliKorkuteliPolje) {
+    const isCoolSeasonOrAir =
+      ctx.month <= 4 ||
+      ctx.month >= 11 ||
+      (ctx.temp850C !== null && ctx.temp850C <= 3.5) ||
+      ctx.temp2mC <= 5.5;
+
+    if (
+      ctx.isNight &&
+      ctx.cloudCoverPct <= 45 &&
+      ctx.wind10mSpeedKmh <= 14 &&
+      ctx.precipMmHr < 0.08
+    ) {
+      const clearSkyFactor = clamp(1 - ctx.cloudCoverPct / 55, 0.35, 1.0);
+      const calmFactor = clamp(1 - ctx.wind10mSpeedKmh / 16, 0.25, 1.0);
+      const snowBoostC = ctx.hasSnowpack ? 1.55 : 0;
+      const seasonalBoost = ctx.month <= 3 || ctx.month >= 11 ? 1.2 : 0.85;
+      const frostDropC = -clamp(
+        (1.6 + 2.2 * clearSkyFactor * calmFactor) * seasonalBoost + snowBoostC,
+        1.5,
+        5.4
+      );
+      const rhRisePct = clamp(7 + Math.abs(frostDropC) * 2.8, 7, 19);
+
+      return {
+        tempDeltaC: Number(frostDropC.toFixed(3)),
+        rhDeltaPct: Number(rhRisePct.toFixed(2)),
+        windSpeedMultiplier: 0.8,
+        ...(isCoolSeasonOrAir ? { snowLineDeltaM: -240 } : {}),
+        regimeTag: "ANTALYA_ELMALI_POLJE_RADIATIVE_FROST"
+      };
+    }
+
+    const inBeydaglariSouthLee =
+      isWindInCircularSector(synopticDirDeg, { fromDeg: 145, toDeg: 225 }) &&
+      effWindKmh >= 18;
+    const inNorthColdInflow =
+      isWindInCircularSector(synopticDirDeg, { fromDeg: 315, toDeg: 45 }) &&
+      effWindKmh >= 18;
+
+    if (isCoolSeasonOrAir || inBeydaglariSouthLee) {
+      const elevFactor = clamp((ctx.targetElevationM - 950) / 450, 0.25, 1.0);
+      const precipMult = inBeydaglariSouthLee
+        ? 0.66
+        : inNorthColdInflow && ctx.precipMmHr >= 0.05
+          ? Number(clamp(1.12 + 0.12 * elevFactor, 1.12, 1.24).toFixed(3))
+          : 1.0;
+      const basinCoolC = isCoolSeasonOrAir
+        ? -clamp(0.95 + 1.15 * elevFactor + (ctx.hasSnowpack ? 0.45 : 0), 0.9, 2.4)
+        : -0.35;
+      const snowDropM = isCoolSeasonOrAir
+        ? -Math.round(clamp(185 + 115 * elevFactor + Math.min(40, ctx.precipMmHr * 6), 180, 330))
+        : 0;
+
+      return {
+        tempDeltaC: Number(basinCoolC.toFixed(3)),
+        precipMultiplier: precipMult,
+        ...(snowDropM !== 0 ? { snowLineDeltaM: snowDropM } : {}),
+        regimeTag: "ANTALYA_ELMALI_POLJE_WINTER_SNOW"
+      };
+    }
+
+    return null;
+  }
+
+  // 2) Güneyli / Güneydoğulu (135°–235°) Akdeniz cephe/siklon akışı:
+  //    Sahte Lodos Föhn kurutmasını reddet -> Körfez yakınsaması + Batı Toroslar / Beydağları / Akseki–İbradı upslope!
+  const isSoutherlyCyclonic =
+    isWindInCircularSector(synopticDirDeg, { fromDeg: 135, toDeg: 235 }) ||
+    isWindInCircularSector(ctx.wind10mDirDeg, { fromDeg: 135, toDeg: 235 });
+  const hasMoistForcing =
+    ctx.precipMmHr >= 0.05 || ctx.cloudCoverPct >= 55 || ctx.relHumidityPct >= 62;
+
+  if (isSoutherlyCyclonic && effWindKmh >= 15 && hasMoistForcing) {
+    const windRamp = clamp((effWindKmh - 14) / 46, 0.16, 1.0);
+    const marineDeltaT =
+      ctx.temp850C !== null ? Math.max(0, sstC - ctx.temp850C) : 11.5;
+    const instabilityFactor = clamp(marineDeltaT / 15.5, 0.35, 1.0);
+
+    const amphitheaterBasinWeight =
+      ctx.subBasinId === "beydaglari_geyik_windward" ||
+      ctx.subBasinId === "taurus_alpine_crest"
+        ? 1.0
+        : ctx.subBasinId === "antalya_gulf_travertine"
+          ? 0.92
+          : 0.78;
+
+    const precipMultiplier = clamp(
+      1.2 +
+        0.65 *
+          amphitheaterBasinWeight *
+          (0.28 + 0.52 * windRamp + 0.2 * instabilityFactor),
+      1.2,
+      1.85
+    );
+
+    // Nemli adyabatik tırmanma ve buharlaşmalı soğuma (sahte Föhn ısınması/kurutması kesinlikle yok!)
+    const moistAscentCoolC = -clamp(
+      0.22 + 0.72 * clamp(ctx.targetElevationM / 1900, 0.12, 1.0) * (0.5 + 0.5 * windRamp),
+      0.2,
+      1.15
+    );
+    const rhGainPct = clamp(5.0 + 10.0 * windRamp, 5.0, 16.0);
+    const dewGainC = clamp(0.3 + 0.85 * windRamp, 0.3, 1.2);
+
+    const isAlpineCrest =
+      ctx.subBasinId === "taurus_alpine_crest" || ctx.targetElevationM >= 1650;
+    const coolEnoughForAlpineSnow =
+      ctx.month <= 4 ||
+      ctx.month >= 11 ||
+      (ctx.temp850C !== null && ctx.temp850C <= 4.5) ||
+      ctx.temp2mC <= 5.0;
+    const snowLineDeltaM =
+      isAlpineCrest && coolEnoughForAlpineSnow
+        ? -Math.round(clamp(135 + 95 * windRamp + Math.min(35, ctx.precipMmHr * 3), 130, 250))
+        : 0;
+
+    return {
+      tempDeltaC: Number(moistAscentCoolC.toFixed(3)),
+      dewPointDeltaC: Number(dewGainC.toFixed(3)),
+      rhDeltaPct: Number(rhGainPct.toFixed(2)),
+      precipMultiplier: Number(precipMultiplier.toFixed(3)),
+      windSpeedMultiplier: Number(clamp(1.08 + 0.18 * windRamp, 1.08, 1.26).toFixed(3)),
+      windGustMultiplier: Number(clamp(1.15 + 0.23 * windRamp, 1.15, 1.38).toFixed(3)),
+      ...(snowLineDeltaM !== 0 ? { snowLineDeltaM } : {}),
+      regimeTag: "ANTALYA_GULF_TAURUS_UPSLOPE"
+    };
+  }
+
+  // 3) Kuzeyli Poyraz (345°–40° / 335°–45°) Toros aşımı: kıyı şeridinde gerçek adyabatik Föhn ısınması ve kuruma
+  const isNortherlyPoyraz =
+    isWindInCircularSector(synopticDirDeg, { fromDeg: 335, toDeg: 45 }) ||
+    isWindInCircularSector(ctx.wind10mDirDeg, { fromDeg: 345, toDeg: 40 });
+  const isCoastalOrSubTaurusStrip =
+    ctx.targetElevationM <= 420 &&
+    (ctx.subBasinId === "antalya_gulf_travertine" ||
+      ctx.subBasinId === "pamphylia_alanya_coast" ||
+      ctx.subBasinId === "lycian_west_coast" ||
+      ctx.isCoastal);
+
+  if (isNortherlyPoyraz && isCoastalOrSubTaurusStrip && (effWindKmh >= 22 || ctx.wind10mSpeedKmh >= 16)) {
+    const descentFrac = clamp((1050 - ctx.targetElevationM) / 1050, 0.28, 1.0);
+    const windRamp = clamp((effWindKmh - 20) / 42, 0.25, 1.0);
+    const foehnWarmC = clamp(1.25 + 3.25 * descentFrac * windRamp, 1.2, 4.5);
+    const rhDropPct = -clamp(11 + 21 * descentFrac * windRamp, 11, 33);
+    const dewDropC = -clamp(1.4 + 3.2 * descentFrac * windRamp, 1.4, 4.8);
+    const leePrecipMult = clamp(0.5 - 0.16 * windRamp, 0.34, 0.52);
+
+    return {
+      tempDeltaC: Number(foehnWarmC.toFixed(3)),
+      dewPointDeltaC: Number(dewDropC.toFixed(3)),
+      rhDeltaPct: Number(rhDropPct.toFixed(2)),
+      precipMultiplier: Number(leePrecipMult.toFixed(3)),
+      windSpeedMultiplier: Number(clamp(1.12 + 0.2 * windRamp, 1.12, 1.32).toFixed(3)),
+      windGustMultiplier: Number(clamp(1.2 + 0.24 * windRamp, 1.2, 1.44).toFixed(3)),
+      regimeTag: "ANTALYA_POYRAZ_FOEHN_DRYING"
+    };
+  }
+
+  // 4) Saklıkent / Bakırlıtepe / Tahtalı yüksek Toros zirve kuşağı kar sınırı koruma
+  if (
+    (ctx.subBasinId === "taurus_alpine_crest" || ctx.targetElevationM >= 1800) &&
+    (ctx.month <= 4 ||
+      ctx.month >= 11 ||
+      (ctx.temp850C !== null && ctx.temp850C <= 4.0) ||
+      ctx.temp2mC <= 4.5)
+  ) {
+    const elevFactor = clamp((ctx.targetElevationM - 1750) / 1200, 0.2, 1.0);
+    return {
+      tempDeltaC: Number((-clamp(0.6 + 0.9 * elevFactor, 0.6, 1.5)).toFixed(3)),
+      precipMultiplier: ctx.precipMmHr >= 0.05 ? Number((1.1 + 0.14 * elevFactor).toFixed(3)) : 1.0,
+      snowLineDeltaM: -Math.round(clamp(120 + 95 * elevFactor, 120, 220)),
+      regimeTag: "ANTALYA_TAURUS_ALPINE_SNOW"
+    };
+  }
+
+  return null;
 }
 
 const specTr07: ProvinceSpec = {
@@ -278,34 +499,59 @@ const specTr07: ProvinceSpec = {
     }
   },
   stationOverrides: {
-    "17300": {
-      stationId: 17300,
-      nameTr: "Antalya Havalimanı (WMO 17300)",
-      lat: 36.9063,
-      lon: 30.799,
-      demElevationM: 54,
-      subBasinId: "antalya_gulf_travertine",
-      urbanFraction: 0.62,
-      coldPoolSusceptibility: 0.18,
-      verticalStratumRole: "coastal_or_gap"
-    },
     "17302": {
       stationId: 17302,
       nameTr: "Antalya Bölge / Muratpaşa",
       lat: 36.8851,
       lon: 30.6828,
-      demElevationM: 47,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17302],
       subBasinId: "antalya_gulf_travertine",
       urbanFraction: 0.86,
       coldPoolSusceptibility: 0.12,
       verticalStratumRole: "basin_floor"
+    },
+    "17300": {
+      stationId: 17300,
+      nameTr: "Antalya Havalimanı (WMO 17300 · Aksu Ova Kenarı)",
+      lat: 36.9063,
+      lon: 30.799,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17300],
+      subBasinId: "antalya_gulf_travertine",
+      urbanFraction: 0.34,
+      coldPoolSusceptibility: 0.44,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    LTAI: {
+      stationId: "LTAI",
+      nameTr: "Antalya Havalimanı METAR (LTAI · Aksu Ova Kenarı)",
+      lat: 36.8987,
+      lon: 30.8005,
+      demElevationM: 54,
+      subBasinId: "antalya_gulf_travertine",
+      urbanFraction: 0.32,
+      coldPoolSusceptibility: 0.46,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    ICAO_LTAI: {
+      stationId: "ICAO_LTAI",
+      nameTr: "Antalya Havalimanı METAR (LTAI)",
+      lat: 36.8987,
+      lon: 30.8005,
+      demElevationM: 54,
+      subBasinId: "antalya_gulf_travertine",
+      urbanFraction: 0.32,
+      coldPoolSusceptibility: 0.46,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17304": {
       stationId: 17304,
       nameTr: "Konyaaltı Sahil",
       lat: 36.84,
       lon: 30.61,
-      demElevationM: 4,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17304],
       subBasinId: "antalya_gulf_travertine",
       urbanFraction: 0.74,
       coldPoolSusceptibility: 0.08,
@@ -316,10 +562,46 @@ const specTr07: ProvinceSpec = {
       nameTr: "Alanya",
       lat: 36.5507,
       lon: 31.9803,
-      demElevationM: 7,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17310],
       subBasinId: "pamphylia_alanya_coast",
       urbanFraction: 0.68,
       coldPoolSusceptibility: 0.06,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    "17974": {
+      stationId: 17974,
+      nameTr: "Gazipaşa (Dar Kıyı Şeridi)",
+      lat: 36.2715,
+      lon: 32.3045,
+      demElevationM: 21,
+      subBasinId: "pamphylia_alanya_coast",
+      urbanFraction: 0.32,
+      coldPoolSusceptibility: 0.24,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    LTFG: {
+      stationId: "LTFG",
+      nameTr: "Gazipaşa-Alanya Havalimanı METAR (LTFG · Dar Kıyı Şeridi)",
+      lat: 36.2993,
+      lon: 32.3014,
+      demElevationM: 28,
+      subBasinId: "pamphylia_alanya_coast",
+      urbanFraction: 0.18,
+      coldPoolSusceptibility: 0.28,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    },
+    ICAO_LTFG: {
+      stationId: "ICAO_LTFG",
+      nameTr: "Gazipaşa-Alanya Havalimanı METAR (LTFG)",
+      lat: 36.2993,
+      lon: 32.3014,
+      demElevationM: 28,
+      subBasinId: "pamphylia_alanya_coast",
+      urbanFraction: 0.18,
+      coldPoolSusceptibility: 0.28,
       verticalStratumRole: "coastal_or_gap",
       excludeFromCenterHeadline: true
     },
@@ -328,7 +610,7 @@ const specTr07: ProvinceSpec = {
       nameTr: "Finike",
       lat: 36.3024,
       lon: 30.1458,
-      demElevationM: 3,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17375],
       subBasinId: "lycian_west_coast",
       urbanFraction: 0.45,
       coldPoolSusceptibility: 0.1,
@@ -340,7 +622,7 @@ const specTr07: ProvinceSpec = {
       nameTr: "Kaş",
       lat: 36.2002,
       lon: 29.6502,
-      demElevationM: 166,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17380],
       subBasinId: "lycian_west_coast",
       urbanFraction: 0.38,
       coldPoolSusceptibility: 0.08,
@@ -352,7 +634,7 @@ const specTr07: ProvinceSpec = {
       nameTr: "Korkuteli",
       lat: 37.0565,
       lon: 30.191,
-      demElevationM: 1017,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17926],
       subBasinId: "elmali_korkuteli_basin",
       urbanFraction: 0.25,
       coldPoolSusceptibility: 0.84,
@@ -364,7 +646,7 @@ const specTr07: ProvinceSpec = {
       nameTr: "Elmalı",
       lat: 36.7372,
       lon: 29.9121,
-      demElevationM: 1095,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17952],
       subBasinId: "elmali_korkuteli_basin",
       urbanFraction: 0.22,
       coldPoolSusceptibility: 0.88,
@@ -376,7 +658,7 @@ const specTr07: ProvinceSpec = {
       nameTr: "Akseki",
       lat: 37.0468,
       lon: 31.7971,
-      demElevationM: 1063,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18047],
       subBasinId: "beydaglari_geyik_windward",
       urbanFraction: 0.16,
       coldPoolSusceptibility: 0.42,
@@ -388,7 +670,7 @@ const specTr07: ProvinceSpec = {
       nameTr: "İbradı",
       lat: 37.0968,
       lon: 31.5952,
-      demElevationM: 1036,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17927],
       subBasinId: "beydaglari_geyik_windward",
       urbanFraction: 0.14,
       coldPoolSusceptibility: 0.4,
@@ -400,7 +682,7 @@ const specTr07: ProvinceSpec = {
       nameTr: "Saklıkent Kayak Merkezi (Bakırlıtepe)",
       lat: 36.8405,
       lon: 30.3315,
-      demElevationM: 1920,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18840],
       subBasinId: "taurus_alpine_crest",
       urbanFraction: 0.02,
       coldPoolSusceptibility: 0.3,
@@ -435,7 +717,7 @@ const specTr07: ProvinceSpec = {
         taurus_alpine_crest: 0.25,
         elmali_korkuteli_basin: 0.04
       },
-      onshoreWindSectorDeg: { fromDeg: 150, toDeg: 230 },
+      onshoreWindSectorDeg: { fromDeg: 135, toDeg: 235 },
       effectiveFetchKm: 420,
       convectiveInstabilityUpperHpa: 850,
       dekWatchDeltaTC: 13.0,
@@ -474,7 +756,7 @@ const specTr07: ProvinceSpec = {
       },
       upslopeSpec: {
         enabled: true,
-        windFromSectorDeg: { fromDeg: 150, toDeg: 230 },
+        windFromSectorDeg: { fromDeg: 135, toDeg: 235 },
         minOnshoreOrUpslopeSpeedMs: 5.5,
         coastalFrictionalConvergenceBoost: 0.28,
         maxPrecipMultiplierCap: 1.62
@@ -541,6 +823,11 @@ const specTr07: ProvinceSpec = {
       enabled: false,
       daytimeSolarDampingFactor: 0.15
     }
+  },
+  urbanHeatIsland: {
+    maxNocturnalUhiC: 3.1,
+    referenceUrbanFraction: 0.84,
+    coldBasinAirportIcaos: TR_07_BESPOKE_PRECIP_AND_FOEHN_LIMITS.coldBasinAirportIcaos
   },
   aridAndSevereDrivers: {
     dustTransportSusceptibility: 0.62,
@@ -627,10 +914,12 @@ const specTr07: ProvinceSpec = {
     minPlausibleMslpHpa: 982,
     maxPlausibleMslpHpa: 1040,
     kalmanTempBiasCapC: 5.0
-  }
+  },
+  customColumnPhysicsHook: evaluateAntalyaCustomColumnPhysics
 };
 
 export const PROVINCE_SPEC_TR_07: ProvinceSpec = Object.freeze(specTr07);
+export const SPEC_TR_07: ProvinceSpec = PROVINCE_SPEC_TR_07;
 
 export interface Tr07AntalyaColumnInput {
   subBasinId?: string;
@@ -664,7 +953,7 @@ export interface Tr07AntalyaColumnResult {
 
 /**
  * Evaluates Antalya (`TR-07`) bespoke amphitheater barrier physics:
- *  - Southerly (`150°–230°`) Kıble/Lodos inflow -> Antalya Gulf convergence + Beydağları/Geyik
+ *  - Southerly (`135°–235°`) Kıble/Lodos inflow -> Antalya Gulf convergence + Beydağları/Geyik
  *    vertical wall produces extreme convective rainfall (`upslopePrecipMultiplier` up to `1.62`,
  *    `maxHourlyPrecipMm: 140` — opposite of Bursa's southerly Lodos virga drying!) while
  *    simultaneously depositing heavy wet mountain snow across `1850–2500m` (`Saklıkent`/`Tahtalı`).

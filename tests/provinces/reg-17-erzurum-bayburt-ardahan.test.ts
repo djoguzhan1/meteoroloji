@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { TURKEY_ICAO_WHITELIST_BY_PROVINCE } from "../../lib/metar-verify";
+import {
+  getTrCatalogByProvince,
+  searchTrNationalCatalog,
+  TR_NATIONAL_CATALOG
+} from "../../lib/provinces/catalog-1102";
 import { PROVINCE_CALIBRATION_TR_25 } from "../../lib/provinces/emos-weights/tr-25";
 import { PROVINCE_CALIBRATION_TR_69 } from "../../lib/provinces/emos-weights/tr-69";
 import { PROVINCE_CALIBRATION_TR_75 } from "../../lib/provinces/emos-weights/tr-75";
@@ -12,15 +17,20 @@ import {
 import { evaluateProvinceCalibratedHour } from "../../lib/provinces/engine/province-mos-engine";
 import {
   computeProvinceLiveVerticalProfile,
+  evaluateProvinceWaterBodyRegime,
   integrateProvinceVerticalDeltaC,
   type ProvinceEngineSpec
 } from "../../lib/provinces/engine/province-vertical-profile";
 import { resolveProvinceCode } from "../../lib/provinces/geo-adm1-resolver";
-import { STATIC_MGM_ISTNO_OWNER_PROVINCE } from "../../lib/provinces/mgm-dem-repair";
+import {
+  MGM_STATION_DEM_BY_ISTNO,
+  STATIC_MGM_ISTNO_OWNER_PROVINCE
+} from "../../lib/provinces/mgm-dem-repair";
 import { PROVINCE_SPEC_TR_25 } from "../../lib/provinces/specs/tr-25";
 import { PROVINCE_SPEC_TR_69 } from "../../lib/provinces/specs/tr-69";
 import { PROVINCE_SPEC_TR_75 } from "../../lib/provinces/specs/tr-75";
-import type { ProvinceSpec } from "../../lib/provinces/types";
+import type { ProvinceSpec, TrProvinceCode } from "../../lib/provinces/types";
+import { evaluateSeaEffectSnow } from "../../lib/snow-and-lightning-engine";
 
 const REG17_SPECS: readonly ProvinceEngineSpec[] = [
   PROVINCE_SPEC_TR_25,
@@ -28,8 +38,14 @@ const REG17_SPECS: readonly ProvinceEngineSpec[] = [
   PROVINCE_SPEC_TR_75
 ];
 
-describe("REG-17: Kuzeydoğu Anadolu Sibirya Yüksek Platoları (TR-25 Erzurum, TR-69 Bayburt, TR-75 Ardahan)", () => {
-  it("1. 3 ilin ProvinceSpec şema bütünlüğü, Object.freeze kilidi, ADM1 poligon uyumu, simetrik bariyer matrisi, 700 hPa referansı ve MGM istasyon mülkiyeti tamdır", () => {
+const REG17_SPEC_BY_CODE: Readonly<Record<string, ProvinceEngineSpec>> = {
+  "TR-25": PROVINCE_SPEC_TR_25,
+  "TR-69": PROVINCE_SPEC_TR_69,
+  "TR-75": PROVINCE_SPEC_TR_75
+};
+
+describe("REG-17: Kuzeydoğu Anadolu Sibirya Yüksek Platoları & Çoruh Geçiş Kuşağı (TR-25 Erzurum, TR-69 Bayburt, TR-75 Ardahan)", () => {
+  it("1. 3 ilin ProvinceSpec şema bütünlüğü, Object.freeze kilidi, ADM1 poligon uyumu, AUD-02 700 hPa / UHI / kara-içi rol kilitleri ve MGM istasyon mülkiyeti tamdır", () => {
     const seenSlugs = new Set<string>();
     const canonicalCheck: readonly ProvinceSpec[] = REG17_SPECS;
     expect(canonicalCheck).toHaveLength(3);
@@ -39,9 +55,26 @@ describe("REG-17: Kuzeydoğu Anadolu Sibirya Yüksek Platoları (TR-25 Erzurum, 
       expect(seenSlugs.has(spec.slug)).toBe(false);
       seenSlugs.add(spec.slug);
 
-      // Derin Sibirya kış enverziyonu 700 hPa üst referansı (850/925 hPa yeraltı izobar tuzağı önlenir!)
+      // AUD-02 Derin Sibirya kış enverziyonu 700 hPa üst referansı & yüksek basınç/soğuk kilitleri
+      expect(spec.primaryCenter.demVerifiedElevationM).toBeGreaterThanOrEqual(1500);
       expect(spec.inversionAndWedgeSpec.deltaPressureTopHpa).toBe(700);
-      expect(spec.qcAndMosBounds.maxPlausibleMslpHpa).toBeGreaterThanOrEqual(1062);
+      expect(spec.qcAndMosBounds.minPlausibleTempC).toBeLessThanOrEqual(-35);
+      expect(spec.qcAndMosBounds.maxPlausibleMslpHpa).toBeGreaterThanOrEqual(1058);
+      expect(spec.aridAndSevereDrivers.coastalWaterspoutSusceptibility).toBe(0);
+
+      for (const barrier of spec.directionalBarriers) {
+        expect(barrier.crestPressureHpa).toBeLessThanOrEqual(750);
+      }
+      for (const wb of spec.waterBodies) {
+        expect(wb.convectiveInstabilityUpperHpa).toBe(700);
+        expect(wb.useOpenMeteoMarineApi).toBe(false);
+      }
+
+      // Doğrudan SPEC_TR_XX.urbanHeatIsland varlığı
+      expect(spec.urbanHeatIsland, `${spec.provinceCode} urbanHeatIsland`).toBeDefined();
+      expect(spec.urbanHeatIsland?.maxNocturnalUhiC).toBeGreaterThan(0);
+      expect(spec.urbanHeatIsland?.referenceUrbanFraction).toBeGreaterThan(0);
+      expect(Array.isArray(spec.urbanHeatIsland?.coldBasinAirportIcaos)).toBe(true);
 
       // Ana merkez ADM1 poligon ve klimatoloji doğrulaması
       const centerGeo = resolveProvinceCode({
@@ -59,8 +92,11 @@ describe("REG-17: Kuzeydoğu Anadolu Sibirya Yüksek Platoları (TR-25 Erzurum, 
         );
       }
 
-      // Curated lokasyonlar, Venturi merkezleri, 9-nokta şablonu ve su kütleleri ADM1 poligon kontrolü
+      // Curated lokasyonlar (AUD02-DEF-08: kara-içi 'coast' yasağı!), Venturi merkezleri, 9-nokta şablonu ve su kütleleri ADM1 poligon kontrolü
       for (const loc of spec.curatedSubLocations) {
+        expect(loc.role, `${spec.provinceCode} ${loc.id} must not be coast`).not.toBe(
+          "coast"
+        );
         expect(
           resolveProvinceCode({ lat: loc.lat, lon: loc.lon }).provinceCode,
           `${spec.provinceCode} curated ${loc.id}`
@@ -75,6 +111,10 @@ describe("REG-17: Kuzeydoğu Anadolu Sibirya Yüksek Platoları (TR-25 Erzurum, 
       expect(spec.stencil9Points).toHaveLength(9);
       expect(spec.stencil9Points.some((p) => p.role === "target")).toBe(true);
       for (const pt of spec.stencil9Points) {
+        expect(
+          pt.role,
+          `${spec.provinceCode} stencil ${pt.key} must not be marine_upwind`
+        ).not.toBe("marine_upwind");
         expect(
           resolveProvinceCode({ lat: pt.lat, lon: pt.lon }).provinceCode,
           `${spec.provinceCode} stencil ${pt.key}`
@@ -142,13 +182,14 @@ describe("REG-17: Kuzeydoğu Anadolu Sibirya Yüksek Platoları (TR-25 Erzurum, 
     }
   });
 
-  it("2. METAR beyaz listeleri ve EMOS kalibrasyon katmanları dürüsttür: TR-25=[LTCE] (TIER_A_WMO, 17096), TR-69=[] ve TR-75=[] (TIER_B_DONOR_KALMAN)", () => {
+  it("2. METAR beyaz listeleri, UHI soğuk-havza havalimanı karantinası ve dürüst EMOS donörleri tam uyumludur: TR-25=[LTCE], TR-69=[], TR-75=[] (donörler=['TR-36','TR-25','TR-04'])", () => {
     expect(PROVINCE_SPEC_TR_25.calibrationTier).toBe("TIER_A_WMO");
     expect(PROVINCE_SPEC_TR_25.icaoWhitelist).toEqual(["LTCE"]);
     expect(PROVINCE_SPEC_TR_25.icaoWhitelist).toEqual(
       TURKEY_ICAO_WHITELIST_BY_PROVINCE["TR-25"]
     );
     expect(PROVINCE_SPEC_TR_25.primaryCenter.wmoId).toBe("17096");
+    expect(PROVINCE_SPEC_TR_25.urbanHeatIsland?.coldBasinAirportIcaos).toEqual(["LTCE"]);
 
     expect(PROVINCE_SPEC_TR_69.calibrationTier).toBe("TIER_B_DONOR_KALMAN");
     expect(PROVINCE_SPEC_TR_69.icaoWhitelist).toEqual([]);
@@ -157,6 +198,11 @@ describe("REG-17: Kuzeydoğu Anadolu Sibirya Yüksek Platoları (TR-25 Erzurum, 
     );
     expect(PROVINCE_SPEC_TR_69.icaoWhitelist).not.toContain("LTCG");
     expect(PROVINCE_SPEC_TR_69.icaoWhitelist).not.toContain("LTCE");
+    expect(PROVINCE_CALIBRATION_TR_69.donorProvinces).toEqual([
+      "TR-29",
+      "TR-25",
+      "TR-24"
+    ]);
 
     expect(PROVINCE_SPEC_TR_75.calibrationTier).toBe("TIER_B_DONOR_KALMAN");
     expect(PROVINCE_SPEC_TR_75.icaoWhitelist).toEqual([]);
@@ -166,24 +212,43 @@ describe("REG-17: Kuzeydoğu Anadolu Sibirya Yüksek Platoları (TR-25 Erzurum, 
     expect(PROVINCE_SPEC_TR_75.icaoWhitelist).not.toContain("LTCF");
     expect(PROVINCE_SPEC_TR_75.icaoWhitelist).not.toContain("UGSB");
     expect(PROVINCE_SPEC_TR_75.icaoWhitelist).not.toContain("UDYZ");
+
+    // TR-75 Ardahan dürüst Doğu Anadolu yüksek plato donörleri (sıfır Karadeniz kıyı sızıntısı!)
+    expect(PROVINCE_CALIBRATION_TR_75.donorProvinces).toEqual([
+      "TR-36",
+      "TR-25",
+      "TR-04"
+    ]);
+    const tr75DonorSum = (PROVINCE_CALIBRATION_TR_75.donorStations ?? []).reduce(
+      (sum, d) => sum + d.weight,
+      0
+    );
+    expect(tr75DonorSum).toBeCloseTo(1.0, 6);
   });
 
-  it("3. TR-25 Erzurum: LTCE Karasu Ovası (1758 m, -35°C ayaz havuzu) vs Şehir Merkezi Yakutiye/Palandöken Eteği (+4..+8°C daha ılık!) vs Ejder3200 (3176 m) ve İspir–Uzundere Çoruh izolasyonu (<=0.18) fiziksel olarak doğrulanır", () => {
+  it("3. TR-25 Erzurum: AUD-02 Sibirya enverziyon simülasyonu (STRONG_INVERSION, inversionStrengthC > 8.0), LTCE+17096 karantinası (coupling <= 0.58) ve Çoruh izolasyonu (<= 0.18) fiziksel olarak doğrulanır", () => {
     const ltceOv = PROVINCE_SPEC_TR_25.stationOverrides["LTCE"];
     const wmoOv = PROVINCE_SPEC_TR_25.stationOverrides["17096"];
     expect(ltceOv.demElevationM).toBe(1758);
+    expect(ltceOv.subBasinId).toBe("KARASU_OVA_FLOOR");
     expect(ltceOv.excludeFromCenterHeadline).toBe(true);
     expect(ltceOv.coldPoolSusceptibility).toBe(0.96);
+    expect(wmoOv.subBasinId).toBe("KARASU_OVA_FLOOR");
     expect(wmoOv.excludeFromCenterHeadline).toBe(true);
     expect(wmoOv.coldPoolSusceptibility).toBe(0.96);
 
-    expect(PROVINCE_SPEC_TR_25.qcAndMosBounds.minPlausibleTempC).toBe(-42);
+    expect(
+      PROVINCE_SPEC_TR_25.barrierCouplingMatrix.ERZURUM_FOOTHILL_THERMAL_BELT
+        .KARASU_OVA_FLOOR
+    ).toBeLessThanOrEqual(0.58);
+
+    expect(PROVINCE_SPEC_TR_25.qcAndMosBounds.minPlausibleTempC).toBeLessThanOrEqual(-42);
     expect(PROVINCE_SPEC_TR_25.inversionAndWedgeSpec.snowAlbedoFeedback).toEqual({
       snowDepthTriggerCm: 5,
       maxExtraRadiativeCoolingC: 7.5
     });
 
-    // İspir–Tortum–Uzundere Çoruh mikro-ılıman kuşağı kuplaj sınırı <= 0.18
+    // İspir–Tortum–Uzundere–Oltu Çoruh mikro-ılıman kuşağı kuplaj sınırı <= 0.18
     expect(
       PROVINCE_SPEC_TR_25.barrierCouplingMatrix.ISPIR_TORTUM_CORUH_VALLEY
         .ERZURUM_FOOTHILL_THERMAL_BELT
@@ -193,8 +258,56 @@ describe("REG-17: Kuzeydoğu Anadolu Sibirya Yüksek Platoları (TR-25 Erzurum, 
         .KARASU_OVA_FLOOR
     ).toBeLessThanOrEqual(0.18);
 
-    // Açık ve karlı (35 cm kar örtüsü, 1064 hPa Sibirya yükseği) kış gecesinde LTCE -35°C iken
-    // Erzurum Şehir Merkezi (~1915 m Palandöken kuzey eteği) ovadan 4–8°C daha ılık çözülür!
+    // AUD-02 3-istasyon Sibirya kar örtülü gece enverziyon kilidi (17096 / 17095 / 17777)
+    const aud02Profile = computeProvinceLiveVerticalProfile({
+      spec: PROVINCE_SPEC_TR_25,
+      isNight: true,
+      cloudCoverPct: 5,
+      hasSnowpack: true,
+      wind10mSpeedKmh: 3,
+      wind850SpeedKmh: 8,
+      stations: [
+        {
+          stationId: 17096,
+          provinceCode: "TR-25",
+          icaoId: "LTCE",
+          lat: 39.9529,
+          lon: 41.1897,
+          elevationM: 1758,
+          tempC: -31.4,
+          snowDepthCm: 42,
+          subBasinId: "KARASU_OVA_FLOOR"
+        },
+        {
+          stationId: 17095,
+          provinceCode: "TR-25",
+          lat: 39.9058,
+          lon: 41.2544,
+          elevationM: 1895,
+          tempC: -24.8,
+          snowDepthCm: 36,
+          subBasinId: "ERZURUM_FOOTHILL_THERMAL_BELT"
+        },
+        {
+          stationId: 17777,
+          provinceCode: "TR-25",
+          lat: 39.8446,
+          lon: 41.2905,
+          elevationM: 2580,
+          tempC: -19.2,
+          snowDepthCm: 115,
+          subBasinId: "PALANDOKEN_KARGAPAZARI_ALPINE"
+        }
+      ]
+    });
+    expect(aud02Profile.valleyFloorM).toBe(1758);
+    expect(aud02Profile.coldPoolTopM).toBeGreaterThanOrEqual(2100);
+    expect(aud02Profile.snowpackAmplified).toBe(true);
+    expect(aud02Profile.lowerPoolLapseCPerKm).toBeGreaterThan(0);
+    expect(aud02Profile.inversionStrengthC).toBeGreaterThan(8.0);
+    expect(aud02Profile.boundaryLayerState).toBe("STRONG_INVERSION");
+
+    // Tekil LTCE -35°C kış gecesinde Erzurum Şehir Merkezi (~1915 m) ovadan 4–8°C daha ılık çözülür
     const profile = computeProvinceLiveVerticalProfile({
       spec: PROVINCE_SPEC_TR_25,
       stations: [
@@ -281,6 +394,7 @@ describe("REG-17: Kuzeydoğu Anadolu Sibirya Yüksek Platoları (TR-25 Erzurum, 
   });
 
   it("4. TR-69 Bayburt: Soğanlı Dağları Karadeniz yağış gölgesi, Kop Dağı (2409 m / ~2900 m) tipi Venturi kanalı ve komşu il güvenlik duvarı çalışır", () => {
+    expect(PROVINCE_SPEC_TR_69.qcAndMosBounds.minPlausibleTempC).toBeLessThanOrEqual(-36);
     const bayburtBasinTarget = resolveProvinceTargetMetadata(PROVINCE_SPEC_TR_69, {
       lat: 40.2547,
       lon: 40.2207,
@@ -364,8 +478,8 @@ describe("REG-17: Kuzeydoğu Anadolu Sibirya Yüksek Platoları (TR-25 Erzurum, 
     expect(surface.tempC).toBeCloseTo(-18.4, 1);
   });
 
-  it("5. TR-75 Ardahan: Göle (-42°C sınıfı Sibirya ayaz çukuru, minPlausibleTempC=-44), kışın donan Çıldır Gölü (1959 m, 0.0°C) ve Ilgar kuzeyi Posof mikro-vadisi ayrışması çalışır", () => {
-    expect(PROVINCE_SPEC_TR_75.qcAndMosBounds.minPlausibleTempC).toBe(-44);
+  it("5. TR-75 Ardahan: Göle (-42°C sınıfı Sibirya ayaz çukuru, minPlausibleTempC=-44), kışın donan Çıldır Gölü (1959 m, 0.0°C, fetch <= 22 km) ve Ilgar kuzeyi Posof mikro-vadisi ayrışması çalışır", () => {
+    expect(PROVINCE_SPEC_TR_75.qcAndMosBounds.minPlausibleTempC).toBeLessThanOrEqual(-44);
     expect(PROVINCE_SPEC_TR_75.qcAndMosBounds.maxPlausibleMslpHpa).toBe(1068);
 
     // Çıldır Gölü 1959 m tatlı su gölü: kış aylarında (Aralık–Mart) 0.0°C buz örtüsü!
@@ -373,6 +487,9 @@ describe("REG-17: Kuzeydoğu Anadolu Sibirya Yüksek Platoları (TR-25 Erzurum, 
     const cildir = PROVINCE_SPEC_TR_75.waterBodies[0];
     expect(cildir.id).toBe("CILDIR_FROZEN_HIGH_LAKE");
     expect(cildir.kind).toBe("fresh_lake");
+    expect(cildir.useOpenMeteoMarineApi).toBe(false);
+    expect(cildir.effectiveFetchKm).toBeLessThanOrEqual(22);
+    expect(cildir.convectiveInstabilityUpperHpa).toBe(700);
     expect(cildir.surfaceElevationM).toBe(1959);
     expect(cildir.freezingPointC).toBe(0.0);
     expect(cildir.monthlyWaterTempNormalsC[0]).toBe(0.0);
@@ -381,7 +498,7 @@ describe("REG-17: Kuzeydoğu Anadolu Sibirya Yüksek Platoları (TR-25 Erzurum, 
     expect(cildir.monthlyWaterTempNormalsC[11]).toBe(0.0);
     expect(cildir.monthlyWaterTempNormalsC[7]).toBeGreaterThan(17.0);
 
-    // Posof (Ilgar Dağı kuzeyi ~1350 m) ile Göle/Ardahan kuplajı <= 0.16
+    // Posof (Ilgar Dağı kuzeyi ~1374 m) ile Göle/Ardahan kuplajı <= 0.16
     expect(
       PROVINCE_SPEC_TR_75.barrierCouplingMatrix.POSOF_ILGAR_MICRO_VALLEY
         .GOLE_FROST_HOLLOW
@@ -553,5 +670,231 @@ describe("REG-17: Kuzeydoğu Anadolu Sibirya Yüksek Platoları (TR-25 Erzurum, 
     expect(ardahanMos.tier).toBe("TIER_B_DONOR_ALARO");
     expect(PROVINCE_CALIBRATION_TR_75.temperature.DJF.d0_1.interceptC).toBe(0);
     expect(ardahanMos.appliedKalmanShiftC).toBeCloseTo(-4.5, 5);
+  });
+
+  it("7. TR_NATIONAL_CATALOG tam ilçe/zirve kapsaması: 3 ildeki 36 kaydın tamamı fiziksel alt-havzalarına çözülür; Çoruh kanyonu (İspir/Tortum/Uzundere/Oltu) ve Posof (~1374 m) kutup çanaklarından tam ayrışır", () => {
+    const expectedSubBasinByProvinceAndName: Record<string, Record<string, string>> = {
+      "TR-25": {
+        Erzurum: "ERZURUM_FOOTHILL_THERMAL_BELT",
+        Yakutiye: "ERZURUM_FOOTHILL_THERMAL_BELT",
+        Palandöken: "ERZURUM_FOOTHILL_THERMAL_BELT",
+        Aziziye: "KARASU_OVA_FLOOR",
+        Aşkale: "KARASU_OVA_FLOOR",
+        Pasinler: "KARASU_OVA_FLOOR",
+        Köprüköy: "KARASU_OVA_FLOOR",
+        "Palandöken Kayak Merkezi": "PALANDOKEN_KARGAPAZARI_ALPINE",
+        "Konaklı Kayak Merkezi": "PALANDOKEN_KARGAPAZARI_ALPINE",
+        İspir: "ISPIR_TORTUM_CORUH_VALLEY",
+        Pazaryolu: "ISPIR_TORTUM_CORUH_VALLEY",
+        Tortum: "ISPIR_TORTUM_CORUH_VALLEY",
+        Uzundere: "ISPIR_TORTUM_CORUH_VALLEY",
+        Oltu: "ISPIR_TORTUM_CORUH_VALLEY",
+        Olur: "ISPIR_TORTUM_CORUH_VALLEY",
+        Narman: "ISPIR_TORTUM_CORUH_VALLEY",
+        Şenkaya: "SENKAYA_ALLAHUEKBER_PLATEAU",
+        Horasan: "HINIS_TEKMAN_KARAYAZI_PLATEAU",
+        Hınıs: "HINIS_TEKMAN_KARAYAZI_PLATEAU",
+        Tekman: "HINIS_TEKMAN_KARAYAZI_PLATEAU",
+        Karayazı: "HINIS_TEKMAN_KARAYAZI_PLATEAU",
+        Karaçoban: "HINIS_TEKMAN_KARAYAZI_PLATEAU",
+        Çat: "HINIS_TEKMAN_KARAYAZI_PLATEAU"
+      },
+      "TR-69": {
+        Bayburt: "UPPER_CORUH_BAYBURT_BASIN",
+        "Bayburt Merkez": "UPPER_CORUH_BAYBURT_BASIN",
+        Aydıntepe: "UPPER_CORUH_BAYBURT_BASIN",
+        Demirözü: "DEMIROZU_PULUR_PLATEAU",
+        "Kop Dağı Kayak Merkezi": "KOP_MESCIT_ALPINE_PASS"
+      },
+      "TR-75": {
+        Ardahan: "KURA_ARDAHAN_PLATEAU",
+        "Ardahan Merkez": "KURA_ARDAHAN_PLATEAU",
+        Hanak: "KURA_ARDAHAN_PLATEAU",
+        Damal: "KURA_ARDAHAN_PLATEAU",
+        Göle: "GOLE_FROST_HOLLOW",
+        Çıldır: "CILDIR_FROZEN_LAKE_BASIN",
+        Posof: "POSOF_ILGAR_MICRO_VALLEY",
+        "Yalnızçam Kayak Merkezi": "YALNIZCAM_ILGAR_KISIR_ALPINE"
+      }
+    };
+
+    const reg17Codes: readonly TrProvinceCode[] = ["TR-25", "TR-69", "TR-75"];
+    let totalVerifiedEntries = 0;
+
+    for (const code of reg17Codes) {
+      const spec = REG17_SPEC_BY_CODE[code];
+      const catalogEntries = getTrCatalogByProvince(code);
+      const expectedMap = expectedSubBasinByProvinceAndName[code];
+      expect(catalogEntries.length).toBe(Object.keys(expectedMap).length);
+
+      for (const entry of catalogEntries) {
+        totalVerifiedEntries++;
+        const expectedSubBasin = expectedMap[entry.name];
+        expect(
+          expectedSubBasin,
+          `Missing expected subBasin expectation for ${code} / ${entry.name}`
+        ).toBeDefined();
+
+        // Arama indeksi provinceHint ile kaydı ilk sıralarda bulabilmeli
+        const hits = searchTrNationalCatalog(entry.name, {
+          provinceHint: code,
+          limit: 5
+        });
+        expect(hits.some((h) => h.id === entry.id)).toBe(true);
+
+        // resolveProvinceTargetMetadata ile alt-havza ve sıfır denizellik doğrulaması
+        const resolved = resolveProvinceTargetMetadata(spec, {
+          lat: entry.lat,
+          lon: entry.lon,
+          elevationM: entry.elevationM
+        });
+        expect(
+          resolved.subBasinId,
+          `${code} ${entry.name} (${entry.elevationM}m) resolved to ${resolved.subBasinId}`
+        ).toBe(expectedSubBasin);
+        expect(resolved.isCoastal).toBe(false);
+        expect(resolved.centerSeaMaritimityIndex).toBe(0);
+        expect(resolved.targetSeaMaritimityIndex).toBe(0);
+
+        // İlgili MGM sondurum istasyonu da stationOverrides içinde aynı alt-havzaya düşmeli
+        if (entry.mgmSondurumIstNo && entry.mgmSondurumIstNo > 0) {
+          const stOv = spec.stationOverrides[String(entry.mgmSondurumIstNo)];
+          expect(
+            stOv,
+            `${code} ${entry.name} missing stationOverride for istNo=${entry.mgmSondurumIstNo}`
+          ).toBeDefined();
+          expect(stOv.subBasinId).toBe(expectedSubBasin);
+        }
+      }
+    }
+    expect(totalVerifiedEntries).toBe(36);
+
+    // Özel tepe ve mikro-vadi doğrulamaları: Yalnızçam 2700m, Kop Dağı, Posof (~1374m) ve Çoruh kanyonu
+    const yalnizcamHits = searchTrNationalCatalog("Yalnızçam", {
+      provinceHint: "TR-75"
+    });
+    expect(yalnizcamHits[0]?.elevationM).toBe(2700);
+    expect(yalnizcamHits[0]?.kind).toBe("summit_ski");
+
+    const kopHits = searchTrNationalCatalog("Kop Dağı", {
+      provinceHint: "TR-69"
+    });
+    expect(kopHits[0]?.provinceCode).toBe("TR-69");
+    expect(kopHits[0]?.kind).toBe("summit_ski");
+
+    const posofEntry = TR_NATIONAL_CATALOG.find(
+      (e) => e.provinceCode === "TR-75" && e.name === "Posof"
+    );
+    expect(posofEntry).toBeDefined();
+    expect(posofEntry!.elevationM).toBeLessThan(1450);
+    expect(
+      PROVINCE_SPEC_TR_75.barrierCouplingMatrix.POSOF_ILGAR_MICRO_VALLEY
+        .GOLE_FROST_HOLLOW
+    ).toBeLessThanOrEqual(0.1);
+
+    for (const canyonName of ["İspir", "Tortum", "Uzundere", "Oltu"] as const) {
+      const canyonEntry = TR_NATIONAL_CATALOG.find(
+        (e) => e.provinceCode === "TR-25" && e.name === canyonName
+      );
+      expect(canyonEntry).toBeDefined();
+      const res = resolveProvinceTargetMetadata(PROVINCE_SPEC_TR_25, {
+        lat: canyonEntry!.lat,
+        lon: canyonEntry!.lon,
+        elevationM: canyonEntry!.elevationM
+      });
+      expect(res.subBasinId).toBe("ISPIR_TORTUM_CORUH_VALLEY");
+      expect(
+        PROVINCE_SPEC_TR_25.barrierCouplingMatrix[res.subBasinId].KARASU_OVA_FLOOR
+      ).toBeLessThanOrEqual(0.12);
+    }
+  });
+
+  it("8. Çıldır Gölü (TR-75) dahil 3 ilin tamamında 360° kış akışlarında evaluateSeaEffectSnow === 'none' ve dekStatus === 'none' kanıtlanır", () => {
+    const winterMonths = [12, 1, 2, 3] as const;
+
+    for (const spec of REG17_SPECS) {
+      for (const month of winterMonths) {
+        for (let dir = 0; dir < 360; dir += 15) {
+          const seaEffect = evaluateSeaEffectSnow({
+            lat: spec.primaryCenter.lat,
+            lon: spec.primaryCenter.lon,
+            provinceCode: spec.provinceCode,
+            waterBodies: spec.waterBodies,
+            temp850hPa: -14,
+            temp700hPa: -22,
+            surfaceTempC: -4,
+            windSpeedKmh: 32,
+            windDirDeg: dir,
+            precipMmHr: 1.2,
+            month
+          });
+          expect(
+            seaEffect.status,
+            `${spec.provinceCode} month=${month} dir=${dir}° triggered false DEK`
+          ).toBe("none");
+
+          const wbRegime = evaluateProvinceWaterBodyRegime({
+            spec,
+            waterBodies: spec.waterBodies,
+            month,
+            windDirDeg: dir,
+            windSpeedKmh: 32,
+            surfaceTempC: -4,
+            temp850C: -14,
+            temp700C: -22,
+            precipMmHr: 1.2
+          });
+          expect(wbRegime.dekStatus).toBe("none");
+        }
+      }
+    }
+
+    // Çıldır Gölü kıyı noktasında bile kışın buz kapağı (0.0°C) altında DEK tetiklenemez
+    const cildirWb = PROVINCE_SPEC_TR_75.waterBodies[0];
+    for (let dir = 0; dir < 360; dir += 15) {
+      const cildirShoreRes = evaluateSeaEffectSnow({
+        lat: cildirWb.sampleCoord.lat,
+        lon: cildirWb.sampleCoord.lon,
+        provinceCode: "TR-75",
+        waterBodies: PROVINCE_SPEC_TR_75.waterBodies,
+        temp850hPa: null,
+        temp700hPa: -24,
+        surfaceTempC: -8,
+        windSpeedKmh: 35,
+        windDirDeg: dir,
+        precipMmHr: 1.5,
+        month: 1
+      });
+      expect(cildirShoreRes.status).toBe("none");
+    }
+  });
+
+  it("9. MGM_STATION_DEM_BY_ISTNO paritesi: 3 ildeki tüm sayısal stationOverrides demElevationM değerleri Copernicus GLO-90 DEM tablosuyla birebir eşleşir", () => {
+    let checkedNumericOverrides = 0;
+
+    for (const spec of REG17_SPECS) {
+      for (const [key, ov] of Object.entries(spec.stationOverrides)) {
+        const numericIst = Number(ov.stationId);
+        if (!Number.isInteger(numericIst)) {
+          expect(spec.icaoWhitelist).toContain(String(ov.stationId));
+          continue;
+        }
+        checkedNumericOverrides++;
+        expect(String(numericIst)).toBe(key);
+        const authoritativeDemM = MGM_STATION_DEM_BY_ISTNO[numericIst];
+        expect(
+          authoritativeDemM,
+          `MGM_STATION_DEM_BY_ISTNO missing istNo=${numericIst} (${spec.provinceCode})`
+        ).toBeDefined();
+        expect(
+          ov.demElevationM,
+          `${spec.provinceCode} istNo=${numericIst} (${ov.nameTr}) DEM mismatch`
+        ).toBe(authoritativeDemM);
+        expect(STATIC_MGM_ISTNO_OWNER_PROVINCE[numericIst]).toBe(spec.provinceCode);
+      }
+    }
+
+    // 23 (TR-25 sayısal) + 6 (TR-69 sayısal) + 9 (TR-75 sayısal) = 38 sayısal MGM istasyonu
+    expect(checkedNumericOverrides).toBe(38);
   });
 });

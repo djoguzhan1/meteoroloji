@@ -11,14 +11,14 @@ const HYPSO_TR_52 = TR81_HYPSOMETRIC_PROFILES["TR-52"];
  * Key Physical & Synoptic Mechanisms:
  *  1. Ünye – Fatsa – Perşembe (Yason Burnu) – Altınordu – Gülyalı Maritime Belt & `LTCB` Sea-Fill Runway:
  *     Ordu-Giresun Airport (`LTCB` / `17616`) sits directly on an artificial Black Sea island in Gülyalı,
- *     exhibiting pure maritime thermal inertia (`coldPoolSusceptibility: 0.02`).
- *  2. Boztepe – Ulubey – Gürgentepe – Çambaşı Yaylası (1,850–2,000 m) Moderate-Steep Orographic Ramp:
+ *     exhibiting pure maritime thermal inertia (`coldPoolSusceptibility: 0.02`, zero basin frost bias).
+ *  2. Boztepe – Kabadüz (563 m) – Ulubey – Gürgentepe – Çambaşı Yaylası (1,850–2,000 m) Orographic Ramp:
  *     Enhances NW/N Black Sea moisture convergence and DEK snowfall while funneling southerly Melet Valley
  *     Foehn warming (`maxWarmingCapC: 4.1°C`) onto Altınordu and Fatsa.
- *  3. Akkuş (1,285 m) – Gürgentepe (1,260 m) – Aybastı – Mesudiye (1,191 m) Interior Snow & Frost Belt:
+ *  3. Akkuş (1,285 m) – Gürgentepe (1,260 m) – Aybastı – Gölköy – Mesudiye (1,191 m) Interior Snow Belt:
  *     Decoupled from the mild hazelnut coast (`0.12` barrier coupling vs Mesudiye interior).
- *  4. Calibration & METAR Alignment: `TIER_B_DONOR_KALMAN` (`emos-weights/tr-52.ts`) and
- *     `icaoWhitelist: ["LTCB"]` (`lib/metar-verify.ts`).
+ *  4. Calibration, Canopy & METAR Alignment: `TIER_B_DONOR_KALMAN` (`emos-weights/tr-52.ts`),
+ *     `urbanHeatIsland` coastal canopy (`Altınordu`), and `icaoWhitelist: ["LTCB"]` (`lib/metar-verify.ts`).
  */
 export const PROVINCE_SPEC_TR_52: ProvinceSpec = Object.freeze({
   provinceCode: "TR-52",
@@ -99,7 +99,7 @@ export const PROVINCE_SPEC_TR_52: ProvinceSpec = Object.freeze({
     }),
     Object.freeze({
       id: "TR52_BOZTEPE_ULUBEY_MID_RAMP",
-      labelTr: "Boztepe – Ulubey – Kumru – Korgan Orta Orografik Yamaç Rampası",
+      labelTr: "Boztepe – Kabadüz – Ulubey – Kumru – Korgan Orta Orografik Yamaç Rampası",
       polygonOrBbox: Object.freeze({
         minLat: 40.74,
         maxLat: 41.06,
@@ -240,6 +240,42 @@ export const PROVINCE_SPEC_TR_52: ProvinceSpec = Object.freeze({
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.22,
       verticalStratumRole: "mid_slope"
+    }),
+    "18529": Object.freeze({
+      stationId: 18529,
+      nameTr: "İkizce (Yamaç İstasyonu)",
+      lat: 41.0537,
+      lon: 37.0779,
+      demElevationM: 731,
+      subBasinId: "TR52_BOZTEPE_ULUBEY_MID_RAMP",
+      urbanFraction: 0.2,
+      coldPoolSusceptibility: 0.18,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    }),
+    "18523": Object.freeze({
+      stationId: 18523,
+      nameTr: "Aybastı (Perşembe Yaylası Eşiği)",
+      lat: 40.685,
+      lon: 37.3991,
+      demElevationM: 979,
+      subBasinId: "TR52_AKKUS_MESUDIYE_INTERIOR_PLATEAU",
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.36,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
+    }),
+    "18130": Object.freeze({
+      stationId: 18130,
+      nameTr: "Gölköy İç Plato",
+      lat: 40.6883,
+      lon: 37.6186,
+      demElevationM: 1014,
+      subBasinId: "TR52_AKKUS_MESUDIYE_INTERIOR_PLATEAU",
+      urbanFraction: 0.22,
+      coldPoolSusceptibility: 0.38,
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     }),
     "18131": Object.freeze({
       stationId: 18131,
@@ -516,7 +552,13 @@ export const PROVINCE_SPEC_TR_52: ProvinceSpec = Object.freeze({
     minPlausibleMslpHpa: 974,
     maxPlausibleMslpHpa: 1052,
     kalmanTempBiasCapC: 5.5
+  }),
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.1,
+    referenceUrbanFraction: 0.68,
+    coldBasinAirportIcaos: Object.freeze([] as const)
   })
 });
 
+export const SPEC_TR_52: ProvinceSpec = PROVINCE_SPEC_TR_52;
 export default PROVINCE_SPEC_TR_52;

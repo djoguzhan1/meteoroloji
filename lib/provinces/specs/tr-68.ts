@@ -1,5 +1,6 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
 import type { ProvinceSpec } from "../types";
 
 const CLIM_TR_68 = TR81_CLIMATOLOGY_1991_2020["TR-68"];
@@ -15,15 +16,17 @@ export const TR_68_TUZGOLU_HASANDAGI_GRADIENT = Object.freeze({
 });
 
 /**
- * ATMOS v5.0 — Wave 3B (REG-14) Bespoke Microclimate Spec: TR-68 Aksaray
+ * ATMOS v5.0 — Wave 3B/3C (REG-14) Bespoke Microclimate Spec: TR-68 Aksaray
  *
  * Key Physical Mechanisms:
  *  1. Extreme 2,300 m+ Stratovolcanic Vertical Gradient Over 30 km:
- *     Rises abruptly from the hypersaline Tuz Gölü southeastern flat (`~910–965 m`, Eskil–Sultanhanı–Merkez)
- *     through Ihlara–Güzelyurt tuff canyons (`1,520 m`) up to the isolated twin stratovolcanic cone
- *     of **Hasan Dağı (`3,268 m`)**, which captures free-tropospheric W/SW/NW moisture (`1.68x` upslope snow)
- *     while the `965 m` plain below stays arid or dusty.
- *  2. Tuz Gölü SE Dust Plumes, Inverted-V Dry Microbursts & Winter Fog Sink:
+ *     Rises abruptly from the hypersaline Tuz Gölü southeastern flat (`~905–965 m`, Eskil–Sultanhanı–Merkez)
+ *     through Ihlara–Güzelyurt tuff canyons (`1,524 m`) up to the isolated twin stratovolcanic cone
+ *     of **Hasan Dağı (`3,268 m`)**, which captures free-tropospheric W/SW/NW moisture (`1.68x` upslope snow,
+ *     `minPlausibleTempC: -35`, `maxPlausibleMslpHpa: 1056.5`) while the `965 m` plain below stays arid or dusty.
+ *  2. Tuz Gölü Hypersaline Pan (`905 m`), Dust Plumes, Inverted-V Dry Microbursts & Winter Fog Sink:
+ *     Modeled strictly as a shallow closed hypersaline pan (`kind: "alkaline_lake"`, `useOpenMeteoMarineApi: false`,
+ *     `effectiveFetchKm: 18 <= 22`, `coastalWaterspoutSusceptibility: 0`), never triggering false DEK snow.
  *     Bare saline-alkaline steppe soils drive severe spring/summer dust transport (`0.82`) and
  *     inverted-V dry convective gusts (`0.84`), while calm winter anticyclones lock freezing fog
  *     across Eskil–Sultanhanı–Aksaray (`persistentStratusLock.enabled: true`).
@@ -31,7 +34,7 @@ export const TR_68_TUZGOLU_HASANDAGI_GRADIENT = Object.freeze({
  *     Zero constant intercept bias, anchored to `TR-51` Niğde / `TR-42` Konya / `TR-50` Nevşehir
  *     donor simplex weights + 0–72h MGM ALARO 4.5 km mesoscale hook, blocking `LTAZ` & `LTAN`.
  */
-const SPEC_TR_68: ProvinceSpec = {
+const SPEC_TR_68 = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-68",
   plateCode: 68,
   slug: "aksaray",
@@ -65,7 +68,7 @@ const SPEC_TR_68: ProvinceSpec = {
     {
       id: "tr-68-eskil-tuzgolu",
       name: "Eskil – Tuz Gölü Güneydoğu Düzlüğü",
-      role: "coast",
+      role: "plain",
       lat: 38.3086,
       lon: 33.3592,
       elevationM: 915
@@ -135,20 +138,20 @@ const SPEC_TR_68: ProvinceSpec = {
     },
     {
       id: "aksaray_central_plain",
-      labelTr: "Aksaray Merkez (~965m) – Sarıyahşi – Ortaköy Ova & Kuzey Eşik Hattı",
+      labelTr: "Aksaray Merkez (~965m) – Sarıyahşi – Ortaköy – Ağaçören Ova & Kuzey Eşik Hattı",
       polygonOrBbox: {
         minLat: 38.25,
         maxLat: 39.051,
         minLon: 33.78,
         maxLon: 34.22
       },
-      elevationRangeM: [920, 1220],
+      elevationRangeM: [920, 1325],
       defaultZone: "urban_plain",
       defaultUrbanFraction: 0.56
     },
     {
       id: "ihlara_guzelyurt_volcanic_tuff",
-      labelTr: "Ihlara Kanyonu – Güzelyurt – Gülağaç – Ağaçören Volkanik Tüf Platosu",
+      labelTr: "Ihlara Kanyonu – Güzelyurt – Gülağaç Volkanik Tüf Platosu",
       polygonOrBbox: {
         minLat: 38.2,
         maxLat: 38.92,
@@ -205,7 +208,7 @@ const SPEC_TR_68: ProvinceSpec = {
       nameTr: "Aksaray Merkez (965m Ova)",
       lat: 38.3705,
       lon: 33.9987,
-      demElevationM: 965,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17192],
       subBasinId: "aksaray_central_plain",
       urbanFraction: 0.58,
       coldPoolSusceptibility: 0.82,
@@ -216,7 +219,7 @@ const SPEC_TR_68: ProvinceSpec = {
       nameTr: "Eskil (Tuz Gölü Güneydoğu Düzlüğü)",
       lat: 38.3086,
       lon: 33.3592,
-      demElevationM: 985,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18481],
       subBasinId: "tuzgolu_eskil_sultanhani_flat",
       urbanFraction: 0.2,
       coldPoolSusceptibility: 0.9,
@@ -228,7 +231,7 @@ const SPEC_TR_68: ProvinceSpec = {
       nameTr: "Sultanhanı",
       lat: 38.1997,
       lon: 33.5169,
-      demElevationM: 999,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18117],
       subBasinId: "tuzgolu_eskil_sultanhani_flat",
       urbanFraction: 0.22,
       coldPoolSusceptibility: 0.88,
@@ -240,7 +243,7 @@ const SPEC_TR_68: ProvinceSpec = {
       nameTr: "Sarıyahşi",
       lat: 38.9917,
       lon: 33.8497,
-      demElevationM: 925,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18483],
       subBasinId: "aksaray_central_plain",
       urbanFraction: 0.22,
       coldPoolSusceptibility: 0.64,
@@ -252,7 +255,7 @@ const SPEC_TR_68: ProvinceSpec = {
       nameTr: "Ortaköy",
       lat: 38.765,
       lon: 34.0892,
-      demElevationM: 1130,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18118],
       subBasinId: "aksaray_central_plain",
       urbanFraction: 0.34,
       coldPoolSusceptibility: 0.54,
@@ -264,8 +267,8 @@ const SPEC_TR_68: ProvinceSpec = {
       nameTr: "Ağaçören",
       lat: 38.8564,
       lon: 33.9219,
-      demElevationM: 1305,
-      subBasinId: "ihlara_guzelyurt_volcanic_tuff",
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18480],
+      subBasinId: "aksaray_central_plain",
       urbanFraction: 0.18,
       coldPoolSusceptibility: 0.48,
       verticalStratumRole: "mid_slope",
@@ -276,7 +279,7 @@ const SPEC_TR_68: ProvinceSpec = {
       nameTr: "Gülağaç",
       lat: 38.4089,
       lon: 34.3436,
-      demElevationM: 1180,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18482],
       subBasinId: "ihlara_guzelyurt_volcanic_tuff",
       urbanFraction: 0.22,
       coldPoolSusceptibility: 0.56,
@@ -288,7 +291,7 @@ const SPEC_TR_68: ProvinceSpec = {
       nameTr: "Güzelyurt (Ihlara Platosu)",
       lat: 38.2708,
       lon: 34.3722,
-      demElevationM: 1524,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18116],
       subBasinId: "ihlara_guzelyurt_volcanic_tuff",
       urbanFraction: 0.2,
       coldPoolSusceptibility: 0.42,
@@ -300,7 +303,7 @@ const SPEC_TR_68: ProvinceSpec = {
       nameTr: "Hasan Dağı Stratovolkan Kar İstasyonu (2012m)",
       lat: 38.1592,
       lon: 34.1611,
-      demElevationM: 2012,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18889],
       subBasinId: "hasandagi_stratovolcano_cone",
       urbanFraction: 0.02,
       coldPoolSusceptibility: 0.2,
@@ -313,7 +316,39 @@ const SPEC_TR_68: ProvinceSpec = {
     maxPhysicalPeakM: HYPSO_TR_68.maxPhysicalPeakM,
     snowElevationBands: HYPSO_TR_68.bands
   },
-  waterBodies: [],
+  waterBodies: [
+    {
+      id: "tuz_golu_hypersaline_pan",
+      labelTr: "Tuz Gölü (Sığ Hipersalin Kapalı Havza Tavası · 905m)",
+      kind: "alkaline_lake",
+      mgmMarineStationIds: [18481],
+      sampleCoord: { lat: 38.48, lon: 33.38 },
+      useOpenMeteoMarineApi: false,
+      surfaceElevationM: 905,
+      freezingPointC: -14.0,
+      monthlyWaterTempNormalsC: [
+        2.5, 4.0, 8.2, 13.8, 19.2, 24.5,
+        28.0, 28.2, 22.8, 16.0, 9.2, 4.2
+      ],
+      subBasinInfluenceWeights: {
+        tuzgolu_eskil_sultanhani_flat: 0.16,
+        aksaray_central_plain: 0.04,
+        ihlara_guzelyurt_volcanic_tuff: 0.0,
+        hasandagi_stratovolcano_cone: 0.0
+      },
+      onshoreWindSectorDeg: { fromDeg: 285, toDeg: 350 },
+      effectiveFetchKm: 18,
+      convectiveInstabilityUpperHpa: 850,
+      dekWatchDeltaTC: 30.0,
+      dekHeavyDeltaTC: 34.0,
+      seaBreezeSpec: {
+        activeMonths: [6, 9],
+        sectorDeg: { fromDeg: 290, toDeg: 345 },
+        maxInlandPenetrationKm: 8,
+        maxCoolingAmplitudeC: 0.8
+      }
+    }
+  ],
   directionalBarriers: [
     {
       id: "hasandagi_isolated_stratovolcano_cone",
@@ -488,13 +523,18 @@ const SPEC_TR_68: ProvinceSpec = {
     }
   ],
   qcAndMosBounds: {
-    minPlausibleTempC: -29,
+    minPlausibleTempC: -35,
     maxPlausibleTempC: 43,
     minPlausibleMslpHpa: 984,
-    maxPlausibleMslpHpa: 1048,
+    maxPlausibleMslpHpa: 1056.5,
     kalmanTempBiasCapC: 6.2
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 1.9,
+    referenceUrbanFraction: 0.58,
+    coldBasinAirportIcaos: Object.freeze([] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_68: ProvinceSpec = Object.freeze(SPEC_TR_68);
+export const PROVINCE_SPEC_TR_68: ProvinceSpec = SPEC_TR_68;
 export default PROVINCE_SPEC_TR_68;

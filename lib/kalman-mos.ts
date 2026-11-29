@@ -1,5 +1,9 @@
 import { isWithinBursaDomain } from "./bursa-mesh";
-import { parseMetarWxTokens, type MetarNetworkStation } from "./metar-verify";
+import {
+  parseMetarWxTokens,
+  TURKEY_ICAO_WHITELIST_BY_PROVINCE,
+  type MetarNetworkStation
+} from "./metar-verify";
 import {
   computeInverseRmseWeights,
   CORE_MODEL_KEYS,
@@ -8,6 +12,7 @@ import {
   MEDIUM_RANGE_PRIOR_WEIGHTS,
   WMO_PRIOR_WEIGHTS
 } from "./model-registry";
+import { isCanonicalBursaWmoOrigin } from "./provinces/bursa-district-engine";
 import {
   computeRegimeGateFactor,
   evaluateRegimeGateComponents,
@@ -24,6 +29,7 @@ import type {
   KalmanCalibrationSummary,
   LiveVerificationMode,
   LiveVerificationReport,
+  MetarObservation,
   ModelVerificationRow
 } from "./weather-types";
 
@@ -34,8 +40,72 @@ export {
   type TrainingRegimeSummary
 };
 
-export type ProvinceScopedLedgerStationPoint = LedgerStationPoint & {
+export type KalmanStationGateMetadata = {
   stationProvinceCode?: string;
+  provinceCode?: string | null;
+  barrierGroup?: string | null;
+  subBasinId?: string | null;
+  basinCoupling?: number | null;
+};
+
+export type ProvinceScopedLedgerStationPoint = LedgerStationPoint &
+  KalmanStationGateMetadata;
+
+export type KalmanMetarObservation = MetarObservation & KalmanStationGateMetadata;
+
+export type KalmanMetarNetworkStation = Omit<MetarNetworkStation, "station"> & {
+  station: KalmanMetarObservation;
+} & KalmanStationGateMetadata;
+
+export interface KalmanStationGateOptions {
+  targetElevationM?: number;
+  cityElevationM?: number;
+  targetLat?: number;
+  cityLat?: number;
+  targetLon?: number;
+  cityLon?: number;
+  targetProvinceCode?: string | null;
+  provinceCode?: string | null;
+  targetBarrierGroup?: string | null;
+  targetSubBasinId?: string | null;
+  maxElevDiffM?: number;
+  minBasinCoupling?: number;
+  barrierCouplingMatrix?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  coldBasinAirportIcaos?: readonly string[];
+  kalmanTempBiasCapC?: number;
+  localHour?: number;
+  windSpeedKmh?: number | null;
+}
+
+export type KalmanGateableStation = {
+  id?: string;
+  icaoId?: string;
+  stationId?: string | number;
+  elevationM?: number;
+  elevation?: number;
+  elev?: number;
+  distanceKm?: number;
+  windSpeedKmh?: number | null;
+  provinceCode?: string | null;
+  stationProvinceCode?: string | null;
+  barrierGroup?: string | null;
+  subBasinId?: string | null;
+  basinCoupling?: number | null;
+  station?: {
+    id?: string;
+    icaoId?: string;
+    stationId?: string | number;
+    elevationM?: number;
+    elevation?: number;
+    elev?: number;
+    distanceKm?: number;
+    windSpeedKmh?: number | null;
+    provinceCode?: string | null;
+    stationProvinceCode?: string | null;
+    barrierGroup?: string | null;
+    subBasinId?: string | null;
+    basinCoupling?: number | null;
+  };
 };
 
 export type CressmanHourlyObs = {
@@ -97,7 +167,46 @@ export type KalmanMosModel = {
   coldBasinAirportIcaos?: readonly string[];
 };
 
+export const DEFAULT_KALMAN_MAX_ELEV_DIFF_M = 350;
+export const CANONICAL_BURSA_CENTER_MAX_ELEV_DIFF_M = 450;
+export const MIN_KALMAN_BASIN_COUPLING = 0.45;
+export const COLD_BASIN_CALM_WIND_MAX_KMH = 10;
+export const COLD_BASIN_RADIATIVE_DAMPING_FACTOR = 0.2;
+
 const DEFAULT_COLD_BASIN_AIRPORT_ICAOS = ["LTBR"] as const;
+
+export const NATIONAL_COLD_BASIN_AIRPORT_ICAOS = Object.freeze([
+  "LTBR",
+  "LTCE",
+  "LTCF",
+  "LTAR",
+  "LTAU",
+  "LTAC",
+  "LTBY",
+  "LTCA",
+  "LTAL",
+  "LTAN",
+  "LTAZ",
+  "LTFC"
+] as const);
+
+const ICAO_TO_PROVINCE_CODE: ReadonlyMap<string, string> = (() => {
+  const map = new Map<string, string>();
+  for (const [provCode, icaos] of Object.entries(TURKEY_ICAO_WHITELIST_BY_PROVINCE)) {
+    for (const icao of icaos) {
+      map.set(icao.trim().toUpperCase(), provCode.trim().toUpperCase());
+    }
+  }
+  return map;
+})();
+
+const FOREIGN_BORDER_ICAO_REGEX = /^(UG|UD|LG|LB|OS|OR|OI)[A-Z]{2}$/;
+
+/**
+ * Private sidecar map recording calm radiative cold-basin runway frost damping [0.20..1.0]
+ * per hourly Cressman slot without altering the public `CressmanHourlyObs` object shape.
+ */
+const hourlyColdBasinDampingMap = new WeakMap<CressmanHourlyObs, number>();
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -120,22 +229,265 @@ function haversineKmLocal(lat1: number, lon1: number, lat2: number, lon2: number
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
 }
 
-function filterLedgerByProvince(
-  ledgerStationHistory: ProvinceScopedLedgerStationPoint[] | undefined,
-  provinceCode: string | undefined
-): ProvinceScopedLedgerStationPoint[] | undefined {
-  if (!ledgerStationHistory || !provinceCode) return ledgerStationHistory;
-  const targetCode = provinceCode.trim();
-  if (!targetCode) return ledgerStationHistory;
-  return ledgerStationHistory.filter((pt) => {
-    if (
-      typeof pt.stationProvinceCode === "string" &&
-      pt.stationProvinceCode.trim().length > 0
-    ) {
-      return pt.stationProvinceCode.trim() === targetCode;
+function normalizeNonEmptyUpper(val: string | null | undefined): string | null {
+  if (typeof val !== "string") return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed.toUpperCase() : null;
+}
+
+function extractStationIcaoToken(item: KalmanGateableStation): string | null {
+  const raw =
+    item.icaoId ??
+    item.station?.icaoId ??
+    (typeof item.stationId === "string" ? item.stationId : undefined) ??
+    (typeof item.station?.stationId === "string" ? item.station.stationId : undefined) ??
+    item.id ??
+    item.station?.id;
+  if (typeof raw !== "string") return null;
+  const upper = raw.trim().toUpperCase();
+  if (!upper) return null;
+  if (upper.startsWith("ICAO_") && upper.length === 9) {
+    return upper.slice(5);
+  }
+  return upper;
+}
+
+function resolveStationProvinceCode(
+  item: KalmanGateableStation,
+  targetProvinceUpper: string | null
+): string | null {
+  const explicit =
+    normalizeNonEmptyUpper(item.provinceCode) ??
+    normalizeNonEmptyUpper(item.stationProvinceCode) ??
+    normalizeNonEmptyUpper(item.station?.provinceCode) ??
+    normalizeNonEmptyUpper(item.station?.stationProvinceCode);
+  if (explicit) return explicit;
+
+  const icao = extractStationIcaoToken(item);
+  if (!icao) return null;
+
+  const mapped = ICAO_TO_PROVINCE_CODE.get(icao);
+  if (mapped) return mapped;
+
+  if (
+    targetProvinceUpper &&
+    targetProvinceUpper.startsWith("TR-") &&
+    FOREIGN_BORDER_ICAO_REGEX.test(icao)
+  ) {
+    return "FOREIGN";
+  }
+  return null;
+}
+
+function resolveStationElevationM(item: KalmanGateableStation): number | null {
+  const candidates = [
+    item.elevationM,
+    item.station?.elevationM,
+    item.elevation,
+    item.station?.elevation,
+    item.elev,
+    item.station?.elev
+  ];
+  for (const c of candidates) {
+    if (typeof c === "number" && Number.isFinite(c)) return c;
+  }
+  return null;
+}
+
+function resolveStationBarrierGroup(item: KalmanGateableStation): string | null {
+  return (
+    normalizeNonEmptyUpper(item.barrierGroup) ??
+    normalizeNonEmptyUpper(item.station?.barrierGroup)
+  );
+}
+
+function resolveStationSubBasinId(item: KalmanGateableStation): string | null {
+  const raw = item.subBasinId ?? item.station?.subBasinId;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function resolveStationBasinCoupling(
+  item: KalmanGateableStation,
+  opts?: KalmanStationGateOptions
+): number | null {
+  const direct = item.basinCoupling ?? item.station?.basinCoupling;
+  if (typeof direct === "number" && Number.isFinite(direct)) {
+    return direct;
+  }
+  if (opts?.barrierCouplingMatrix && opts.targetSubBasinId) {
+    const stBasin = resolveStationSubBasinId(item);
+    if (stBasin) {
+      const row = opts.barrierCouplingMatrix[opts.targetSubBasinId];
+      const matrixVal = row?.[stBasin];
+      if (typeof matrixVal === "number" && Number.isFinite(matrixVal)) {
+        return matrixVal;
+      }
     }
-    return true;
-  });
+  }
+  return null;
+}
+
+function resolveStationDistanceKm(
+  item: KalmanGateableStation,
+  opts?: KalmanStationGateOptions
+): number | null {
+  const direct = item.distanceKm ?? item.station?.distanceKm;
+  if (typeof direct === "number" && Number.isFinite(direct)) {
+    return direct;
+  }
+  const tLat = opts?.targetLat ?? opts?.cityLat;
+  const tLon = opts?.targetLon ?? opts?.cityLon;
+  const itemAny = item as { lat?: number; lon?: number; station?: { lat?: number; lon?: number } };
+  const sLat = itemAny.lat ?? itemAny.station?.lat;
+  const sLon = itemAny.lon ?? itemAny.station?.lon;
+  if (
+    typeof tLat === "number" &&
+    Number.isFinite(tLat) &&
+    typeof tLon === "number" &&
+    Number.isFinite(tLon) &&
+    typeof sLat === "number" &&
+    Number.isFinite(sLat) &&
+    typeof sLon === "number" &&
+    Number.isFinite(sLon)
+  ) {
+    return haversineKmLocal(tLat, tLon, sLat, sLon);
+  }
+  return null;
+}
+
+/**
+ * Evaluates the 3-Gate National METAR / Station -> District Kalman Firewall weight [0..1]:
+ *  - Gate 1 (Province Border Lock): `station.provinceCode !== targetProvinceCode` -> `0`
+ *  - Gate 2 (Vertical Elevation Lock `|Δz| <= maxElevDiffM` [default 350 m] + Cold-Basin Airport `0.20x` Shield)
+ *  - Gate 3 (Barrier / Sub-Basin Coupling `C_basin >= 0.45` & `barrierGroup` equality) -> `0` on mismatch
+ */
+export function computeKalmanStationGateWeight(
+  station: KalmanGateableStation,
+  opts?: KalmanStationGateOptions
+): number {
+  const targetProvince = normalizeNonEmptyUpper(
+    opts?.targetProvinceCode ?? opts?.provinceCode
+  );
+  if (targetProvince !== null) {
+    const stProvince = resolveStationProvinceCode(station, targetProvince);
+    if (stProvince !== null && stProvince !== targetProvince) {
+      return 0;
+    }
+  }
+
+  const targetElevM = opts?.targetElevationM ?? opts?.cityElevationM;
+  const stationElevM = resolveStationElevationM(station);
+  const maxElevDiffM =
+    typeof opts?.maxElevDiffM === "number" &&
+    Number.isFinite(opts.maxElevDiffM) &&
+    opts.maxElevDiffM >= 0
+      ? opts.maxElevDiffM
+      : DEFAULT_KALMAN_MAX_ELEV_DIFF_M;
+
+  if (
+    typeof targetElevM === "number" &&
+    Number.isFinite(targetElevM) &&
+    stationElevM !== null &&
+    Math.abs(stationElevM - targetElevM) > maxElevDiffM
+  ) {
+    return 0;
+  }
+
+  const minCoupling =
+    typeof opts?.minBasinCoupling === "number" && Number.isFinite(opts.minBasinCoupling)
+      ? opts.minBasinCoupling
+      : MIN_KALMAN_BASIN_COUPLING;
+
+  const targetBarrier = normalizeNonEmptyUpper(opts?.targetBarrierGroup);
+  const stationBarrier = resolveStationBarrierGroup(station);
+  if (
+    targetBarrier !== null &&
+    stationBarrier !== null &&
+    stationBarrier !== targetBarrier
+  ) {
+    return 0;
+  }
+
+  const basinCoupling = resolveStationBasinCoupling(station, opts);
+  if (basinCoupling !== null && basinCoupling < minCoupling) {
+    return 0;
+  }
+
+  let weight = basinCoupling !== null ? clamp(basinCoupling, minCoupling, 1.0) : 1.0;
+
+  const icao = extractStationIcaoToken(station);
+  if (icao) {
+    const activeColdBasinSet = new Set(
+      (opts?.coldBasinAirportIcaos ?? NATIONAL_COLD_BASIN_AIRPORT_ICAOS)
+        .map((id) => id.trim().toUpperCase())
+        .filter(Boolean)
+    );
+    if (activeColdBasinSet.has(icao)) {
+      const distKm = resolveStationDistanceKm(station, opts);
+      const elevAboveRunwayM =
+        typeof targetElevM === "number" &&
+        Number.isFinite(targetElevM) &&
+        stationElevM !== null
+          ? targetElevM - stationElevM
+          : 0;
+      const isSeparatedUrbanOrSlope =
+        (distKm !== null && distKm > 6) || elevAboveRunwayM > 60;
+
+      const windKmh =
+        opts?.windSpeedKmh !== undefined
+          ? opts.windSpeedKmh
+          : (station.windSpeedKmh ?? station.station?.windSpeedKmh ?? null);
+      const isCalmWind = windKmh !== null && Number.isFinite(windKmh) && windKmh < COLD_BASIN_CALM_WIND_MAX_KMH;
+      const isRadiativeCoolingHour =
+        opts?.localHour === undefined
+          ? true
+          : ((opts.localHour % 24) + 24) % 24 >= 18 ||
+            ((opts.localHour % 24) + 24) % 24 <= 9;
+
+      if (isSeparatedUrbanOrSlope && isCalmWind && isRadiativeCoolingHour) {
+        weight *= COLD_BASIN_RADIATIVE_DAMPING_FACTOR;
+      }
+    }
+  }
+
+  return weight;
+}
+
+/**
+ * Filters a station or METAR network list through the 3 hard compatibility gates
+ * (Province Border Lock, `|Δz| <= maxElevDiffM` [default 350 m], and Barrier/Basin Coupling >= 0.45).
+ */
+export function filterCompatibleKalmanStations<T extends KalmanGateableStation>(
+  stations: readonly T[],
+  opts?: KalmanStationGateOptions
+): T[];
+export function filterCompatibleKalmanStations<T extends KalmanGateableStation>(
+  params: KalmanStationGateOptions & { stations: readonly T[] }
+): T[];
+export function filterCompatibleKalmanStations<T extends KalmanGateableStation>(
+  stationsOrParams:
+    | readonly T[]
+    | (KalmanStationGateOptions & { stations: readonly T[] }),
+  maybeOpts?: KalmanStationGateOptions
+): T[] {
+  const stations: readonly T[] = Array.isArray(stationsOrParams)
+    ? stationsOrParams
+    : (stationsOrParams as KalmanStationGateOptions & { stations: readonly T[] }).stations;
+  const opts: KalmanStationGateOptions | undefined = Array.isArray(stationsOrParams)
+    ? maybeOpts
+    : (stationsOrParams as KalmanStationGateOptions);
+
+  if (!stations || stations.length === 0) return [];
+
+  const gateCheckOpts: KalmanStationGateOptions = {
+    ...opts,
+    // Hard gate pass checks Gates 1, 2a (|Δz| <= maxElevDiffM), and 3; soft 0.20x damping is applied in weighting
+    windSpeedKmh: null
+  };
+
+  return stations.filter((st) => computeKalmanStationGateWeight(st, gateCheckOpts) > 0);
 }
 
 /**
@@ -161,7 +513,7 @@ function filterRobustErrors(
  * Cressman / IDW + canlı atmosferik lapse rate düzeltmeli saatlik şehir gözlem serisi üretir.
  */
 export function buildCressmanMetarTimeline(
-  network: MetarNetworkStation[],
+  network: KalmanMetarNetworkStation[],
   cityElevationM: number,
   envLapseRateCPerM: number,
   cityLat?: number,
@@ -170,8 +522,15 @@ export function buildCressmanMetarTimeline(
   timezone?: string,
   utcOffsetSeconds = 10800,
   options?: {
-    provinceCode?: string;
+    provinceCode?: string | null;
+    targetProvinceCode?: string | null;
+    targetBarrierGroup?: string | null;
+    targetSubBasinId?: string | null;
+    maxElevDiffM?: number;
+    minBasinCoupling?: number;
+    barrierCouplingMatrix?: Readonly<Record<string, Readonly<Record<string, number>>>>;
     coldBasinAirportIcaos?: readonly string[];
+    isCanonicalBursaCenter?: boolean;
   }
 ): Map<string, CressmanHourlyObs> {
   const isBursaOvaTarget =
@@ -183,16 +542,56 @@ export function buildCressmanMetarTimeline(
   const safeLapse = clamp(envLapseRateCPerM, -0.0098, 0.004);
   const tzResolver = createFastZonedTimeResolver(timezone, utcOffsetSeconds);
 
-  const scopedLedger = filterLedgerByProvince(
-    ledgerStationHistory,
-    options?.provinceCode
-  );
+  const effectiveTargetProvince =
+    options?.targetProvinceCode ?? options?.provinceCode ?? undefined;
+  const resolvedCanonicalBursaCenter =
+    options?.isCanonicalBursaCenter === true ||
+    (options?.isCanonicalBursaCenter === undefined &&
+      cityLat !== undefined &&
+      cityLon !== undefined &&
+      isWithinBursaDomain(cityLat, cityLon) &&
+      isCanonicalBursaWmoOrigin({
+        lat: cityLat,
+        lon: cityLon,
+        elevation: cityElevationM
+      }));
+  // Zero-drift lock for canonical `bursa-tr` (WMO 17116, `isCanonicalBursaCenter === true`) and legacy 3-arg calls:
+  // preserve 450 m window when `options?.maxElevDiffM === undefined`; enforce strict 350 m for Bursa districts & 80 provinces.
+  const defaultMaxElevDiffM =
+    options === undefined || resolvedCanonicalBursaCenter
+      ? CANONICAL_BURSA_CENTER_MAX_ELEV_DIFF_M
+      : DEFAULT_KALMAN_MAX_ELEV_DIFF_M;
+  const effectiveMaxElevDiffM =
+    typeof options?.maxElevDiffM === "number" &&
+    Number.isFinite(options.maxElevDiffM) &&
+    options.maxElevDiffM >= 0
+      ? options.maxElevDiffM
+      : defaultMaxElevDiffM;
+
+  const gateBaseOpts: KalmanStationGateOptions = {
+    targetElevationM: cityElevationM,
+    targetLat: cityLat,
+    targetLon: cityLon,
+    targetProvinceCode: effectiveTargetProvince,
+    targetBarrierGroup: options?.targetBarrierGroup,
+    targetSubBasinId: options?.targetSubBasinId,
+    maxElevDiffM: effectiveMaxElevDiffM,
+    minBasinCoupling: options?.minBasinCoupling,
+    barrierCouplingMatrix: options?.barrierCouplingMatrix
+  };
+
+  const scopedLedger = ledgerStationHistory
+    ? filterCompatibleKalmanStations(ledgerStationHistory, gateBaseOpts)
+    : undefined;
+  const compatibleNetwork = filterCompatibleKalmanStations(network, gateBaseOpts);
+
   const hasExplicitColdBasinIcaos = options?.coldBasinAirportIcaos !== undefined;
   const coldBasinIcaoSet = new Set(
-    (options?.coldBasinAirportIcaos ?? DEFAULT_COLD_BASIN_AIRPORT_ICAOS)
+    (options?.coldBasinAirportIcaos ?? NATIONAL_COLD_BASIN_AIRPORT_ICAOS)
       .map((id) => id.trim().toUpperCase())
       .filter(Boolean)
   );
+  const legacyLtbrSet = new Set(DEFAULT_COLD_BASIN_AIRPORT_ICAOS);
 
   type StationSample = {
     weight: number;
@@ -203,6 +602,7 @@ export function buildCressmanMetarTimeline(
     press: number | null;
     windKmh: number | null;
     wxFlags: ReturnType<typeof parseMetarWxTokens>;
+    isCalmColdBasinTrap: boolean;
   };
 
   const bucket = new Map<string, Map<string, StationSample>>();
@@ -213,14 +613,20 @@ export function buildCressmanMetarTimeline(
       const distKm = Math.max(0.5, haversineKmLocal(cityLat, cityLon, pt.lat, pt.lon));
       if (distKm > 48) continue;
       const elevDiffToCity = cityElevationM - pt.elevationM;
-      if (Math.abs(elevDiffToCity) > 450) continue;
+      if (Math.abs(elevDiffToCity) > effectiveMaxElevDiffM) continue;
+
+      const couplingScale = computeKalmanStationGateWeight(pt, {
+        ...gateBaseOpts,
+        windSpeedKmh: null
+      });
+      if (couplingScale <= 0) continue;
 
       const tempElevDelta = safeLapse * elevDiffToCity;
       const dewElevDelta =
         Math.max(-0.0028, Math.min(0.0015, safeLapse * 0.35)) * elevDiffToCity;
       const elevPenalty = 1 + Math.abs(elevDiffToCity) / 220;
       const isEastBasin = isBursaOvaTarget && pt.lon >= 29.38;
-      const barrierFactor = isEastBasin ? 0.18 : 3.2;
+      const barrierFactor = (isEastBasin ? 0.18 : 3.2) * couplingScale;
       const stationWeight = barrierFactor / ((distKm * distKm + 8 * 8) * elevPenalty);
 
       const perStation = bucket.get(pt.utcHourKey) ?? new Map<string, StationSample>();
@@ -232,33 +638,46 @@ export function buildCressmanMetarTimeline(
         dewCity: pt.dewPointC !== null ? pt.dewPointC + dewElevDelta : null,
         press: pt.pressureMslHpa,
         windKmh: pt.windSpeedKmh,
-        wxFlags: parseMetarWxTokens(pt.hasPrecip ? "RA" : "")
+        wxFlags: parseMetarWxTokens(pt.hasPrecip ? "RA" : ""),
+        isCalmColdBasinTrap: false
       });
       bucket.set(pt.utcHourKey, perStation);
     }
   }
 
-  for (const net of network) {
+  for (const net of compatibleNetwork) {
     const elevDiffToCity = cityElevationM - net.station.elevationM;
+    if (Math.abs(elevDiffToCity) > effectiveMaxElevDiffM) continue;
+
+    const couplingScale = computeKalmanStationGateWeight(net, {
+      ...gateBaseOpts,
+      windSpeedKmh: null
+    });
+    if (couplingScale <= 0) continue;
+
     const tempElevDelta = safeLapse * elevDiffToCity;
     const dewElevDelta = Math.max(-0.0028, Math.min(0.0015, safeLapse * 0.35)) * elevDiffToCity;
 
     const distKm = Math.max(1, net.station.distanceKm);
     const elevPenalty = 1 + Math.abs(elevDiffToCity) / 280;
     const icaoUpper = net.station.icaoId.trim().toUpperCase();
-    const isColdBasinTrap =
-      coldBasinIcaoSet.has(icaoUpper) &&
-      (icaoUpper === "LTBR" && !hasExplicitColdBasinIcaos
-        ? isBursaOvaTarget
-        : net.station.distanceKm >= 6 || hasLocalLedger || network.length > 1);
-    const barrierFactor = isColdBasinTrap
+
+    // Preserve 100% bit-identical legacy LTBR path when coldBasinAirportIcaos is not explicitly passed
+    const isLegacyLtbrPath = icaoUpper === "LTBR" && !hasExplicitColdBasinIcaos;
+    const isSeparatedUrbanOrSlope =
+      net.station.distanceKm > 6 || elevDiffToCity > 60;
+    const isNationalColdBasinCandidate =
+      !isLegacyLtbrPath && coldBasinIcaoSet.has(icaoUpper) && isSeparatedUrbanOrSlope;
+
+    const legacyIsColdBasinTrap =
+      isLegacyLtbrPath && legacyLtbrSet.has(icaoUpper) && isBursaOvaTarget;
+    const legacyBarrierFactor = legacyIsColdBasinTrap
       ? hasLocalLedger
         ? 0.05
-        : network.length > 1
+        : compatibleNetwork.length > 1
           ? 0.22
           : 1.0
       : 1.0;
-    const stationWeight = barrierFactor / ((distKm * distKm + 14 * 14) * elevPenalty);
 
     for (const ob of net.history) {
       const obsMs = ob.obsTime * 1000;
@@ -275,22 +694,68 @@ export function buildCressmanMetarTimeline(
       }
 
       const localH = tzResolver.epochMsToLocalParts(roundedMs).hour;
-      const isNightOb = localH >= 18 || localH <= 8;
-      const coldBasinUnbias =
-        isColdBasinTrap && (isBursaOvaTarget || net.station.distanceKm >= 6)
-          ? computeRuralBasinToUrbanOffsetC(
-              0.04,
-              0.96,
-              0.85,
-              {
-                isNight: isNightOb,
-                localHour: localH,
-                cloudCoverPct: ob.wxString?.includes("OVC") ? 90 : 25,
-                ambientWindSpeedKt: typeof ob.wspd === "number" ? ob.wspd : 4
-              },
-              typeof ob.wspd === "number" ? ob.wspd : null
-            )
-          : 0;
+      const windKmh =
+        typeof ob.wspd === "number" && Number.isFinite(ob.wspd)
+          ? ob.wspd * 1.852
+          : null;
+
+      let stationWeight: number;
+      let coldBasinUnbias = 0;
+      let isCalmColdBasinTrap = false;
+
+      if (isLegacyLtbrPath) {
+        const isNightOb = localH >= 18 || localH <= 8;
+        stationWeight =
+          (legacyBarrierFactor * couplingScale) /
+          ((distKm * distKm + 14 * 14) * elevPenalty);
+        coldBasinUnbias =
+          legacyIsColdBasinTrap && (isBursaOvaTarget || net.station.distanceKm >= 6)
+            ? computeRuralBasinToUrbanOffsetC(
+                0.04,
+                0.96,
+                0.85,
+                {
+                  isNight: isNightOb,
+                  localHour: localH,
+                  cloudCoverPct: ob.wxString?.includes("OVC") ? 90 : 25,
+                  ambientWindSpeedKt: typeof ob.wspd === "number" ? ob.wspd : 4
+                },
+                typeof ob.wspd === "number" ? ob.wspd : null
+              )
+            : 0;
+      } else if (isNationalColdBasinCandidate) {
+        const isCalmOb = windKmh === null || windKmh < COLD_BASIN_CALM_WIND_MAX_KMH;
+        const isRadiativeHour = localH >= 18 || localH <= 9;
+        const obBarrierFactor = isCalmOb
+          ? hasLocalLedger
+            ? 0.05
+            : COLD_BASIN_RADIATIVE_DAMPING_FACTOR
+          : hasLocalLedger
+            ? 0.2
+            : 1.0;
+        stationWeight =
+          (obBarrierFactor * couplingScale) /
+          ((distKm * distKm + 14 * 14) * elevPenalty);
+        isCalmColdBasinTrap = isCalmOb;
+        coldBasinUnbias =
+          isCalmOb || isRadiativeHour
+            ? computeRuralBasinToUrbanOffsetC(
+                0.04,
+                0.96,
+                0.85,
+                {
+                  isNight: isRadiativeHour,
+                  localHour: localH,
+                  cloudCoverPct: ob.wxString?.includes("OVC") ? 90 : 25,
+                  ambientWindSpeedKt: typeof ob.wspd === "number" ? ob.wspd : 4
+                },
+                typeof ob.wspd === "number" ? ob.wspd : null
+              )
+            : 0;
+      } else {
+        stationWeight = couplingScale / ((distKm * distKm + 14 * 14) * elevPenalty);
+      }
+
       const tempCity =
         typeof ob.temp === "number" && Number.isFinite(ob.temp)
           ? ob.temp + tempElevDelta + coldBasinUnbias
@@ -305,10 +770,6 @@ export function buildCressmanMetarTimeline(
           : typeof ob.altim === "number" && Number.isFinite(latestOrNull(ob.altim))
             ? ob.altim!
             : null;
-      const windKmh =
-        typeof ob.wspd === "number" && Number.isFinite(ob.wspd)
-          ? ob.wspd * 1.852
-          : null;
 
       perStation.set(net.station.icaoId, {
         weight: stationWeight,
@@ -318,7 +779,8 @@ export function buildCressmanMetarTimeline(
         dewCity,
         press,
         windKmh,
-        wxFlags: parseMetarWxTokens(ob.wxString)
+        wxFlags: parseMetarWxTokens(ob.wxString),
+        isCalmColdBasinTrap
       });
       bucket.set(utcKey, perStation);
     }
@@ -328,6 +790,8 @@ export function buildCressmanMetarTimeline(
   for (const [utcKey, stMap] of bucket.entries()) {
     let tNum = 0,
       tDen = 0;
+    let nonTrapTempWeight = 0,
+      calmTrapTempWeight = 0;
     let tdNum = 0,
       tdDen = 0;
     let pNum = 0,
@@ -344,6 +808,11 @@ export function buildCressmanMetarTimeline(
       if (s.tempCity !== null) {
         tNum += s.tempCity * s.weight;
         tDen += s.weight;
+        if (s.isCalmColdBasinTrap) {
+          calmTrapTempWeight += s.weight;
+        } else {
+          nonTrapTempWeight += s.weight;
+        }
       }
       if (s.dewCity !== null) {
         tdNum += s.dewCity * s.weight;
@@ -365,7 +834,7 @@ export function buildCressmanMetarTimeline(
       }
     }
 
-    out.set(utcKey, {
+    const obsEntry: CressmanHourlyObs = {
       utcKey,
       obsTimeMs: latestMs,
       tempC: tDen > 0 ? tNum / tDen : null,
@@ -375,7 +844,16 @@ export function buildCressmanMetarTimeline(
       hasPrecip: nearStationCount > 0 ? nearRain : null,
       isThunderstorm: nearStorm,
       stationCount: stMap.size
-    });
+    };
+
+    if (calmTrapTempWeight > 0 && tDen > 0) {
+      const slotDamping =
+        (nonTrapTempWeight + COLD_BASIN_RADIATIVE_DAMPING_FACTOR * calmTrapTempWeight) /
+        tDen;
+      hourlyColdBasinDampingMap.set(obsEntry, slotDamping);
+    }
+
+    out.set(utcKey, obsEntry);
   }
 
   return out;
@@ -485,7 +963,7 @@ function summarizeTrainingRegime({
   modelHourlyUtc: Record<string, Array<number | null> | undefined> | null;
   utcTimeIndex: Map<string, number>;
   timeline: Map<string, CressmanHourlyObs>;
-  network: MetarNetworkStation[];
+  network: KalmanMetarNetworkStation[];
   scopedLedger: ProvinceScopedLedgerStationPoint[] | undefined;
   nowUtcMs: number;
 }): TrainingRegimeSummary {
@@ -635,13 +1113,14 @@ function summarizeTrainingRegime({
 }
 
 /**
- * ATMOS v5.0 / ARC-04 — 8-Model Rejim-Korumalı Kalman + Diurnal-Phase MOS Eğitim Motoru:
- * - Son 48-72 saatlik il-sınır kilitli MGM İstasyon Defteri + çoklu-istasyon METAR ağına karşı
- *   8 modelin bias & UBRMSE'sini çıkarır.
- * - Bölgesel havalimanı çanak tuzağı koruması (`coldBasinAirportIcaos`) ve bölgesel bias tavanı
- *   (`kalmanTempBiasCapC`, örn. Doğu Anadolu kar çanaklarında 10.0°C) uygular.
- * - Sinoptik eğitim özeti S_0 (`trainingRegimeSummary`) kaydederek cephesel hava kütlesi
- *   değişimlerinde eski rejim yanlılığının taşınmasını engeller.
+ * ATMOS v5.0 / FİZİK-08 — 8-Model Rejim-Korumalı Kalman + Diurnal-Phase MOS Eğitim Motoru:
+ * - 3-Kapılı METAR/İstasyon -> İlçe Güvenlik Duvarı:
+ *   1) İl Sınırı Kilidi (`targetProvinceCode` / `provinceCode`)
+ *   2) Dikey Rakım Farkı Kilidi (`|Δz| <= maxElevDiffM`, varsayılan `350 m`) + Soğuk Çanak Meydan Kalkanı (`0.20x`)
+ *   3) Bariyer / Alt-Havza Kuplaj Kapısı (`targetBarrierGroup` & `basinCoupling >= 0.45`)
+ * - Bursa `100 m` Izgara Kalkanı (`isCanonicalBursaCenter` & `modelGridElevationM`):
+ *   İlçe modunda (`Çekirge 550 m`, `Osmangazi 205 m`, `Mudanya 15 m`) çift-irtifa düzeltme hatasını sıfırlar,
+ *   kanonik `bursa-tr` (`40.2308, 29.0133, 100 m`) davranışını bit-özdeş korur.
  */
 export function trainKalmanMos({
   network,
@@ -657,10 +1136,18 @@ export function trainKalmanMos({
   ensembleMembers = 0,
   ledgerStationHistory,
   provinceCode,
+  targetProvinceCode,
+  targetBarrierGroup,
+  targetSubBasinId,
+  maxElevDiffM,
+  minBasinCoupling = MIN_KALMAN_BASIN_COUPLING,
+  barrierCouplingMatrix,
   kalmanTempBiasCapC = 4.5,
-  coldBasinAirportIcaos
+  coldBasinAirportIcaos,
+  isCanonicalBursaCenter,
+  modelGridElevationM
 }: {
-  network: MetarNetworkStation[];
+  network: KalmanMetarNetworkStation[];
   cityElevationM: number;
   cityLat?: number;
   cityLon?: number;
@@ -673,51 +1160,95 @@ export function trainKalmanMos({
   ensembleMembers?: number;
   ledgerStationHistory?: ProvinceScopedLedgerStationPoint[];
   provinceCode?: string;
+  targetProvinceCode?: string | null;
+  targetBarrierGroup?: string | null;
+  targetSubBasinId?: string | null;
+  maxElevDiffM?: number;
+  minBasinCoupling?: number;
+  barrierCouplingMatrix?: Readonly<Record<string, Readonly<Record<string, number>>>>;
   kalmanTempBiasCapC?: number;
   coldBasinAirportIcaos?: readonly string[];
+  isCanonicalBursaCenter?: boolean;
+  modelGridElevationM?: number | null;
 }): KalmanMosModel {
   const safeLapse = clamp(envLapseRateCPerM, -0.0098, 0.004);
   const tzResolver = createFastZonedTimeResolver(timezone, utcOffsetSeconds);
 
+  const rawProvinceCode = targetProvinceCode ?? provinceCode;
   const normalizedProvinceCode =
-    typeof provinceCode === "string" && provinceCode.trim().length > 0
-      ? provinceCode.trim()
+    typeof rawProvinceCode === "string" && rawProvinceCode.trim().length > 0
+      ? rawProvinceCode.trim()
       : undefined;
 
-  // Strict province border lock: zero cross-province station leakage!
-  const scopedLedgerHistory = filterLedgerByProvince(
-    ledgerStationHistory,
-    normalizedProvinceCode
-  );
+  const isCanonicalBursaTarget =
+    isCanonicalBursaCenter === true ||
+    (isCanonicalBursaCenter === undefined &&
+      cityLat !== undefined &&
+      cityLon !== undefined &&
+      isWithinBursaDomain(cityLat, cityLon) &&
+      isCanonicalBursaWmoOrigin({
+        lat: cityLat,
+        lon: cityLon,
+        elevation: cityElevationM
+      }));
+
+  const effectiveMaxElevDiffM =
+    typeof maxElevDiffM === "number" &&
+    Number.isFinite(maxElevDiffM) &&
+    maxElevDiffM >= 0
+      ? maxElevDiffM
+      : isCanonicalBursaTarget
+        ? CANONICAL_BURSA_CENTER_MAX_ELEV_DIFF_M
+        : DEFAULT_KALMAN_MAX_ELEV_DIFF_M;
+
+  const gateOpts: KalmanStationGateOptions = {
+    targetElevationM: cityElevationM,
+    targetLat: cityLat,
+    targetLon: cityLon,
+    targetProvinceCode: normalizedProvinceCode,
+    targetBarrierGroup,
+    targetSubBasinId,
+    maxElevDiffM: effectiveMaxElevDiffM,
+    minBasinCoupling,
+    barrierCouplingMatrix
+  };
+
+  // 3-Gate Firewall on both persistent MGM ledger & live METAR network
+  const scopedLedgerHistory = ledgerStationHistory
+    ? filterCompatibleKalmanStations(ledgerStationHistory, gateOpts)
+    : undefined;
+  const compatibleNetwork = filterCompatibleKalmanStations(network, gateOpts);
 
   const effectiveColdBasinIcaos =
     coldBasinAirportIcaos ?? DEFAULT_COLD_BASIN_AIRPORT_ICAOS;
   const hasExplicitColdBasinIcaos = coldBasinAirportIcaos !== undefined;
   const coldBasinIcaoSet = new Set(
-    effectiveColdBasinIcaos.map((id) => id.trim().toUpperCase()).filter(Boolean)
+    (coldBasinAirportIcaos ?? NATIONAL_COLD_BASIN_AIRPORT_ICAOS)
+      .map((id) => id.trim().toUpperCase())
+      .filter(Boolean)
   );
 
   const effectiveTempBiasCapC =
     typeof kalmanTempBiasCapC === "number" &&
     Number.isFinite(kalmanTempBiasCapC) &&
-    kalmanTempBiasCapC > 0
-      ? clamp(kalmanTempBiasCapC, 1.0, 15.0)
+    kalmanTempBiasCapC >= 0
+      ? clamp(kalmanTempBiasCapC, 0, 15.0)
       : 4.5;
   const isDeepContinentalCap = effectiveTempBiasCapC > 4.5;
   const capScale = effectiveTempBiasCapC / 4.5;
   const robustErrorHardLimitC = isDeepContinentalCap ? effectiveTempBiasCapC + 2.5 : 6.5;
   const transientBiasCapC = isDeepContinentalCap
     ? Number((2.8 * capScale).toFixed(4))
-    : 2.8;
+    : Math.min(2.8, effectiveTempBiasCapC);
   const diurnalBiasCapC = isDeepContinentalCap
     ? Number((2.5 * capScale).toFixed(4))
-    : 2.5;
+    : Math.min(2.5, effectiveTempBiasCapC);
   const persistentShrinkN0 = isDeepContinentalCap ? 2.5 : 5.0;
   const tempEwmaLambda = isDeepContinentalCap ? 0.93 : 0.86;
   const tempEwmaShrinkN0 = isDeepContinentalCap ? 2.0 : 3.0;
 
   const timeline = buildCressmanMetarTimeline(
-    network,
+    compatibleNetwork,
     cityElevationM,
     safeLapse,
     cityLat,
@@ -727,17 +1258,46 @@ export function trainKalmanMos({
     utcOffsetSeconds,
     {
       provinceCode: normalizedProvinceCode,
-      coldBasinAirportIcaos
+      targetProvinceCode: normalizedProvinceCode,
+      targetBarrierGroup,
+      targetSubBasinId,
+      maxElevDiffM,
+      minBasinCoupling,
+      barrierCouplingMatrix,
+      coldBasinAirportIcaos,
+      isCanonicalBursaCenter: isCanonicalBursaTarget
     }
   );
 
-  const isBursaWmo100mGrid =
-    cityLat !== undefined &&
-    cityLon !== undefined &&
-    isWithinBursaDomain(cityLat, cityLon) &&
-    Math.hypot((cityLat - 40.2308) * 111.32, (cityLon - 29.0133) * 85.0) <= 34 &&
-    cityElevationM <= 750;
-  const modelGridElevAdjustC = isBursaWmo100mGrid ? safeLapse * (100 - cityElevationM) : 0;
+  // Bursa 100 m WMO Grid Shield:
+  //  1. Explicit `modelGridElevationM` (finite number) -> use directly
+  //  2. Explicit `isCanonicalBursaCenter === false` -> local district grid (`gridElevM = cityElevationM`, zero fake 100 m shift)
+  //  3. `isCanonicalBursaCenter === true` OR legacy parameterless canonical `bursa-tr` (`d_17116 <= 3.5 km` & `|z - 100| <= 35 m`) -> 100 m WMO grid
+  const resolvedCanonicalBursa100mGrid =
+    isCanonicalBursaCenter === true ||
+    (isCanonicalBursaCenter === undefined &&
+      cityLat !== undefined &&
+      cityLon !== undefined &&
+      isWithinBursaDomain(cityLat, cityLon) &&
+      isCanonicalBursaWmoOrigin({
+        lat: cityLat,
+        lon: cityLon,
+        elevation: cityElevationM
+      }));
+
+  const effectiveModelGridElevationM =
+    typeof modelGridElevationM === "number" && Number.isFinite(modelGridElevationM)
+      ? modelGridElevationM
+      : isCanonicalBursaCenter === false
+        ? cityElevationM
+        : resolvedCanonicalBursa100mGrid
+          ? 100
+          : cityElevationM;
+
+  const modelGridElevAdjustC =
+    effectiveModelGridElevationM === cityElevationM && !resolvedCanonicalBursa100mGrid
+      ? 0
+      : safeLapse * (effectiveModelGridElevationM - cityElevationM);
 
   const biases = {} as Record<CoreModelKey, ModelBiasProfile>;
   for (const k of CORE_MODEL_KEYS) biases[k] = emptyBiasProfile();
@@ -774,6 +1334,7 @@ export function trainKalmanMos({
 
       const obsTempForModel =
         obs.tempC !== null ? obs.tempC + modelGridElevAdjustC : null;
+      const slotColdBasinDamping = hourlyColdBasinDampingMap.get(obs) ?? 1.0;
 
       for (const mKey of CORE_MODEL_KEYS) {
         const apiId = CORE_MODEL_META[mKey].apiModel;
@@ -784,15 +1345,25 @@ export function trainKalmanMos({
         const mPrecip = modelHourlyUtc[`precipitation_${apiId}`]?.[idx];
 
         if (obsTempForModel !== null && typeof mTemp === "number" && Number.isFinite(mTemp)) {
+          const rawErr = mTemp - obsTempForModel;
+          const dampedErr =
+            slotColdBasinDamping < 1.0 && rawErr > 0
+              ? rawErr * slotColdBasinDamping
+              : rawErr;
           tSamples[mKey].push({
-            err: mTemp - obsTempForModel,
+            err: dampedErr,
             ageHours: Math.max(0, ageHours),
             bin
           });
         }
         if (obs.dewPointC !== null && typeof mDew === "number" && Number.isFinite(mDew)) {
+          const rawDewErr = mDew - obs.dewPointC;
+          const dampedDewErr =
+            slotColdBasinDamping < 1.0 && rawDewErr > 0
+              ? rawDewErr * slotColdBasinDamping
+              : rawDewErr;
           tdSamples[mKey].push({
-            err: mDew - obs.dewPointC,
+            err: dampedDewErr,
             ageHours: Math.max(0, ageHours),
             bin
           });
@@ -830,7 +1401,7 @@ export function trainKalmanMos({
     modelHourlyUtc,
     utcTimeIndex,
     timeline,
-    network,
+    network: compatibleNetwork,
     scopedLedger: scopedLedgerHistory,
     nowUtcMs
   });
@@ -840,7 +1411,8 @@ export function trainKalmanMos({
   );
   const hasMgmMeshCalibration = uniqueLedgerStations.length > 0 && matchedHours >= 6;
   const hasLiveCalibration =
-    (network.length > 0 || uniqueLedgerStations.length > 0) && matchedHours >= 6;
+    (compatibleNetwork.length > 0 || uniqueLedgerStations.length > 0) &&
+    matchedHours >= 6;
 
   const tempUbRmses: Partial<Record<CoreModelKey, number | null>> = {};
   const tempRmses: Partial<Record<CoreModelKey, number | null>> = {};
@@ -1083,13 +1655,17 @@ export function trainKalmanMos({
     )
   };
 
-  // Select primary METAR station (preferring non-cold-basin-trap station when an explicit cold-basin airport list is given)
-  const firstStation = network[0]?.station ?? null;
+  // Select primary METAR station from 3-gate compatible network (preferring non-cold-basin-trap station when available)
+  const firstStation = compatibleNetwork[0]?.station ?? null;
+  const isFirstStationLegacyLtbr =
+    firstStation !== null &&
+    firstStation.icaoId.trim().toUpperCase() === "LTBR" &&
+    !hasExplicitColdBasinIcaos;
   const primary =
-    hasExplicitColdBasinIcaos &&
     firstStation &&
+    !isFirstStationLegacyLtbr &&
     coldBasinIcaoSet.has(firstStation.icaoId.trim().toUpperCase())
-      ? (network.find(
+      ? (compatibleNetwork.find(
           (n) =>
             !coldBasinIcaoSet.has(n.station.icaoId.trim().toUpperCase()) &&
             n.station.distanceKm <= 45 &&
@@ -1111,35 +1687,46 @@ export function trainKalmanMos({
     primaryStationDistKm: 999
   };
 
-  if (primary && primary.distanceKm <= 55 && primary.ageMinutes <= 65) {
+  if (
+    primary &&
+    primary.distanceKm <= 55 &&
+    primary.ageMinutes <= 65 &&
+    Math.abs(cityElevationM - primary.elevationM) <= effectiveMaxElevDiffM
+  ) {
     const elevDiff = cityElevationM - primary.elevationM;
     const tempElevDelta = safeLapse * elevDiff;
     const dewElevDelta =
       Math.max(-0.0028, Math.min(0.0015, safeLapse * 0.35)) * elevDiff;
 
     const primaryIcaoUpper = primary.icaoId.trim().toUpperCase();
-    const isPrimaryExplicitTrap =
-      hasExplicitColdBasinIcaos &&
+    const isLegacyPrimaryLtbr =
+      primaryIcaoUpper === "LTBR" && !hasExplicitColdBasinIcaos;
+    const isPrimaryColdBasinTrap =
+      !isLegacyPrimaryLtbr &&
       coldBasinIcaoSet.has(primaryIcaoUpper) &&
-      primary.distanceKm >= 6;
+      (primary.distanceKm > 6 || elevDiff > 60);
+    const isPrimaryCalm =
+      primary.windSpeedKmh === null ||
+      primary.windSpeedKmh < COLD_BASIN_CALM_WIND_MAX_KMH;
 
     const nowLocalHour = tzResolver.epochMsToLocalParts(nowUtcMs).hour;
-    const isNightNow = nowLocalHour >= 18 || nowLocalHour <= 8;
-    const primaryBasinUnbias = isPrimaryExplicitTrap
-      ? computeRuralBasinToUrbanOffsetC(
-          0.04,
-          0.96,
-          0.85,
-          {
-            isNight: isNightNow,
-            localHour: nowLocalHour,
-            cloudCoverPct: primary.wxString?.includes("OVC") ? 90 : 25,
-            ambientWindSpeedKt:
-              primary.windSpeedKmh !== null ? primary.windSpeedKmh / 1.852 : 4
-          },
-          primary.windSpeedKmh !== null ? primary.windSpeedKmh / 1.852 : null
-        )
-      : 0;
+    const isRadiativeNow = nowLocalHour >= 18 || nowLocalHour <= 9;
+    const primaryBasinUnbias =
+      isPrimaryColdBasinTrap && (isPrimaryCalm || isRadiativeNow || hasExplicitColdBasinIcaos)
+        ? computeRuralBasinToUrbanOffsetC(
+            0.04,
+            0.96,
+            0.85,
+            {
+              isNight: isRadiativeNow,
+              localHour: nowLocalHour,
+              cloudCoverPct: primary.wxString?.includes("OVC") ? 90 : 25,
+              ambientWindSpeedKt:
+                primary.windSpeedKmh !== null ? primary.windSpeedKmh / 1.852 : 4
+            },
+            primary.windSpeedKmh !== null ? primary.windSpeedKmh / 1.852 : null
+          )
+        : 0;
 
     const obsT =
       primary.tempC !== null
@@ -1160,8 +1747,13 @@ export function trainKalmanMos({
       0,
       0.76
     );
-    const kTemp =
-      isPrimaryExplicitTrap && hasMgmMeshCalibration ? rawKTemp * 0.15 : rawKTemp;
+    const kTemp = isPrimaryColdBasinTrap
+      ? hasMgmMeshCalibration
+        ? rawKTemp * 0.15
+        : isPrimaryCalm
+          ? rawKTemp * COLD_BASIN_RADIATIVE_DAMPING_FACTOR
+          : rawKTemp
+      : rawKTemp;
 
     const sigmaObsP = Math.hypot(0.25, primary.distanceKm * 0.008, primary.ageMinutes * 0.006);
     const kPress = clamp(1.0 / (1.0 + sigmaObsP * sigmaObsP), 0, 0.84);
@@ -1224,7 +1816,10 @@ export function trainKalmanMos({
   });
 
   const combinedStationIds = Array.from(
-    new Set([...uniqueLedgerStations, ...network.map((n) => n.station.icaoId)])
+    new Set([
+      ...uniqueLedgerStations,
+      ...compatibleNetwork.map((n) => n.station.icaoId)
+    ])
   );
 
   const summary: KalmanCalibrationSummary = {
@@ -1252,7 +1847,7 @@ export function trainKalmanMos({
   const report: LiveVerificationReport = {
     mode,
     station: primary,
-    stations: network.map((n) => n.station),
+    stations: compatibleNetwork.map((n) => n.station),
     matchedHours,
     winners: {
       temperature: hasLiveCalibration ? findWinner(tempUbRmses) : null,
@@ -1307,7 +1902,8 @@ export function blendKalmanCorrectedScalar({
   localHour,
   fallback,
   ensembleP50 = null,
-  targetSynopticContext
+  targetSynopticContext,
+  kalmanTempBiasCapC
 }: {
   snapshot: HybridModelSnapshot;
   mos: KalmanMosModel;
@@ -1317,6 +1913,7 @@ export function blendKalmanCorrectedScalar({
   fallback: number;
   ensembleP50?: number | null;
   targetSynopticContext?: TargetSynopticContext | null;
+  kalmanTempBiasCapC?: number;
 }): number {
   const weightDomain = param === "dewPoint" ? "temperature" : param;
   const baseWeights = getLeadTimeWeights(
@@ -1362,14 +1959,21 @@ export function blendKalmanCorrectedScalar({
     }
   }
 
+  const rawCapOption =
+    typeof kalmanTempBiasCapC === "number" &&
+    Number.isFinite(kalmanTempBiasCapC) &&
+    kalmanTempBiasCapC >= 0
+      ? kalmanTempBiasCapC
+      : mos.kalmanTempBiasCapC;
   const mosBiasCapC =
-    typeof mos.kalmanTempBiasCapC === "number" &&
-    Number.isFinite(mos.kalmanTempBiasCapC) &&
-    mos.kalmanTempBiasCapC > 0
-      ? mos.kalmanTempBiasCapC
+    typeof rawCapOption === "number" && Number.isFinite(rawCapOption) && rawCapOption >= 0
+      ? clamp(rawCapOption, 0, 15.0)
       : 4.5;
-  const ensShiftCapC = mosBiasCapC <= 4.5 ? 3.5 : mosBiasCapC * (3.5 / 4.5);
-  const anchorTempCapC = mosBiasCapC <= 4.5 ? 4.5 : mosBiasCapC;
+  const ensShiftCapC = Math.min(
+    mosBiasCapC,
+    mosBiasCapC <= 4.5 ? 3.5 : mosBiasCapC * (3.5 / 4.5)
+  );
+  const anchorTempCapC = mosBiasCapC;
 
   const bin = Math.min(3, Math.max(0, Math.floor((((localHour % 24) + 24) % 24) / 6)));
   const persistDecay = Math.exp(-Math.max(0, leadHour) / 60);
@@ -1400,7 +2004,12 @@ export function blendKalmanCorrectedScalar({
             biasRemoveC: rawBiasRemove
           })
         : 1.0;
-      corr = rawVal - rawBiasRemove * regimeGate;
+      const cappedBiasRemove = clamp(
+        rawBiasRemove * regimeGate,
+        -mosBiasCapC,
+        mosBiasCapC
+      );
+      corr = rawVal - cappedBiasRemove;
     } else if (param === "dewPoint") {
       const rawDewBiasRemove = b.dewKalmanBiasC * dewDecay;
       const regimeGate = hasSynopticGate
@@ -1436,8 +2045,10 @@ export function blendKalmanCorrectedScalar({
     den += c.w;
   }
 
+  const rawWeightedMean = den > 0 ? rawNum / den : fallback;
+  let uncalibratedTempRef = rawWeightedMean;
   let fused = den > 0 ? num / den : fallback;
-  const meanKalmanShift = den > 0 ? fused - rawNum / den : 0;
+  const meanKalmanShift = den > 0 ? fused - rawWeightedMean : 0;
 
   if (
     ensembleP50 !== null &&
@@ -1449,6 +2060,7 @@ export function blendKalmanCorrectedScalar({
     const biasAlignedEnsP50 =
       ensembleP50 + clamp(meanKalmanShift, -ensShiftCapC, ensShiftCapC);
     fused = fused * (1 - ensWeight) + biasAlignedEnsP50 * ensWeight;
+    uncalibratedTempRef = rawWeightedMean * (1 - ensWeight) + ensembleP50 * ensWeight;
   }
 
   if (mos.anchor.active && leadHour >= 0 && leadHour <= 6) {
@@ -1476,6 +2088,14 @@ export function blendKalmanCorrectedScalar({
       const innovation = clamp(mos.anchor.windObsKmh - fused, -18, 22);
       fused = Math.max(0, fused + innovation * mos.anchor.windKalmanGain * anchorDecay);
     }
+  }
+
+  if (
+    param === "temperature" &&
+    den > 0 &&
+    Math.abs(fused - uncalibratedTempRef) > mosBiasCapC
+  ) {
+    fused = clamp(fused, uncalibratedTempRef - mosBiasCapC, uncalibratedTempRef + mosBiasCapC);
   }
 
   return param === "wind" ? Math.max(0, fused) : fused;

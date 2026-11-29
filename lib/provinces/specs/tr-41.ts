@@ -15,7 +15,7 @@ export const TR_41_CALIBRATION_ANCHOR_META = Object.freeze({
   blockedNeighborIcaos: ["LTFJ", "LTBR", "LTBA", "LTFM"] as const
 });
 
-export const PROVINCE_SPEC_TR_41: ProvinceSpec = Object.freeze<ProvinceSpec>({
+export const SPEC_TR_41: ProvinceSpec = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-41",
   plateCode: 41,
   slug: "kocaeli",
@@ -121,7 +121,7 @@ export const PROVINCE_SPEC_TR_41: ProvinceSpec = Object.freeze<ProvinceSpec>({
     },
     {
       id: "samanli_kartepe_alpine",
-      labelTr: "Samanlı Dağları – Yuvacık – Kartepe (1602m) Dikey Kar Duvarı",
+      labelTr: "Samanlı Dağları – Yuvacık – Kartepe (1602m–1640m) Dikey Kar Duvarı",
       polygonOrBbox: {
         minLat: 40.54,
         maxLat: 40.7,
@@ -178,9 +178,22 @@ export const PROVINCE_SPEC_TR_41: ProvinceSpec = Object.freeze<ProvinceSpec>({
       lon: 30.0948,
       demElevationM: 70,
       subBasinId: "izmit_sapanca_trench",
-      urbanFraction: 0.34,
-      coldPoolSusceptibility: 0.58,
-      verticalStratumRole: "basin_floor"
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.76,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    LTBQ: {
+      stationId: "LTBQ",
+      nameTr: "Kocaeli Cengiz Topel Havalimanı (LTBQ / Kartepe–Sapanca Soğuk Oluğu)",
+      lat: 40.7332,
+      lon: 30.0948,
+      demElevationM: 70,
+      subBasinId: "izmit_sapanca_trench",
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.76,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "17067": {
       stationId: 17067,
@@ -213,7 +226,8 @@ export const PROVINCE_SPEC_TR_41: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "gebze_dilovasi_plateau",
       urbanFraction: 0.85,
       coldPoolSusceptibility: 0.2,
-      verticalStratumRole: "mid_slope"
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     },
     "19115": {
       stationId: 19115,
@@ -224,7 +238,8 @@ export const PROVINCE_SPEC_TR_41: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "gebze_dilovasi_plateau",
       urbanFraction: 0.86,
       coldPoolSusceptibility: 0.18,
-      verticalStratumRole: "mid_slope"
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: true
     },
     "18104": {
       stationId: 18104,
@@ -235,7 +250,8 @@ export const PROVINCE_SPEC_TR_41: ProvinceSpec = Object.freeze<ProvinceSpec>({
       subBasinId: "kandira_black_sea_shelf",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.34,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "18801": {
       stationId: 18801,
@@ -481,7 +497,13 @@ export const PROVINCE_SPEC_TR_41: ProvinceSpec = Object.freeze<ProvinceSpec>({
     minPlausibleMslpHpa: 972,
     maxPlausibleMslpHpa: 1052,
     kalmanTempBiasCapC: 4.8
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.8,
+    referenceUrbanFraction: 0.82,
+    coldBasinAirportIcaos: Object.freeze(["LTBQ"] as const)
+  })
 });
 
+export const PROVINCE_SPEC_TR_41: ProvinceSpec = SPEC_TR_41;
 export default PROVINCE_SPEC_TR_41;

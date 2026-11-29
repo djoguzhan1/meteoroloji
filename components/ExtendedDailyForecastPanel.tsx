@@ -14,6 +14,7 @@ import {
   ChevronUp,
   GitBranch,
   Layers,
+  MapPin,
   Mountain,
   ShieldCheck,
   Snowflake,
@@ -21,7 +22,7 @@ import {
   Wind,
   Zap
 } from "lucide-react";
-import { formatSubseasonalWeekNoteTr } from "@/lib/extended-horizon";
+import { useWeatherData } from "@/context/WeatherContext";
 import { atmosUiSfx } from "@/lib/ui-sfx";
 import {
   convertTempValue,
@@ -35,14 +36,25 @@ import {
 } from "@/lib/weather-client";
 import type {
   DailyPoint,
+  ElevationSnowBand,
+  GeoLocation,
   HourlyPoint,
+  PrecipPhase,
   SubseasonalOutlookBundle,
+  SubseasonalWeekSummary,
   UnitSystem
 } from "@/lib/weather-types";
 import AnimatedWeatherIcon from "./AnimatedWeatherIcon";
 
-type DailyHorizonTab = "7d" | "15d" | "30d";
-type SubseasonalSubView = "regime" | "snow";
+export type DailyHorizonTab = "7d" | "15d" | "30d";
+export type SubseasonalSubView = "regime" | "snow";
+
+export type DailyPointWithSnowAliases = DailyPoint & {
+  snowfallSum?: number;
+  airSnowCmSum?: number;
+  snowLineMinM?: number | null;
+  airSnowProbMaxPct?: number;
+};
 
 const MONTH_ABBR_TR = [
   "Oca",
@@ -58,6 +70,14 @@ const MONTH_ABBR_TR = [
   "Kas",
   "Ara"
 ] as const;
+
+function useOptionalWeatherData() {
+  try {
+    return useWeatherData();
+  } catch {
+    return null;
+  }
+}
 
 function formatShortDateTr(dateYmd: string): string {
   const m = Number(dateYmd.slice(5, 7)) - 1;
@@ -77,8 +97,14 @@ function formatSnowCorridorRange(
   p90Cm: number | null | undefined,
   unit: UnitSystem
 ): string {
-  const lo = p50Cm !== null && p50Cm !== undefined && Number.isFinite(p50Cm) ? Math.max(0, p50Cm) : 0;
-  const hi = p90Cm !== null && p90Cm !== undefined && Number.isFinite(p90Cm) ? Math.max(lo, p90Cm) : lo;
+  const lo =
+    p50Cm !== null && p50Cm !== undefined && Number.isFinite(p50Cm)
+      ? Math.max(0, p50Cm)
+      : 0;
+  const hi =
+    p90Cm !== null && p90Cm !== undefined && Number.isFinite(p90Cm)
+      ? Math.max(lo, p90Cm)
+      : lo;
   if (hi <= 0) {
     return formatSnowDepth(0, unit);
   }
@@ -88,8 +114,254 @@ function formatSnowCorridorRange(
   return `${formatSnowDepth(lo, unit, { showUnit: false })}–${formatSnowDepth(hi, unit)}`;
 }
 
+function isBursaLocationIdentity(loc: {
+  id?: string | null;
+  name?: string | null;
+  provinceCode?: string | null;
+  admin1?: string | null;
+}): boolean {
+  const pc = loc.provinceCode?.trim().toUpperCase();
+  if (pc && pc.length > 0) return pc === "TR-16";
+  if (loc.id?.trim().toLowerCase().startsWith("bursa-")) return true;
+  if (loc.admin1?.includes("WMO 17116")) return true;
+  const n = (loc.name ?? "").trim().toLocaleLowerCase("tr-TR");
+  return n === "bursa" || n.startsWith("bursa ") || n === "uludağ" || n.startsWith("uludağ ");
+}
+
+export interface ExtendedLocationDisplayMeta {
+  placeLabel: string | null;
+  fullLabel: string | null;
+  elevationM: number | undefined;
+  isBursa: boolean;
+}
+
+export function resolveExtendedLocationMeta(params: {
+  location?: Partial<GeoLocation> | null;
+  locationName?: string;
+  districtName?: string;
+  provinceCode?: string;
+  baseElevationM?: number;
+  unit: UnitSystem;
+}): ExtendedLocationDisplayMeta {
+  const { location, locationName, districtName, provinceCode, baseElevationM, unit } = params;
+  const rawName = (locationName ?? location?.name ?? "").trim();
+  const rawDist = (districtName ?? location?.district ?? "").trim();
+  const elevM =
+    baseElevationM !== undefined && Number.isFinite(baseElevationM)
+      ? baseElevationM
+      : location?.elevation !== undefined && Number.isFinite(location.elevation)
+        ? location.elevation
+        : undefined;
+
+  const isBursa = isBursaLocationIdentity({
+    id: location?.id,
+    name: rawName,
+    provinceCode: provinceCode ?? location?.provinceCode,
+    admin1: location?.admin1
+  });
+
+  let placeLabel = rawName || null;
+  if (rawDist) {
+    const lowerName = rawName.toLocaleLowerCase("tr-TR");
+    const lowerDist = rawDist.toLocaleLowerCase("tr-TR");
+    if (!placeLabel) {
+      placeLabel = rawDist;
+    } else if (lowerName !== lowerDist && !lowerName.includes(lowerDist)) {
+      placeLabel = `${rawName} · ${rawDist}`;
+    }
+  }
+
+  const fullLabel = placeLabel
+    ? elevM !== undefined
+      ? `${placeLabel} (${formatElevation(elevM, unit)})`
+      : placeLabel
+    : null;
+
+  return {
+    placeLabel,
+    fullLabel,
+    elevationM: elevM,
+    isBursa
+  };
+}
+
+export function sanitizeExtendedLocationText(
+  text: string | undefined | null,
+  meta: ExtendedLocationDisplayMeta
+): string {
+  if (!text) return "";
+  if (meta.isBursa || !meta.placeLabel) return text;
+  const targetFull = meta.fullLabel ?? meta.placeLabel;
+  return text
+    .replace(/\bBursa\s*Merkez\s*\([^)]*\)/gi, targetFull)
+    .replace(/\bWMO\s*17116\b/gi, targetFull)
+    .replace(/\b17116\s*·\s*Ova\b/gi, targetFull)
+    .replace(
+      /\bUludağ(?:\s+Oteller\s*\/?\s*Zirve|\s+Zirve)?\b/gi,
+      `${meta.placeLabel} Yüksek Kuşak`
+    )
+    .replace(/\bBursa\b/gi, meta.placeLabel);
+}
+
+/**
+ * Alt-mevsimsel (16–30. gün) hafta özetini seçili birim sistemine (`metric` / `imperial`) ve
+ * aktif il/ilçe kimliğine göre biçimlendirir; sabit `"Bursa"` / `"WMO 17116"` / `"Uludağ"` sızıntısını temizler.
+ */
+export function formatLocalizedSubseasonalWeekNoteTr(
+  wk: SubseasonalWeekSummary,
+  unit: UnitSystem,
+  meta: ExtendedLocationDisplayMeta
+): string {
+  const cleanedRaw = sanitizeExtendedLocationText(wk.summaryNoteTr, meta);
+  if (unit === "metric" && cleanedRaw) {
+    return cleanedRaw;
+  }
+
+  if (cleanedRaw && cleanedRaw.includes("°C")) {
+    return cleanedRaw.replace(
+      /([+-]?\d+(?:\.\d+)?)\s*°C/g,
+      (_full, rawNumStr: string) => {
+        const parsed = Number(rawNumStr);
+        const deltaC =
+          Math.abs(parsed - wk.meanAnomalyC) < 0.05 ? wk.meanAnomalyC : parsed;
+        return formatTempDelta(deltaC, unit, {
+          decimals: 1,
+          signed: true,
+          showUnit: true
+        });
+      }
+    );
+  }
+
+  const anomLabel = formatTempDelta(wk.meanAnomalyC, unit, {
+    decimals: 1,
+    signed: true,
+    showUnit: true
+  });
+  if (wk.meanAnomalyC >= 1.8) {
+    return `Mevsim normallerinin ortalama ${anomLabel} üzerinde ılık hava kütlesi olasılığı önde; ~${wk.wetDaysExpected} yağışlı gün sinyali.`;
+  }
+  if (wk.meanAnomalyC <= -1.8) {
+    return `Mevsim normallerinin ${anomLabel} altında serin/soğuk salınım sinyali; ~${wk.wetDaysExpected} yağışlı gün olasılığı.`;
+  }
+  return `Sıcaklıklar mevsim normalleri bandında (${anomLabel} sapma); dönemde ~${wk.wetDaysExpected} gün yağış geçişi bekleniyor.`;
+}
+
+export interface DailySnowParityDiagnostics {
+  isDryDay: boolean;
+  isSnowyDay: boolean;
+  precipSweMm: number;
+  airSnowCm: number;
+  groundSnowCm: number;
+  roadSnowCm: number;
+  snowpackDepthCm: number;
+  snowProbMaxPct: number;
+  minSnowLineM: number | null;
+  showSnowLine: boolean;
+  effectiveWeatherCode: number;
+  effectivePrecipPhase: PrecipPhase;
+  distinctSummitSnowBand: ElevationSnowBand | null;
+}
+
+/**
+ * `SnowAndLightningObservatory` ile %100 pariteli günlük kar, yağış (SWE), kar ihtimali ve min kar sınırı çözücüsü.
+ * Kuru günlerde (`precipSum < 0.1` ve `snowfallSum < 0.1`) sahte kar rozeti, sahte faz ikonu ve yapay kar sınırı üretmez.
+ */
+export function resolveDailySnowParityDiagnostics(params: {
+  day: DailyPointWithSnowAliases;
+  dayMinTemp850?: number | null;
+  baseElevationM?: number;
+}): DailySnowParityDiagnostics {
+  const { day, dayMinTemp850 = null, baseElevationM } = params;
+  const precipSweMm = Math.max(0, Number(day.precipSum ?? 0) || 0);
+  const rawAirSnowCm = Math.max(
+    0,
+    Number(day.airSnowSumCm ?? day.airSnowCmSum ?? day.snowfallSum ?? 0) || 0
+  );
+  const isDryDay = precipSweMm < 0.1 && rawAirSnowCm < 0.1;
+
+  const airSnowCm = isDryDay ? 0 : rawAirSnowCm;
+  const groundSnowCm = isDryDay ? 0 : Math.max(0, Number(day.groundSnowSumCm ?? 0) || 0);
+  const roadSnowCm = isDryDay ? 0 : Math.max(0, Number(day.roadSnowSumCm ?? 0) || 0);
+  const snowpackDepthCm = Math.max(0, Number(day.maxSnowpackDepthCm ?? 0) || 0);
+
+  const rawSnowProb = Math.max(
+    0,
+    Math.min(100, Math.round(Number(day.snowProbMaxPct ?? day.airSnowProbMaxPct ?? 0) || 0))
+  );
+  const popMax = Math.max(0, Math.min(100, Math.round(Number(day.precipProbabilityMax ?? 0) || 0)));
+
+  // Kuru günlerde yapay kar ihtimali rozetini engelle; ıslak günlerde rasathane değerini birebir koru
+  const snowProbMaxPct = isDryDay ? 0 : rawSnowProb;
+  const isSnowyDay = airSnowCm >= 0.1;
+
+  const minSnowLineM = day.minSnowLineM ?? day.snowLineMinM ?? null;
+
+  // SnowAndLightningObservatory (satır 1809-1818) ile özdeş kar sınırı kapısı + kuru gün kilidi
+  const showSnowLine =
+    isDryDay && snowpackDepthCm < 0.2
+      ? false
+      : isSnowLinePhysicallyRelevant({
+          snowLineElevationM: minSnowLineM,
+          baseElevationM: baseElevationM ?? 100,
+          temperatureC: day.tempMin,
+          temp850hPa: dayMinTemp850,
+          precipMmHr: precipSweMm >= 0.5 ? 0.2 : isSnowyDay ? 0.12 : 0,
+          precipProbabilityPct: isDryDay ? Math.min(popMax, 15) : popMax,
+          airSnowProbPct: snowProbMaxPct,
+          snowpackDepthCm
+        });
+
+  const ltProb = day.lightningProbMaxPct ?? 0;
+  const effectiveWeatherCode = isDryDay
+    ? day.weatherCode >= 95 && ltProb >= 48
+      ? 95
+      : day.weatherCode >= 51
+        ? popMax >= 35
+          ? 3
+          : 2
+        : day.weatherCode
+    : day.weatherCode;
+
+  const effectivePrecipPhase: PrecipPhase = isDryDay
+    ? "none"
+    : day.precipPhase && day.precipPhase !== "none"
+      ? day.precipPhase
+      : isSnowyDay
+        ? "snow"
+        : "rain";
+
+  const refElev = baseElevationM !== undefined && Number.isFinite(baseElevationM) ? baseElevationM : 100;
+  const bands = day.elevationSnowBands ?? [];
+  const summitCandidate = bands.length > 0 ? bands[bands.length - 1] : null;
+  const distinctSummitSnowBand =
+    !isDryDay &&
+    !isSnowyDay &&
+    summitCandidate !== null &&
+    Math.abs(summitCandidate.elevationM - refElev) >= 250 &&
+    summitCandidate.airSnowCm >= 0.4
+      ? summitCandidate
+      : null;
+
+  return {
+    isDryDay,
+    isSnowyDay,
+    precipSweMm,
+    airSnowCm,
+    groundSnowCm,
+    roadSnowCm,
+    snowpackDepthCm,
+    snowProbMaxPct,
+    minSnowLineM,
+    showSnowLine,
+    effectiveWeatherCode,
+    effectivePrecipPhase,
+    distinctSummitSnowBand
+  };
+}
+
 export interface ExtendedDailyForecastPanelProps {
-  daily: DailyPoint[];
+  daily: DailyPointWithSnowAliases[];
   subseasonal?: SubseasonalOutlookBundle | null;
   hourly: HourlyPoint[];
   ensembleMembers?: number;
@@ -99,6 +371,13 @@ export interface ExtendedDailyForecastPanelProps {
   selectedHourIndex?: number;
   activeDateYmd?: string | null;
   baseElevationM?: number;
+  location?: Partial<GeoLocation> | null;
+  locationName?: string;
+  districtName?: string;
+  provinceCode?: string;
+  defaultTab?: DailyHorizonTab;
+  defaultSubView?: SubseasonalSubView;
+  defaultExpandedDate?: string | null;
 }
 
 function ExtendedDailyForecastPanelBase({
@@ -111,8 +390,37 @@ function ExtendedDailyForecastPanelBase({
   onSelectDayHour,
   selectedHourIndex,
   activeDateYmd,
-  baseElevationM
+  baseElevationM,
+  location,
+  locationName,
+  districtName,
+  provinceCode,
+  defaultTab,
+  defaultSubView = "regime",
+  defaultExpandedDate = null
 }: ExtendedDailyForecastPanelProps) {
+  const weatherCtx = useOptionalWeatherData();
+  const ctxLocation = location ?? weatherCtx?.bundle?.location ?? weatherCtx?.activeLocation ?? null;
+  const resolvedBaseElevationM =
+    baseElevationM !== undefined && Number.isFinite(baseElevationM)
+      ? baseElevationM
+      : ctxLocation?.elevation !== undefined && Number.isFinite(ctxLocation.elevation)
+        ? ctxLocation.elevation
+        : undefined;
+
+  const locMeta = useMemo(
+    () =>
+      resolveExtendedLocationMeta({
+        location: ctxLocation,
+        locationName,
+        districtName,
+        provinceCode,
+        baseElevationM: resolvedBaseElevationM,
+        unit
+      }),
+    [ctxLocation, districtName, locationName, provinceCode, resolvedBaseElevationM, unit]
+  );
+
   const has15d = daily.length > 7;
   const has30d = Boolean(subseasonal && subseasonal.days.length > 0);
   const handleSelectDayHour = onJumpToHourIndex ?? onSelectDayHour;
@@ -130,14 +438,15 @@ function ExtendedDailyForecastPanelBase({
   }, [activeDateYmd, selectedHourIndex, hourly]);
 
   const [tab, setTab] = useState<DailyHorizonTab>(() => {
+    if (defaultTab) return defaultTab;
     if (resolvedActiveDateYmd && daily.length > 7) {
       const idx = daily.findIndex((d) => d.date === resolvedActiveDateYmd);
       if (idx >= 7) return "15d";
     }
     return "7d";
   });
-  const [subView, setSubView] = useState<SubseasonalSubView>("regime");
-  const [expandedDate, setExpandedDate] = useState<string | null>(null);
+  const [subView, setSubView] = useState<SubseasonalSubView>(defaultSubView);
+  const [expandedDate, setExpandedDate] = useState<string | null>(defaultExpandedDate);
 
   const horizonTabRefs = useRef<Partial<Record<DailyHorizonTab, HTMLButtonElement | null>>>({});
   const subViewTabRefs = useRef<Partial<Record<SubseasonalSubView, HTMLButtonElement | null>>>({});
@@ -294,10 +603,28 @@ function ExtendedDailyForecastPanelBase({
     return map;
   }, [hourly]);
 
+  const minTemp850ByDate = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const h of hourly) {
+      const v = h.temp850hPa;
+      if (v === null || v === undefined || !Number.isFinite(v)) continue;
+      const dateStr = h.time.slice(0, 10);
+      const prev = map.get(dateStr);
+      if (prev === undefined || v < prev) {
+        map.set(dateStr, v);
+      }
+    }
+    return map;
+  }, [hourly]);
+
   const pctOnScale = (val: number, scale: { min: number; span: number }) =>
     Math.max(0, Math.min(100, ((val - scale.min) / scale.span) * 100));
 
   const tempUnitBadge = unit === "imperial" ? "°F" : "°C";
+  const subModelsLabel = sanitizeExtendedLocationText(
+    subseasonal?.modelsLabel ?? "52-Üye GEFSv12 + GEPS",
+    locMeta
+  );
 
   return (
     <div className="surface-panel p-3.5 sm:p-6 space-y-4">
@@ -315,13 +642,19 @@ function ExtendedDailyForecastPanelBase({
             <span className="rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary">
               {tempUnitBadge}
             </span>
+            {locMeta.fullLabel && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-sky-400/25 bg-sky-400/10 px-2 py-0.5 font-mono text-[10px] text-sky-200 tabular">
+                <MapPin className="h-2.5 w-2.5 text-sky-300" />
+                <span>{locMeta.fullLabel}</span>
+              </span>
+            )}
           </div>
           <p className="mt-0.5 font-mono text-[11px] text-ink-muted">
             {effectiveTab === "7d"
-              ? `10-Model + ${ensembleMembers}-Üye Kalibre · P10–P90 Olasılık Zarfı`
+              ? `${locMeta.fullLabel ? `${locMeta.fullLabel} · ` : ""}10-Model + ${ensembleMembers}-Üye Kalibre · P10–P90 Olasılık Zarfı`
               : effectiveTab === "15d"
-                ? "Gün 1–7 EMOS Kesinlik + Gün 8–15 Kaos-Dengeli AIFS/IFS & 172-Üye Ensemble"
-                : `${subseasonal?.modelsLabel ?? "52-Üye GEFSv12 + GEPS"} · İlk 7 Güne Dikişsiz Kenetli`}
+                ? `${locMeta.fullLabel ? `${locMeta.fullLabel} · ` : ""}Gün 1–7 EMOS Kesinlik + Gün 8–15 Kaos-Dengeli AIFS/IFS & 172-Üye Ensemble`
+                : `${locMeta.fullLabel ? `${locMeta.fullLabel} · ` : ""}${subModelsLabel} · İlk 7 Güne Dikişsiz Kenetli`}
           </p>
         </div>
 
@@ -430,15 +763,21 @@ function ExtendedDailyForecastPanelBase({
             const jumpHourIdx = firstHourIdxByDate.get(d.date);
             const anom = d.tempAnomalyC ?? 0;
 
-            const showDailySnowLine = isSnowLinePhysicallyRelevant({
-              snowLineElevationM: d.minSnowLineM,
-              baseElevationM,
-              temperatureC: d.tempMin,
-              precipMmHr: d.precipSum / 6,
-              precipProbabilityPct: d.precipProbabilityMax,
-              airSnowProbPct: d.snowProbMaxPct,
-              snowpackDepthCm: d.maxSnowpackDepthCm
+            const snowDiag = resolveDailySnowParityDiagnostics({
+              day: d,
+              dayMinTemp850: minTemp850ByDate.get(d.date) ?? null,
+              baseElevationM: resolvedBaseElevationM
             });
+
+            const cleanCondition = sanitizeExtendedLocationText(
+              snowDiag.isDryDay &&
+                /yağmur|yağış|sağanak|kar|çisenti|dolu|sulu|sepken/i.test(d.condition)
+                ? d.precipProbabilityMax >= 35
+                  ? "Çok Bulutlu"
+                  : "Parçalı Bulutlu"
+                : d.condition,
+              locMeta
+            );
 
             return (
               <div key={d.date}>
@@ -448,7 +787,9 @@ function ExtendedDailyForecastPanelBase({
                     <span className="flex items-center gap-1.5 font-medium">
                       <Layers className="h-3.5 w-3.5 text-signal-sky" />
                       <span>
-                        Gün 8–15 · Sinoptik AI+Ensemble Ufku (ECMWF AIFS/IFS + 172 Üye EPS)
+                        Gün 8–15 ·{" "}
+                        {locMeta.fullLabel ? `${locMeta.fullLabel} · ` : ""}
+                        Sinoptik AI+Ensemble Ufku (ECMWF AIFS/IFS + 172 Üye EPS)
                       </span>
                     </span>
                     <span className="text-[10px] text-ink-muted">
@@ -490,9 +831,9 @@ function ExtendedDailyForecastPanelBase({
                   </div>
 
                   <AnimatedWeatherIcon
-                    code={d.weatherCode}
-                    precipPhase={d.precipPhase}
-                    intensityMm={d.precipSum / 6}
+                    code={snowDiag.effectiveWeatherCode}
+                    precipPhase={snowDiag.effectivePrecipPhase}
+                    intensityMm={snowDiag.isDryDay ? 0 : snowDiag.precipSweMm / 6}
                     phaseSeed={dIdx * 9 + 1}
                     className="h-5 w-5"
                   />
@@ -547,18 +888,20 @@ function ExtendedDailyForecastPanelBase({
                   </div>
 
                   <div className="flex items-center justify-end gap-1.5 font-mono text-xs">
-                    {((d.airSnowSumCm ?? 0) >= 0.1 || (d.snowProbMaxPct ?? 0) >= 25) ? (
+                    {!snowDiag.isDryDay &&
+                    (snowDiag.isSnowyDay || snowDiag.snowProbMaxPct >= 25) ? (
                       <span
-                        title={`Havada ${formatSnowDepth(d.airSnowSumCm ?? 0, unit)} · Zeminde ${formatSnowDepth(d.groundSnowSumCm ?? 0, unit)}`}
+                        title={`Havada ${formatSnowDepth(snowDiag.airSnowCm, unit)} · Zeminde ${formatSnowDepth(snowDiag.groundSnowCm, unit)} · SWE ${formatPrecip(snowDiag.precipSweMm, unit)} · Kar İhtimali %${snowDiag.snowProbMaxPct}${snowDiag.showSnowLine && snowDiag.minSnowLineM !== null ? ` · Min Kar Sınırı ${formatElevation(snowDiag.minSnowLineM, unit)}` : ""}`}
                         className="hidden sm:inline-flex items-center gap-1 rounded bg-sky-400/15 px-1.5 py-0.5 text-[10px] text-sky-200"
                       >
                         <Snowflake className="h-2.5 w-2.5 text-sky-300" />
                         <span>
-                          H {formatSnowDepth(d.airSnowSumCm ?? 0, unit, { showUnit: false })} · Y{" "}
-                          {formatSnowDepth(d.groundSnowSumCm ?? 0, unit)}
+                          H {formatSnowDepth(snowDiag.airSnowCm, unit, { showUnit: false })} · Y{" "}
+                          {formatSnowDepth(snowDiag.groundSnowCm, unit)} ·{" "}
+                          {formatPrecip(snowDiag.precipSweMm, unit)}
                         </span>
                       </span>
-                    ) : (d.lightningProbMaxPct ?? 0) >= 30 ? (
+                    ) : !snowDiag.isDryDay && (d.lightningProbMaxPct ?? 0) >= 30 ? (
                       <span className="hidden sm:inline-flex items-center gap-0.5 rounded bg-signal-amber/15 px-1.5 py-0.5 text-[10px] text-amber-200">
                         <Zap className="h-2.5 w-2.5 text-signal-amber" />
                         <span>%{d.lightningProbMaxPct}</span>
@@ -595,7 +938,7 @@ function ExtendedDailyForecastPanelBase({
                   <div className="mb-2.5 mt-1 rounded-xl border border-white/[0.08] bg-obsidian-950/70 p-3.5 text-xs space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-medium text-ink-primary">
-                        {d.dayName} ({formatShortDateTr(d.date)}) · {d.condition}
+                        {d.dayName} ({formatShortDateTr(d.date)}) · {cleanCondition}
                       </span>
 
                       <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
@@ -650,10 +993,14 @@ function ExtendedDailyForecastPanelBase({
                       </div>
 
                       <div className="surface-tile p-2.5">
-                        <span className="text-[10px] text-ink-muted">Yağış & Rüzgar</span>
+                        <span className="text-[10px] text-ink-muted">
+                          {snowDiag.isSnowyDay ? "Toplam SWE & Rüzgar" : "Yağış & Rüzgar"}
+                        </span>
                         <p className="mt-0.5 font-semibold text-ink-primary">
-                          {formatPrecip(d.precipSum, unit)}
-                          {d.precipP90 !== undefined && d.precipP90 > d.precipSum
+                          {formatPrecip(snowDiag.isDryDay ? 0 : snowDiag.precipSweMm, unit)}
+                          {!snowDiag.isDryDay &&
+                          d.precipP90 !== undefined &&
+                          d.precipP90 > snowDiag.precipSweMm
                             ? ` (P90 ${formatPrecip(d.precipP90, unit)})`
                             : ""}{" "}
                           · <Wind className="inline h-3 w-3 text-signal-sky" />{" "}
@@ -663,47 +1010,84 @@ function ExtendedDailyForecastPanelBase({
                       </div>
                     </div>
 
-                    {((d.airSnowSumCm ?? 0) > 0 ||
-                      (d.snowProbMaxPct ?? 0) >= 15 ||
-                      (d.lightningProbMaxPct ?? 0) >= 20 ||
-                      (d.elevationSnowBands?.some((b) => b.airSnowCm >= 0.3) ?? false)) && (
-                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 font-mono text-[11px] tabular">
-                        <div className="rounded-lg border border-sky-400/20 bg-sky-400/[0.07] p-2">
-                          <span className="text-[10px] text-sky-200">
-                            Havada Kar (%{d.snowProbMaxPct ?? 0})
-                          </span>
-                          <p className="mt-0.5 font-semibold text-white">
-                            {formatSnowDepth(d.airSnowSumCm ?? 0, unit)}
-                            {(d.airSnowP90Cm ?? 0) > (d.airSnowSumCm ?? 0) + 0.1
-                              ? ` (P90 ${formatSnowDepth(d.airSnowP90Cm ?? 0, unit)})`
-                              : ""}
-                          </p>
+                    {!snowDiag.isDryDay &&
+                      (snowDiag.isSnowyDay ||
+                        snowDiag.snowProbMaxPct >= 15 ||
+                        (d.lightningProbMaxPct ?? 0) >= 20 ||
+                        snowDiag.distinctSummitSnowBand !== null) && (
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 font-mono text-[11px] tabular">
+                          <div className="rounded-lg border border-sky-400/20 bg-sky-400/[0.07] p-2">
+                            <span className="text-[10px] text-sky-200">
+                              Havada Kar (%{snowDiag.snowProbMaxPct})
+                            </span>
+                            <p className="mt-0.5 font-semibold text-white">
+                              {formatSnowDepth(snowDiag.airSnowCm, unit)}
+                              {(d.airSnowP90Cm ?? 0) > snowDiag.airSnowCm + 0.1
+                                ? ` (P90 ${formatSnowDepth(d.airSnowP90Cm ?? 0, unit)})`
+                                : ""}
+                            </p>
+                            {snowDiag.isSnowyDay && (
+                              <p className="mt-0.5 text-[10px] text-sky-200/85">
+                                SWE: {formatPrecip(snowDiag.precipSweMm, unit)}
+                              </p>
+                            )}
+                          </div>
+                          <div className="rounded-lg border border-cyan-300/20 bg-cyan-400/[0.07] p-2">
+                            <span className="text-[10px] text-cyan-200">Çim / Asfalt Tutan</span>
+                            <p className="mt-0.5 font-semibold text-white">
+                              {formatSnowDepth(snowDiag.groundSnowCm, unit, { showUnit: false })} /{" "}
+                              {formatSnowDepth(snowDiag.roadSnowCm, unit)}
+                            </p>
+                            {snowDiag.snowpackDepthCm >= 0.2 && (
+                              <p className="mt-0.5 text-[10px] text-cyan-100/85">
+                                Maks Örtü: {formatSnowDepth(snowDiag.snowpackDepthCm, unit)}
+                              </p>
+                            )}
+                          </div>
+                          <div className="rounded-lg border border-white/10 bg-white/[0.03] p-2">
+                            <span className="text-[10px] text-ink-muted">Min Kar Sınırı & Kalite</span>
+                            <p className="mt-0.5 font-semibold text-sky-200 truncate">
+                              {snowDiag.showSnowLine && snowDiag.minSnowLineM !== null
+                                ? formatElevation(snowDiag.minSnowLineM, unit)
+                                : "—"}{" "}
+                              ·{" "}
+                              {snowDiag.isSnowyDay && d.snowQualityTr && d.snowQualityTr !== "Yok"
+                                ? d.snowQualityTr
+                                : snowDiag.distinctSummitSnowBand
+                                  ? "Zirvede Kar"
+                                  : "Seçili Rakımda Yağmur"}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-white/10 bg-white/[0.03] p-2">
+                            <span className="text-[10px] text-ink-muted">Şimşek & Oraj</span>
+                            <p className="mt-0.5 font-semibold text-amber-200">
+                              %{d.lightningProbMaxPct ?? 0}
+                              {(d.lightningPeakFlashesPerMin ?? 0) > 0
+                                ? ` (~${d.lightningPeakFlashesPerMin}/dk)`
+                                : ""}
+                            </p>
+                          </div>
                         </div>
-                        <div className="rounded-lg border border-cyan-300/20 bg-cyan-400/[0.07] p-2">
-                          <span className="text-[10px] text-cyan-200">Çim / Asfalt Tutan</span>
-                          <p className="mt-0.5 font-semibold text-white">
-                            {formatSnowDepth(d.groundSnowSumCm ?? 0, unit, { showUnit: false })} /{" "}
-                            {formatSnowDepth(d.roadSnowSumCm ?? 0, unit)}
-                          </p>
-                        </div>
-                        <div className="rounded-lg border border-white/10 bg-white/[0.03] p-2">
-                          <span className="text-[10px] text-ink-muted">Kar Sınırı & Kalite</span>
-                          <p className="mt-0.5 font-semibold text-sky-200 truncate">
-                            {showDailySnowLine ? formatElevation(d.minSnowLineM, unit) : "—"} ·{" "}
-                            {d.snowQualityTr && d.snowQualityTr !== "Yok"
-                              ? d.snowQualityTr
-                              : "Kar Yok"}
-                          </p>
-                        </div>
-                        <div className="rounded-lg border border-white/10 bg-white/[0.03] p-2">
-                          <span className="text-[10px] text-ink-muted">Şimşek & Oraj</span>
-                          <p className="mt-0.5 font-semibold text-amber-200">
-                            %{d.lightningProbMaxPct ?? 0}
-                            {(d.lightningPeakFlashesPerMin ?? 0) > 0
-                              ? ` (~${d.lightningPeakFlashesPerMin}/dk)`
-                              : ""}
-                          </p>
-                        </div>
+                      )}
+
+                    {snowDiag.distinctSummitSnowBand && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-400/30 bg-indigo-500/10 px-3 py-2 font-mono text-[11px] text-indigo-100 tabular">
+                        <span>
+                          Seçili rakımda ({formatElevation(resolvedBaseElevationM ?? 100, unit)}) kar
+                          beklenmiyor ({formatSnowDepth(0, unit)}); yüksek irtifa bandında (
+                          <strong>
+                            {sanitizeExtendedLocationText(
+                              snowDiag.distinctSummitSnowBand.labelTr,
+                              locMeta
+                            )}{" "}
+                            · {formatElevation(snowDiag.distinctSummitSnowBand.elevationM, unit)}
+                          </strong>
+                          ) havada{" "}
+                          <strong className="text-sky-200">
+                            {formatSnowDepth(snowDiag.distinctSummitSnowBand.airSnowCm, unit)}
+                          </strong>{" "}
+                          kar sinyali var.
+                        </span>
                       </div>
                     )}
 
@@ -782,7 +1166,7 @@ function ExtendedDailyForecastPanelBase({
             {/* Tüm ekran boyutlarında erişilebilir [Genel Rejim | ❄ Kar & Sınır Koridoru] Alt-Anahtarı */}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <span className="font-mono text-[11px] text-ink-secondary">
-                Gün 16–30 Alt-Mevsimsel Görünüm Odağı
+                {locMeta.fullLabel ? `${locMeta.fullLabel} · ` : ""}Gün 16–30 Alt-Mevsimsel Görünüm Odağı
               </span>
 
               <div
@@ -840,9 +1224,10 @@ function ExtendedDailyForecastPanelBase({
             {subView === "snow" && (
               <p className="rounded-xl border border-sky-400/20 bg-sky-400/[0.06] px-3.5 py-2.5 font-mono text-[11px] leading-relaxed text-sky-100">
                 <Sparkles className="mr-1.5 inline h-3.5 w-3.5 text-sky-300" />
-                16–30. Gün Olasılıksal Kar & Sınır Koridoru ({subseasonal.ensembleMembers}-Üye{" "}
-                {subseasonal.modelsLabel}): Soğuk senaryo kuyruğu (P10–P50) ile yağış topluluğu
-                çaprazlanarak her tarih için P50–P90 havada/zeminde kar ve tahmini kar sınırı hesaplanır.
+                {locMeta.fullLabel ? `${locMeta.fullLabel} · ` : ""}16–30. Gün Olasılıksal Kar & Sınır
+                Koridoru ({subseasonal.ensembleMembers}-Üye {subModelsLabel}): Soğuk senaryo kuyruğu
+                (P10–P50) ile yağış topluluğu çaprazlanarak her tarih için P50–P90 havada/zeminde kar
+                ve tahmini kar sınırı hesaplanır.
               </p>
             )}
 
@@ -859,10 +1244,10 @@ function ExtendedDailyForecastPanelBase({
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <span className="font-mono text-[10px] uppercase tracking-wider text-ink-muted">
-                          {wk.titleTr} · {wk.dateRangeTr}
+                          {sanitizeExtendedLocationText(wk.titleTr, locMeta)} · {wk.dateRangeTr}
                         </span>
                         <p className="font-display text-sm font-semibold text-ink-primary">
-                          {wk.dominantRegimeTr}
+                          {sanitizeExtendedLocationText(wk.dominantRegimeTr, locMeta)}
                         </p>
                       </div>
                       <span
@@ -884,7 +1269,7 @@ function ExtendedDailyForecastPanelBase({
                     </div>
 
                     <p className="text-[11px] leading-relaxed text-ink-secondary">
-                      {formatSubseasonalWeekNoteTr(wk, unit)}
+                      {formatLocalizedSubseasonalWeekNoteTr(wk, unit, locMeta)}
                     </p>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 font-mono text-[10px] text-ink-muted">
@@ -913,22 +1298,35 @@ function ExtendedDailyForecastPanelBase({
                 const normMid = 0.5 * (sd.tempNormalMax + sd.tempNormalMin);
                 const normLeft = pctOnScale(normMid, subScale);
 
-                const snowProb = sd.snowProbPct ?? 0;
+                const isDrySubDay =
+                  sd.precipP50Mm < 0.1 &&
+                  (sd.precipP90Mm ?? 0) < 0.2 &&
+                  (sd.wetProbPct ?? 0) < 18;
+                const snowProb = isDrySubDay ? 0 : (sd.snowProbPct ?? 0);
+                const airSnowP50 = isDrySubDay ? 0 : (sd.airSnowP50Cm ?? 0);
+                const airSnowP90 = isDrySubDay ? 0 : (sd.airSnowP90Cm ?? 0);
+                const groundSnowP50 = isDrySubDay ? 0 : (sd.groundSnowP50Cm ?? 0);
+                const groundSnowP90 = isDrySubDay ? 0 : (sd.groundSnowP90Cm ?? 0);
+
                 const hasSnowSignal =
-                  snowProb >= 15 ||
-                  (sd.airSnowP90Cm ?? 0) > 0 ||
-                  (sd.groundSnowP90Cm ?? 0) > 0;
+                  !isDrySubDay &&
+                  (snowProb >= 15 || airSnowP90 > 0 || groundSnowP90 > 0);
                 const showSnowCorridorRow = subView === "snow" || hasSnowSignal;
 
-                const showSubSnowLine = isSnowLinePhysicallyRelevant({
-                  snowLineElevationM: sd.estSnowLineM,
-                  baseElevationM,
-                  temperatureC: sd.tempMinP50,
-                  precipMmHr: sd.precipP50Mm / 6,
-                  precipProbabilityPct: sd.wetProbPct,
-                  airSnowProbPct: snowProb
-                });
+                const showSubSnowLine = isDrySubDay
+                  ? false
+                  : isSnowLinePhysicallyRelevant({
+                      snowLineElevationM: sd.estSnowLineM,
+                      baseElevationM: resolvedBaseElevationM,
+                      temperatureC: sd.tempMinP50,
+                      precipMmHr: sd.precipP50Mm / 6,
+                      precipProbabilityPct: sd.wetProbPct,
+                      airSnowProbPct: snowProb
+                    });
 
+                const safeSubCode =
+                  isDrySubDay && sd.weatherCode >= 51 ? 2 : sd.weatherCode;
+                const cleanRegimeTag = sanitizeExtendedLocationText(sd.regimeTagTr, locMeta);
                 const isSelectedSubDay = resolvedActiveDateYmd === sd.date;
 
                 return (
@@ -950,8 +1348,9 @@ function ExtendedDailyForecastPanelBase({
                       </div>
 
                       <AnimatedWeatherIcon
-                        code={sd.weatherCode}
-                        intensityMm={sd.precipP50Mm / 4}
+                        code={safeSubCode}
+                        precipPhase={isDrySubDay ? "none" : undefined}
+                        intensityMm={isDrySubDay ? 0 : sd.precipP50Mm / 4}
                         phaseSeed={idx * 7 + 5}
                         className="h-4 w-4 shrink-0"
                       />
@@ -991,7 +1390,7 @@ function ExtendedDailyForecastPanelBase({
                                 : "bg-white/[0.05] text-ink-muted"
                           }`}
                         >
-                          {sd.regimeTagTr}
+                          {cleanRegimeTag}
                         </span>
                       )}
                     </div>
@@ -1039,20 +1438,20 @@ function ExtendedDailyForecastPanelBase({
                           Havada (P50–P90):{" "}
                           <strong
                             className={
-                              (sd.airSnowP90Cm ?? 0) > 0 ? "text-sky-200" : "text-ink-muted"
+                              airSnowP90 > 0 ? "text-sky-200" : "text-ink-muted"
                             }
                           >
-                            {formatSnowCorridorRange(sd.airSnowP50Cm, sd.airSnowP90Cm, unit)}
+                            {formatSnowCorridorRange(airSnowP50, airSnowP90, unit)}
                           </strong>
                         </span>
                         <span>
                           Zeminde (P50–P90):{" "}
                           <strong
                             className={
-                              (sd.groundSnowP90Cm ?? 0) > 0 ? "text-white" : "text-ink-muted"
+                              groundSnowP90 > 0 ? "text-white" : "text-ink-muted"
                             }
                           >
-                            {formatSnowCorridorRange(sd.groundSnowP50Cm, sd.groundSnowP90Cm, unit)}
+                            {formatSnowCorridorRange(groundSnowP50, groundSnowP90, unit)}
                           </strong>
                         </span>
                         <span className="inline-flex items-center gap-1">
@@ -1075,9 +1474,10 @@ function ExtendedDailyForecastPanelBase({
 
             <p className="rounded-xl border border-white/[0.07] bg-obsidian-950/60 px-3.5 py-2.5 font-mono text-[10px] leading-relaxed text-ink-muted">
               Bilimsel Şeffaflık Notu: 16–30. günler ({subseasonal.ensembleMembers} üyeli{" "}
-              {subseasonal.modelsLabel}), Lorenz kaos sınırı gereği tekil saat tahmini yerine{" "}
+              {subModelsLabel}), Lorenz kaos sınırı gereği tekil saat tahmini yerine{" "}
               <strong className="text-ink-secondary">P25–P75 olasılıksal sıcaklık koridoru</strong>{" "}
-              ve yerel WMO mevsim normali sapması olarak sunulur (İlk 7 güne dikişsiz yanlılık düzeltmesi:{" "}
+              ve {locMeta.fullLabel ? `${locMeta.fullLabel} ` : "yerel "}mevsim normali sapması olarak
+              sunulur (İlk 7 güne dikişsiz yanlılık düzeltmesi:{" "}
               {formatTempDelta(subseasonal.biasShiftMaxC, unit, {
                 decimals: 2,
                 signed: true,

@@ -90,7 +90,7 @@ const SPEC_TR_57_ENGINE = Object.freeze({
       polygonOrBbox: Object.freeze({
         minLat: 41.74,
         maxLat: 42.11,
-        minLon: 34.86,
+        minLon: 34.92,
         maxLon: 35.34
       }),
       elevationRangeM: Object.freeze([0, 220] as const),
@@ -184,7 +184,8 @@ const SPEC_TR_57_ENGINE = Object.freeze({
       subBasinId: "inceburun_boztepe_peninsula",
       urbanFraction: 0.26,
       coldPoolSusceptibility: 0.12,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     }),
     LTCM: Object.freeze({
       stationId: "LTCM",
@@ -195,7 +196,8 @@ const SPEC_TR_57_ENGINE = Object.freeze({
       subBasinId: "inceburun_boztepe_peninsula",
       urbanFraction: 0.26,
       coldPoolSusceptibility: 0.12,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     }),
     "17456": Object.freeze({
       stationId: 17456,
@@ -206,7 +208,8 @@ const SPEC_TR_57_ENGINE = Object.freeze({
       subBasinId: "inceburun_boztepe_peninsula",
       urbanFraction: 0.04,
       coldPoolSusceptibility: 0.04,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     }),
     "18549": Object.freeze({
       stationId: 18549,
@@ -217,7 +220,8 @@ const SPEC_TR_57_ENGINE = Object.freeze({
       subBasinId: "inceburun_boztepe_peninsula",
       urbanFraction: 0.44,
       coldPoolSusceptibility: 0.12,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     }),
     "19039": Object.freeze({
       stationId: 19039,
@@ -228,7 +232,8 @@ const SPEC_TR_57_ENGINE = Object.freeze({
       subBasinId: "ayancik_turkeli_windward_coast",
       urbanFraction: 0.42,
       coldPoolSusceptibility: 0.16,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     }),
     "18551": Object.freeze({
       stationId: 18551,
@@ -239,7 +244,8 @@ const SPEC_TR_57_ENGINE = Object.freeze({
       subBasinId: "ayancik_turkeli_windward_coast",
       urbanFraction: 0.34,
       coldPoolSusceptibility: 0.18,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     }),
     "18711": Object.freeze({
       stationId: 18711,
@@ -516,8 +522,14 @@ const SPEC_TR_57_ENGINE = Object.freeze({
     minPlausibleMslpHpa: 974,
     maxPlausibleMslpHpa: 1050,
     kalmanTempBiasCapC: 5.2
+  }),
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 1.5,
+    referenceUrbanFraction: 0.56,
+    coldBasinAirportIcaos: Object.freeze([])
   })
 } satisfies ProvinceEngineSpec);
 
-export const PROVINCE_SPEC_TR_57: ProvinceSpec = SPEC_TR_57_ENGINE;
+export const SPEC_TR_57: ProvinceSpec = SPEC_TR_57_ENGINE;
+export const PROVINCE_SPEC_TR_57: ProvinceSpec = SPEC_TR_57;
 export default PROVINCE_SPEC_TR_57;

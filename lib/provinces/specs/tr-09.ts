@@ -1,6 +1,11 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
-import type { ProvinceSpec } from "../types";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
+import type {
+  ProvinceCustomColumnPhysicsAdjustment,
+  ProvinceCustomColumnPhysicsContext,
+  ProvinceSpec
+} from "../types";
 
 const AYDIN_NORMALS = TR81_CLIMATOLOGY_1991_2020["TR-09"];
 const AYDIN_HYPSO = TR81_HYPSOMETRIC_PROFILES["TR-09"];
@@ -15,17 +20,188 @@ const AYDIN_HYPSO = TR81_HYPSOMETRIC_PROFILES["TR-09"];
  *   Aydın Merkez (Efeler, `56m`) ve Nazilli–Kuyucak–Buharkent iç graben hattında kuzeyli Etesian/Poyraz
  *   (`1831m` Aydın Dağları aşımı adyabatik sıkışma) + subtropikal çökme ile Türkiye'nin en yüksek yaz
  *   ekstremleri (`+45..+47°C`) oluşur.
- * - Uluslararası sivil METAR meydanı yoktur (`icaoWhitelist: []`); İzmir `LTBJ` veya Yunan Sisam
- *   `LGSM` verisi sızdırılmaz. Kalibrasyon `WMO 17234` (Tier-A) üzerinden yürütülür.
+ * - Uluslararası sivil METAR meydanı yoktur (`icaoWhitelist: []`); Çıldır ova tabanı (`LTBD`, `31m`)
+ *   ve sayısal MGM ikizi (`17227`) kırsal alüvyon drenaj oluğu olarak `urbanHeatIsland.coldBasinAirportIcaos`
+ *   ve `excludeFromCenterHeadline: true` ile Efeler merkezinden ayrıştırılmıştır. İzmir `LTBJ` veya
+ *   Yunan Sisam `LGSM` verisi sızdırılmaz. Kalibrasyon `WMO 17234` (Tier-A) üzerinden yürütülür.
  */
 export const TR_09_BESPOKE_META = Object.freeze({
   valleyFloorM: 55,
   allowedMetarIcaos: Object.freeze([] as const),
+  coldBasinAirportIcaos: Object.freeze(["LTBD"] as const),
   forbiddenNeighborAndForeignIcaos: Object.freeze(["LTBJ", "LTFE", "LTBD", "LGSM", "LGKO"] as const),
   wmoStationId: "17234",
   aydinMountainsPeakM: 1831,
   extremeSummerHeatRangeC: Object.freeze([45, 47] as const)
 });
+
+export const TR_09_BESPOKE_MODIFIERS = TR_09_BESPOKE_META;
+
+function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function isSectorMatch(deg: number, sector: { fromDeg: number; toDeg: number }): boolean {
+  const d = ((deg % 360) + 360) % 360;
+  if (sector.fromDeg <= sector.toDeg) {
+    return d >= sector.fromDeg && d <= sector.toDeg;
+  }
+  return d >= sector.fromDeg || d <= sector.toDeg;
+}
+
+function evaluateAydinCustomColumnPhysics(
+  ctx: ProvinceCustomColumnPhysicsContext
+): ProvinceCustomColumnPhysicsAdjustment | null {
+  const inlandDistKm =
+    typeof ctx.coastalDistanceKm === "number" && Number.isFinite(ctx.coastalDistanceKm)
+      ? Math.max(0, ctx.coastalDistanceKm)
+      : Math.max(0, (ctx.targetLon - 27.24) * 88);
+
+  const w850Safe = Number.isFinite(ctx.wind850SpeedKmh) ? ctx.wind850SpeedKmh : 0;
+  const w10Safe = Number.isFinite(ctx.wind10mSpeedKmh) ? ctx.wind10mSpeedKmh : 0;
+  const synopticDirDeg = w850Safe >= 10 ? ctx.wind850DirDeg : ctx.wind10mDirDeg;
+  const effWindKmh = Math.max(w850Safe, w10Safe * 1.25);
+
+  // 1) Aydın Dağları (1831m) & Madranbaba güneyli/güneybatılı cephe rüzgârüstü yağış artışı
+  const isSoutherlyFrontalSector =
+    isSectorMatch(synopticDirDeg, { fromDeg: 165, toDeg: 275 }) ||
+    isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 170, toDeg: 270 });
+  const isMoistFrontalColumn =
+    ctx.precipMmHr >= 0.1 || (ctx.cloudCoverPct >= 65 && ctx.relHumidityPct >= 65);
+  const isMountainOrUpslopeTarget =
+    ctx.subBasinId === "aydin_mountains_north_wall" ||
+    ctx.subBasinId === "cine_bozdogan_madran_south" ||
+    ctx.targetElevationM >= 280;
+
+  if (isSoutherlyFrontalSector && isMoistFrontalColumn && effWindKmh >= 18 && isMountainOrUpslopeTarget) {
+    const windRamp = clamp((effWindKmh - 16) / 38, 0.2, 1.0);
+    const elevFactor = clamp((ctx.targetElevationM - 150) / 1350, 0.25, 1.0);
+    const northWallBonus = ctx.subBasinId === "aydin_mountains_north_wall" ? 0.08 : 0.03;
+    const precipMultiplier = clamp(
+      1.12 + 0.24 * (0.55 * windRamp + 0.45 * elevFactor) + northWallBonus,
+      1.12,
+      1.42
+    );
+    const tempDeltaC = -clamp(0.25 + 0.55 * elevFactor, 0.25, 0.9);
+    const rhDeltaPct = clamp(4 + 7 * windRamp, 4, 12);
+
+    return {
+      tempDeltaC: Number(tempDeltaC.toFixed(3)),
+      rhDeltaPct: Number(rhDeltaPct.toFixed(2)),
+      precipMultiplier: Number(precipMultiplier.toFixed(3)),
+      windSpeedMultiplier: Number(clamp(1.04 + 0.12 * windRamp, 1.04, 1.18).toFixed(3)),
+      regimeTag: "AYDIN_DAGLARI_SOUTHERLY_UPSLOPE"
+    };
+  }
+
+  // 2) Kuşadası / Didim kıyı şeridinde öğleden sonra İmbat deniz meltemi soğutması
+  const isCoastBelt =
+    ctx.isCoastal || ctx.subBasinId === "kusadasi_didim_coast" || inlandDistKm <= 16;
+  const isImbatSeasonAndAfternoon =
+    ctx.month >= 4 &&
+    ctx.month <= 10 &&
+    !ctx.isNight &&
+    ctx.localHour >= 11 &&
+    ctx.localHour <= 19;
+  const isOnshoreImbatWind =
+    isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 225, toDeg: 325 }) && ctx.wind10mSpeedKmh >= 6;
+
+  if (
+    isCoastBelt &&
+    isImbatSeasonAndAfternoon &&
+    isOnshoreImbatWind &&
+    ctx.cloudCoverPct <= 75 &&
+    ctx.precipMmHr < 0.2
+  ) {
+    const afternoonPhase = Math.sin(clamp((ctx.localHour - 10) / 10, 0.1, 0.95) * Math.PI);
+    const coastalProximity = clamp(1 - inlandDistKm / 22, 0.25, 1.0);
+    const speedFactor = clamp(ctx.wind10mSpeedKmh / 22, 0.35, 1.0);
+    const solarFactor = clamp(1 - (ctx.cloudCoverPct / 100) * 0.65, 0.4, 1.0);
+    const summerPeak = ctx.month >= 6 && ctx.month <= 8 ? 1.15 : 0.85;
+
+    const coolingMagC = clamp(
+      3.1 * afternoonPhase * coastalProximity * speedFactor * solarFactor * summerPeak,
+      0.75,
+      3.4
+    );
+    const rhGainPct = clamp(5.5 + coolingMagC * 3.8, 5.5, 18);
+    const dewGainC = clamp(0.35 + 0.42 * coastalProximity * speedFactor, 0.3, 1.5);
+
+    return {
+      tempDeltaC: Number((-coolingMagC).toFixed(3)),
+      dewPointDeltaC: Number(dewGainC.toFixed(3)),
+      rhDeltaPct: Number(rhGainPct.toFixed(2)),
+      windSpeedMultiplier: Number(clamp(1.06 + 0.14 * speedFactor, 1.06, 1.22).toFixed(3)),
+      windGustMultiplier: Number(clamp(1.10 + 0.18 * speedFactor, 1.10, 1.28).toFixed(3)),
+      regimeTag: "AYDIN_IMBAT_COASTAL_COOLING"
+    };
+  }
+
+  // 3) Büyük Menderes grabeninde (Nazilli, Aydın Efeler, Söke/Koçarlı içi) yaz gündüz süper-ısınma + adyabatik kuruma
+  const isGrabenFloor =
+    !ctx.isCoastal &&
+    ctx.targetElevationM <= 340 &&
+    (ctx.subBasinId === "nazilli_buharkent_inner_graben" ||
+      ctx.subBasinId === "buyuk_menderes_central_graben" ||
+      ctx.subBasinId === "soke_germencik_lower_graben" ||
+      inlandDistKm >= 18);
+  const isSummerDaytimeDry =
+    ctx.month >= 5 &&
+    ctx.month <= 9 &&
+    !ctx.isNight &&
+    ctx.localHour >= 10 &&
+    ctx.localHour <= 18 &&
+    ctx.precipMmHr < 0.1 &&
+    ctx.cloudCoverPct <= 55;
+
+  if (isGrabenFloor && isSummerDaytimeDry) {
+    const basinConfinement =
+      ctx.subBasinId === "nazilli_buharkent_inner_graben"
+        ? 1.0
+        : ctx.subBasinId === "buyuk_menderes_central_graben"
+          ? 0.84
+          : clamp(0.54 + Math.min(0.26, inlandDistKm / 120), 0.50, 0.78);
+
+    const diurnalSolar = Math.sin(clamp((ctx.localHour - 9) / 10, 0.15, 0.95) * Math.PI);
+    const clearSky = clamp(1 - (ctx.cloudCoverPct / 100) * 0.75, 0.45, 1.0);
+    const peakSummerScale = ctx.month >= 6 && ctx.month <= 8 ? 1.0 : 0.72;
+
+    const isNortherlyFoehnCompression =
+      (isSectorMatch(synopticDirDeg, { fromDeg: 340, toDeg: 65 }) ||
+        isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 340, toDeg: 65 })) &&
+      effWindKmh >= 16;
+    const foehnBonusC = isNortherlyFoehnCompression
+      ? clamp(0.55 + ((effWindKmh - 16) / 36) * 0.95, 0.55, 1.45)
+      : 0;
+
+    // Alt grabende kuvvetli batılı İmbat sızması varsa süper-ısınmayı kısmen frenle
+    const imbatVentilationDamping =
+      ctx.subBasinId === "soke_germencik_lower_graben" &&
+      isSectorMatch(ctx.wind10mDirDeg, { fromDeg: 250, toDeg: 305 }) &&
+      ctx.wind10mSpeedKmh >= 20
+        ? 0.65
+        : 1.0;
+
+    const superheatC = clamp(
+      (2.25 * basinConfinement * diurnalSolar * clearSky * peakSummerScale + foehnBonusC) *
+        imbatVentilationDamping,
+      0.65,
+      3.5
+    );
+    const rhDropPct = -clamp(5.0 + superheatC * 3.9, 5.0, 19);
+    const dewDropC = -clamp(0.35 + superheatC * 0.45, 0.35, 2.0);
+
+    return {
+      tempDeltaC: Number(superheatC.toFixed(3)),
+      dewPointDeltaC: Number(dewDropC.toFixed(3)),
+      rhDeltaPct: Number(rhDropPct.toFixed(2)),
+      regimeTag: "BUYUK_MENDERES_GRABEN_SUPERHEAT"
+    };
+  }
+
+  return null;
+}
 
 const RAW_PROVINCE_SPEC_TR_09: ProvinceSpec = {
   provinceCode: "TR-09",
@@ -213,18 +389,54 @@ const RAW_PROVINCE_SPEC_TR_09: ProvinceSpec = {
       nameTr: "Aydın Merkez (Efeler WMO)",
       lat: 37.8402,
       lon: 27.8379,
-      demElevationM: 56,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17234],
       subBasinId: "buyuk_menderes_central_graben",
       urbanFraction: 0.68,
       coldPoolSusceptibility: 0.52,
       verticalStratumRole: "basin_floor"
+    },
+    "17227": {
+      stationId: 17227,
+      nameTr: "Aydın Çıldır Meydan (MGM İkizi — Ova Tabanı)",
+      lat: 37.8161,
+      lon: 27.8892,
+      demElevationM: 31,
+      subBasinId: "buyuk_menderes_central_graben",
+      urbanFraction: 0.12,
+      coldPoolSusceptibility: 0.82,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    LTBD: {
+      stationId: "LTBD",
+      nameTr: "Aydın Çıldır Havalimanı METAR (LTBD 31m Ova Tabanı)",
+      lat: 37.8161,
+      lon: 27.8892,
+      demElevationM: 31,
+      subBasinId: "buyuk_menderes_central_graben",
+      urbanFraction: 0.12,
+      coldPoolSusceptibility: 0.82,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    ICAO_LTBD: {
+      stationId: "ICAO_LTBD",
+      nameTr: "Aydın Çıldır Havalimanı METAR (ICAO_LTBD 31m Ova Tabanı)",
+      lat: 37.8161,
+      lon: 27.8892,
+      demElevationM: 31,
+      subBasinId: "buyuk_menderes_central_graben",
+      urbanFraction: 0.12,
+      coldPoolSusceptibility: 0.82,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "17232": {
       stationId: 17232,
       nameTr: "Kuşadası Kıyı",
       lat: 37.8597,
       lon: 27.2652,
-      demElevationM: 22,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17232],
       subBasinId: "kusadasi_didim_coast",
       urbanFraction: 0.62,
       coldPoolSusceptibility: 0.08,
@@ -236,7 +448,7 @@ const RAW_PROVINCE_SPEC_TR_09: ProvinceSpec = {
       nameTr: "Didim Kıyı",
       lat: 37.3699,
       lon: 27.2645,
-      demElevationM: 44,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17233],
       subBasinId: "kusadasi_didim_coast",
       urbanFraction: 0.50,
       coldPoolSusceptibility: 0.10,
@@ -248,29 +460,31 @@ const RAW_PROVINCE_SPEC_TR_09: ProvinceSpec = {
       nameTr: "Söke",
       lat: 37.7049,
       lon: 27.3827,
-      demElevationM: 75,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17881],
       subBasinId: "soke_germencik_lower_graben",
       urbanFraction: 0.48,
       coldPoolSusceptibility: 0.28,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17860": {
       stationId: 17860,
       nameTr: "Nazilli İç Graben",
       lat: 37.9135,
       lon: 28.3437,
-      demElevationM: 84,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17860],
       subBasinId: "nazilli_buharkent_inner_graben",
       urbanFraction: 0.64,
       coldPoolSusceptibility: 0.58,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "18025": {
       stationId: 18025,
       nameTr: "Karacasu Yayla Eteği",
       lat: 37.7194,
       lon: 28.6075,
-      demElevationM: 580,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18025],
       subBasinId: "cine_bozdogan_madran_south",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.44,
@@ -427,6 +641,11 @@ const RAW_PROVINCE_SPEC_TR_09: ProvinceSpec = {
       daytimeSolarDampingFactor: 0.22
     }
   },
+  urbanHeatIsland: {
+    maxNocturnalUhiC: 3.1,
+    referenceUrbanFraction: 0.68,
+    coldBasinAirportIcaos: TR_09_BESPOKE_META.coldBasinAirportIcaos
+  },
   aridAndSevereDrivers: {
     dustTransportSusceptibility: 0.68,
     invertedVDryMicroburstSusceptibility: 0.64,
@@ -512,18 +731,12 @@ const RAW_PROVINCE_SPEC_TR_09: ProvinceSpec = {
     minPlausibleMslpHpa: 982,
     maxPlausibleMslpHpa: 1040,
     kalmanTempBiasCapC: 5.5
-  }
+  },
+  customColumnPhysicsHook: evaluateAydinCustomColumnPhysics
 };
 
 export const PROVINCE_SPEC_TR_09: ProvinceSpec = Object.freeze(RAW_PROVINCE_SPEC_TR_09);
-
-function isSectorMatch(deg: number, sector: { fromDeg: number; toDeg: number }): boolean {
-  const d = ((deg % 360) + 360) % 360;
-  if (sector.fromDeg <= sector.toDeg) {
-    return d >= sector.fromDeg && d <= sector.toDeg;
-  }
-  return d >= sector.fromDeg || d <= sector.toDeg;
-}
+export const SPEC_TR_09: ProvinceSpec = PROVINCE_SPEC_TR_09;
 
 /**
  * Büyük Menderes graben ekseninde kıyı Ege meltemi (Kuşadası/Didim) ile iç graben

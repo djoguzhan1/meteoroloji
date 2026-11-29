@@ -1,5 +1,6 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
 import type { ProvinceSpec } from "../types";
 
 const HAKKARI_CLIM = TR81_CLIMATOLOGY_1991_2020["TR-30"];
@@ -8,10 +9,11 @@ const HAKKARI_HYPSO = TR81_HYPSOMETRIC_PROFILES["TR-30"];
 /**
  * Bespoke alpine-glacial & enclosed snow-frost basin contract for `TR-30` Hakkari:
  * 1) Cilo–Sat Glacial Massif (`4135 m` Uludoruk / Reşko) & Mergabütan Ski Zone (`2516–2800 m`),
- * 2) Hakkari Merkez (`1727 m`) perched on the steep Great Zap Gorge slope (cold air drains into gorge),
- * 3) Yüksekova / Gever (`LTCW`, `~1877–1950 m`) flat high enclosed snow-albedo frost basin
- *    (`coldPoolSusceptibility: 0.94`, `excludeFromCenterHeadline: true`, `-35°C` winter minima),
- * 4) Milder deep southern border valley troughs at Çukurca (`~1250–1310 m`) & Derecik (`~761–850 m`),
+ * 2) Hakkari Merkez (`1727–1768 m`) perched above the steep Great Zap Gorge (`OMGİ 17285` quarantined with
+ *    `excludeFromCenterHeadline: true` alongside `urbanHeatIsland` canopy calibration),
+ * 3) Yüksekova / Gever (`LTCW` + `18771` + `17920`, `~1877–1950 m`) flat high enclosed snow-albedo frost basin
+ *    (`coldPoolSusceptibility: 0.94`, `excludeFromCenterHeadline: true`, `coldBasinAirportIcaos: ["LTCW"]`, `-35°C` winter minima),
+ * 4) Milder deep southern border valley troughs at Çukurca (`18234`, `1310 m`), Şemdinli (`17815`, `1316 m`) & Derecik (`761–850 m`),
  * 5) Extreme SW Basra/Mediterranean warm-conveyor cyclonic orographic snow/precipitation multiplier (`1.88x`).
  */
 export const TR_30_ZAP_CILO_ALPINE_CONTRACT = Object.freeze({
@@ -32,7 +34,7 @@ export const TR_30_ZAP_CILO_ALPINE_CONTRACT = Object.freeze({
   ] as const)
 });
 
-const specTr30: ProvinceSpec = {
+export const SPEC_TR_30 = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-30",
   plateCode: 30,
   slug: "hakkari",
@@ -57,7 +59,7 @@ const specTr30: ProvinceSpec = {
     lon: 43.7388,
     demVerifiedElevationM: 1727,
     subBasinId: "hakkari_zap_steep_slope",
-    urbanFraction: 0.54,
+    urbanFraction: 0.56,
     monthlyTmaxNormalsC: HAKKARI_CLIM.tmaxC,
     monthlyTminNormalsC: HAKKARI_CLIM.tminC
   },
@@ -65,18 +67,18 @@ const specTr30: ProvinceSpec = {
     {
       id: "derecik-rubarok-vadi-tr",
       name: "Derecik – Rubarok Alt Sınır Vadisi (761–850m)",
-      role: "coast",
+      role: "plain",
       lat: 37.0686,
       lon: 44.3164,
-      elevationM: 810
+      elevationM: 820
     },
     {
       id: "cukurca-zap-vadi-tr",
       name: "Çukurca – Alt Zap Kanyonu (1250m)",
       role: "plain",
-      lat: 37.247,
-      lon: 43.6117,
-      elevationM: 1250
+      lat: 37.2536,
+      lon: 43.6136,
+      elevationM: 1310
     },
     {
       id: "hakkari-merkez-tr",
@@ -145,7 +147,7 @@ const specTr30: ProvinceSpec = {
     },
     {
       id: "cukurca_derecik_semdinli_troughs",
-      labelTr: "Çukurca (1250m) – Şemdinli – Derecik (850m) Güney Sınır Derin Vadi Olukları",
+      labelTr: "Çukurca (1310m) – Şemdinli (1316m) – Derecik (761–850m) Güney Sınır Derin Vadi Olukları",
       polygonOrBbox: {
         minLat: 36.9627,
         maxLat: 37.36,
@@ -186,21 +188,22 @@ const specTr30: ProvinceSpec = {
   stationOverrides: {
     "17285": {
       stationId: 17285,
-      nameTr: "Hakkari Merkez (Dik Zap Yamacı · OMGİ 17285)",
+      nameTr: "Hakkari Zap Kanyon Yamacı OMGİ (17285 · 1727m)",
       lat: 37.5744,
       lon: 43.7388,
-      demElevationM: 1727,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17285],
       subBasinId: "hakkari_zap_steep_slope",
       urbanFraction: 0.56,
       coldPoolSusceptibility: 0.36,
-      verticalStratumRole: "mid_slope"
+      verticalStratumRole: "mid_slope",
+      excludeFromCenterHeadline: false
     },
     "17920": {
       stationId: 17920,
       nameTr: "Hakkari Yüksekova (Gever Kapalı Kar/Ayaz Havzası)",
       lat: 37.5785,
       lon: 44.2862,
-      demElevationM: 1877,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17920],
       subBasinId: "yuksekova_gever_frost_basin",
       urbanFraction: 0.38,
       coldPoolSusceptibility: 0.94,
@@ -212,7 +215,7 @@ const specTr30: ProvinceSpec = {
       nameTr: "Yüksekova Selahaddin Eyyubi Havalimanı (LTCW · ~1950m Ayaz Ovası)",
       lat: 37.5503,
       lon: 44.2381,
-      demElevationM: 1950,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18771],
       subBasinId: "yuksekova_gever_frost_basin",
       urbanFraction: 0.18,
       coldPoolSusceptibility: 0.94,
@@ -224,7 +227,7 @@ const specTr30: ProvinceSpec = {
       nameTr: "Yüksekova Havalimanı OMGİ (LTCW Pist Çanağı)",
       lat: 37.5503,
       lon: 44.2381,
-      demElevationM: 1950,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18771],
       subBasinId: "yuksekova_gever_frost_basin",
       urbanFraction: 0.18,
       coldPoolSusceptibility: 0.94,
@@ -236,7 +239,7 @@ const specTr30: ProvinceSpec = {
       nameTr: "Hakkari Mergabütan Kayak Merkezi (DEM 2516m · Pist 2800m)",
       lat: 37.5714,
       lon: 43.6818,
-      demElevationM: 2516,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[19909],
       subBasinId: "cilo_sat_mergabutan_glacial_wall",
       urbanFraction: 0.04,
       coldPoolSusceptibility: 0.3,
@@ -245,10 +248,10 @@ const specTr30: ProvinceSpec = {
     },
     "18234": {
       stationId: 18234,
-      nameTr: "Hakkari Çukurca / Alt Zap Sınır Vadisi",
-      lat: 37.247,
-      lon: 43.6117,
-      demElevationM: 1310,
+      nameTr: "Hakkari Çukurca / Alt Zap Sınır Vadisi (1310m)",
+      lat: 37.2536,
+      lon: 43.6136,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18234],
       subBasinId: "cukurca_derecik_semdinli_troughs",
       urbanFraction: 0.26,
       coldPoolSusceptibility: 0.42,
@@ -257,10 +260,10 @@ const specTr30: ProvinceSpec = {
     },
     "17815": {
       stationId: 17815,
-      nameTr: "Hakkari Şemdinli – Derecik Güney Vadi Kuşağı",
+      nameTr: "Hakkari Şemdinli Güneydoğu Vadi Kuşağı (1316m)",
       lat: 37.2951,
       lon: 44.5819,
-      demElevationM: 1316,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17815],
       subBasinId: "cukurca_derecik_semdinli_troughs",
       urbanFraction: 0.28,
       coldPoolSusceptibility: 0.46,
@@ -422,18 +425,18 @@ const specTr30: ProvinceSpec = {
     },
     {
       key: "COR_CUKURCA_ZAP",
-      labelTr: "Çukurca Alt Zap Kanyon Girişi (1250m)",
-      lat: 37.247,
-      lon: 43.6117,
-      elevationM: 1250,
+      labelTr: "Çukurca Alt Zap Kanyon Girişi (1310m)",
+      lat: 37.2536,
+      lon: 43.6136,
+      elevationM: 1310,
       role: "corridor"
     },
     {
       key: "COR_DERECIK_TROUGH",
-      labelTr: "Derecik (Rubarok) Ilıman Güney Oluk Tabanı (810m)",
+      labelTr: "Derecik (Rubarok) Ilıman Güney Oluk Tabanı (820m)",
       lat: 37.0686,
       lon: 44.3164,
-      elevationM: 810,
+      elevationM: 820,
       role: "corridor"
     },
     {
@@ -465,10 +468,15 @@ const specTr30: ProvinceSpec = {
     minPlausibleTempC: -38,
     maxPlausibleTempC: 42,
     minPlausibleMslpHpa: 975,
-    maxPlausibleMslpHpa: 1056,
+    maxPlausibleMslpHpa: 1058,
     kalmanTempBiasCapC: 8.5
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 1.8,
+    referenceUrbanFraction: 0.56,
+    coldBasinAirportIcaos: Object.freeze(["LTCW"] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_30: ProvinceSpec = Object.freeze(specTr30);
+export const PROVINCE_SPEC_TR_30: ProvinceSpec = SPEC_TR_30;
 export default PROVINCE_SPEC_TR_30;

@@ -6,20 +6,22 @@ const MARAS_CLIM = TR81_CLIMATOLOGY_1991_2020["TR-46"];
 const MARAS_HYPSO = TR81_HYPSOMETRIC_PROFILES["TR-46"];
 
 /**
- * Bespoke dual-world mountain divide contract for `TR-46` Kahramanmaraş:
- * Southern Mediterranean foothill (`568m` Maraş Merkez -> `2300m` Ahır Dağı / Yedikuyular)
- * vs. Northern Binboğa/Engizek/Berit (`3014m`) walled Göksun & Elbistan–Afşin (`1137–1350m`)
- * extreme snowpack radiative frost basin (`-25..-30°C`, `snowpackBoostFactor: 1.5`, `kalmanTempBiasCapC: 8.0`).
+ * Bespoke dual-world mountain divide & `LTCN` valley-floor airport isolation contract for `TR-46` Kahramanmaraş:
+ * Southern Mediterranean foothill (`568m` Maraş Merkez -> `2300m` Ahır Dağı / Yedikuyular, `525m` `LTCN` Aksu valley floor)
+ * vs. Northern Binboğa/Engizek/Berit (`3014m`) walled Göksun & Elbistan–Afşin (`1137–1368m`)
+ * extreme snowpack radiative frost basin (`-35°C`, `snowpackBoostFactor: 1.5`, `kalmanTempBiasCapC: 8.0`).
  */
 export const TR_46_DUAL_CLIMATE_BASIN_CONTRACT = Object.freeze({
   centerDemRepairedElevationM: 568,
+  ltcnValleyFloorElevationM: 525,
   ahirDagiYedikuyularSummitM: 2300,
   beritDagiDivideM: 3014,
   northernFrostBasinElevationRangeM: Object.freeze([1137, 1368] as const),
-  extremeWinterMinFloorC: -30.0,
+  extremeWinterMinFloorC: -35.0,
   kalmanTempBiasCapC: 8.0,
   snowpackBoostFactor: 1.5,
-  allowedMetarIcaos: Object.freeze(["LTCN"] as const)
+  allowedMetarIcaos: Object.freeze(["LTCN"] as const),
+  coldBasinAirportIcaos: Object.freeze(["LTCN"] as const)
 });
 
 const specTr46: ProvinceSpec = {
@@ -31,7 +33,7 @@ const specTr46: ProvinceSpec = {
   climateRegion: "AKDENIZ",
   calibrationTier: "TIER_A_WMO",
   donorCluster: "MEDITERRANEAN_COASTAL_OROG",
-  icaoWhitelist: ["LTCN"],
+  icaoWhitelist: Object.freeze(["LTCN"]),
   domainBounds: {
     minLat: 37.181,
     maxLat: 38.586,
@@ -180,14 +182,27 @@ const specTr46: ProvinceSpec = {
     },
     "17256": {
       stationId: 17256,
-      nameTr: "Kahramanmaraş Dulkadiroğlu / Havalimanı (LTCN)",
+      nameTr: "Kahramanmaraş Havalimanı (WMO 17256 / LTCN · 525m Vadi Tabanı)",
       lat: 37.5402,
       lon: 36.9685,
       demElevationM: 525,
       subBasinId: "maras_aksu_southern_foothill",
-      urbanFraction: 0.62,
-      coldPoolSusceptibility: 0.36,
-      verticalStratumRole: "basin_floor"
+      urbanFraction: 0.2,
+      coldPoolSusceptibility: 0.8,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
+    LTCN: {
+      stationId: "LTCN",
+      nameTr: "Kahramanmaraş Havalimanı (LTCN · 525m Aksu Vadi Tabanı)",
+      lat: 37.5402,
+      lon: 36.9685,
+      demElevationM: 525,
+      subBasinId: "maras_aksu_southern_foothill",
+      urbanFraction: 0.18,
+      coldPoolSusceptibility: 0.82,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "18282": {
       stationId: 18282,
@@ -197,8 +212,9 @@ const specTr46: ProvinceSpec = {
       demElevationM: 535,
       subBasinId: "maras_aksu_southern_foothill",
       urbanFraction: 0.38,
-      coldPoolSusceptibility: 0.34,
-      verticalStratumRole: "coastal_or_gap"
+      coldPoolSusceptibility: 0.44,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "18156": {
       stationId: 18156,
@@ -478,13 +494,19 @@ const specTr46: ProvinceSpec = {
     }
   ],
   qcAndMosBounds: {
-    minPlausibleTempC: -34,
+    minPlausibleTempC: -36,
     maxPlausibleTempC: 45,
     minPlausibleMslpHpa: 978,
     maxPlausibleMslpHpa: 1052,
     kalmanTempBiasCapC: 8.0
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.4,
+    referenceUrbanFraction: 0.8,
+    coldBasinAirportIcaos: Object.freeze(["LTCN"] as const)
+  })
 };
 
-export const PROVINCE_SPEC_TR_46: ProvinceSpec = Object.freeze(specTr46);
+export const SPEC_TR_46: ProvinceSpec = Object.freeze(specTr46);
+export const PROVINCE_SPEC_TR_46: ProvinceSpec = SPEC_TR_46;
 export default PROVINCE_SPEC_TR_46;

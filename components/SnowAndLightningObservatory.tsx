@@ -28,8 +28,10 @@ import {
 } from "lucide-react";
 import { useWeatherData, useWeatherScrub } from "@/context/WeatherContext";
 import {
+  resolveActiveTemporalView,
   resolveTemporalLightningRadar,
-  type TemporalLightningRadar
+  type TemporalLightningRadar,
+  type TemporalTelemetry
 } from "@/lib/temporal-view";
 import { atmosUiSfx } from "@/lib/ui-sfx";
 import {
@@ -40,23 +42,29 @@ import {
   formatTemperature,
   isSnowLinePhysicallyRelevant
 } from "@/lib/weather-client";
-import type {
-  BlowingSnowRisk,
-  CurrentWeather,
-  DailyPoint,
-  DekSnowStatus,
-  ElevationSnowBand,
-  HourlyPoint,
-  LightningProximityRadar,
-  LightningRangeRingSummary,
-  LightningSafetyLevel,
-  RoadIcingRisk,
-  SnowAndLightningObservatorySummary,
-  StormAssessment,
-  SubseasonalOutlookBundle,
-  UnitSystem,
-  WeatherBundle
+import {
+  isWetActiveSample,
+  PRECIP_WETNESS_CONTRACT,
+  type AtmosEngineMeta,
+  type BlowingSnowRisk,
+  type CurrentWeather,
+  type DailyPoint,
+  type DekSnowStatus,
+  type ElevationSnowBand,
+  type GeoLocation,
+  type HourlyPoint,
+  type LightningProximityRadar,
+  type LightningRangeRingSummary,
+  type LightningSafetyLevel,
+  type RoadIcingRisk,
+  type SnowAndLightningObservatorySummary,
+  type StormAssessment,
+  type SubseasonalOutlookBundle,
+  type UnitSystem,
+  type WeatherBundle
 } from "@/lib/weather-types";
+
+type ProvinceSummaryPayload = NonNullable<WeatherBundle["provinceSummary"]>;
 
 const MONTH_ABBR_TR = [
   "Oca",
@@ -73,7 +81,33 @@ const MONTH_ABBR_TR = [
   "Ara"
 ] as const;
 
+const MARMARA_PROVINCE_CODES = new Set([
+  "TR-10",
+  "TR-16",
+  "TR-17",
+  "TR-34",
+  "TR-41",
+  "TR-59",
+  "TR-77"
+]);
+
+const SUMMIT_NAME_HINT_RE =
+  /zirve|kayak|oteller|dağı|dagi|geçidi|gecidi|yayla|uludağ|uludag|erciyes|palandöken|palandoken|kartalkaya|sarıkamış|sarikamis|ılgaz|ilgaz|kartepe/i;
+
 export type ObservatoryDensityMode = 0 | 1 | 2 | 3;
+
+export type ObservatoryRoleTitleTr =
+  | "Seçili Merkez"
+  | "Seçili İlçe"
+  | "Seçili Zirve";
+
+export interface ObservatoryReferenceRoleResolution {
+  targetElevM: number;
+  refBand: ElevationSnowBand | null;
+  lowestBand: ElevationSnowBand | null;
+  highestBand: ElevationSnowBand | null;
+  roleTitle: ObservatoryRoleTitleTr;
+}
 
 export interface ConvectiveStormWindow {
   id: string;
@@ -94,6 +128,319 @@ interface UserInspectOverride {
   atFocusedDate: string | null;
   mode: "date" | "hour";
   dateYmd: string;
+}
+
+export function normalizeTrSnowToken(raw?: string | null): string {
+  if (!raw || typeof raw !== "string") return "";
+  return raw
+    .trim()
+    .replace(/İ/g, "i")
+    .replace(/I/g, "ı")
+    .toLocaleLowerCase("tr-TR")
+    .replace(/ğ/g, "g")
+    .replace(/ü/g, "u")
+    .replace(/ş/g, "s")
+    .replace(/ı/g, "i")
+    .replace(/ö/g, "o")
+    .replace(/ç/g, "c")
+    .replace(/â/g, "a")
+    .replace(/î/g, "i")
+    .replace(/û/g, "u");
+}
+
+export function sanitizeHourSnowTelemetry(
+  pt: HourlyPoint | null | undefined,
+  matchedTelemetry?: TemporalTelemetry | null
+): {
+  isBoneDry: boolean;
+  isWet: boolean;
+  airSnowCm: number;
+  groundSnowCm: number;
+  roadSnowCm: number;
+  snowpackDepthCm: number;
+  airSnowProbPct: number;
+  snowLineM: number | null;
+  freezingLevelM: number | null;
+  wetBulbZeroM: number | null;
+} {
+  if (!pt) {
+    return {
+      isBoneDry: true,
+      isWet: false,
+      airSnowCm: 0,
+      groundSnowCm: 0,
+      roadSnowCm: 0,
+      snowpackDepthCm: 0,
+      airSnowProbPct: 0,
+      snowLineM: null,
+      freezingLevelM: null,
+      wetBulbZeroM: null
+    };
+  }
+
+  if (matchedTelemetry && matchedTelemetry.time === pt.time) {
+    const isBoneDry =
+      matchedTelemetry.precipitation < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM &&
+      matchedTelemetry.precipProbability < 15;
+    return {
+      isBoneDry,
+      isWet: matchedTelemetry.isWetActive,
+      airSnowCm: matchedTelemetry.airSnowCm,
+      groundSnowCm: matchedTelemetry.groundSnowCm,
+      roadSnowCm: matchedTelemetry.roadSnowCm,
+      snowpackDepthCm: matchedTelemetry.snowpackDepthCm,
+      airSnowProbPct: matchedTelemetry.airSnowProbPct,
+      snowLineM: matchedTelemetry.snowLineM,
+      freezingLevelM: matchedTelemetry.freezingLevelM,
+      wetBulbZeroM: matchedTelemetry.wetBulbZeroM
+    };
+  }
+
+  const precipMm = Math.max(0, pt.precipitation ?? 0);
+  const popPct = Math.max(0, Math.min(100, Math.round(pt.precipProbability ?? 0)));
+  const isBoneDry =
+    precipMm < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM && popPct < 15;
+  const rawAirCm = Math.max(0, pt.airSnowCm ?? 0);
+  const isWet = !isBoneDry && isWetActiveSample(precipMm, rawAirCm);
+  const airSnowCm = isWet ? rawAirCm : 0;
+  const groundSnowCm = isWet ? Math.max(0, pt.groundSnowCm ?? 0) : 0;
+  const roadSnowCm = isWet ? Math.max(0, pt.roadSnowCm ?? 0) : 0;
+  const snowpackDepthCm = Math.max(0, pt.snowpackDepthCm ?? 0);
+  const rawSnowProb = Math.max(0, Math.min(100, Math.round(pt.airSnowProbPct ?? 0)));
+  const airSnowProbPct = isBoneDry
+    ? 0
+    : !isWet
+      ? Math.min(rawSnowProb, popPct)
+      : rawSnowProb;
+
+  return {
+    isBoneDry,
+    isWet,
+    airSnowCm,
+    groundSnowCm,
+    roadSnowCm,
+    snowpackDepthCm,
+    airSnowProbPct,
+    snowLineM: pt.snowLineElevationM ?? null,
+    freezingLevelM: pt.freezingLevelM ?? null,
+    wetBulbZeroM: pt.wetBulbZeroM ?? null
+  };
+}
+
+export function sanitizeDaySnowProbPct(d: DailyPoint): number {
+  const precipSum = Math.max(0, d.precipSum ?? 0);
+  const popMax = Math.max(0, Math.min(100, Math.round(d.precipProbabilityMax ?? 0)));
+  const airSum = Math.max(0, d.airSnowSumCm ?? 0);
+  if (
+    precipSum < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM &&
+    popMax < 15 &&
+    airSum < 0.05
+  ) {
+    return 0;
+  }
+  return Math.max(0, Math.min(100, Math.round(d.snowProbMaxPct ?? 0)));
+}
+
+export function resolveObservatoryReferenceBandAndRole(params: {
+  bands: readonly ElevationSnowBand[];
+  targetElevationM: number;
+  location?: GeoLocation | null;
+  cityName?: string;
+  districtName?: string | null;
+  provinceSummary?: ProvinceSummaryPayload | null;
+  engineMeta?: AtmosEngineMeta | null;
+}): ObservatoryReferenceRoleResolution {
+  const {
+    bands,
+    targetElevationM,
+    location,
+    cityName,
+    districtName,
+    provinceSummary,
+    engineMeta
+  } = params;
+
+  const targetElevM = Math.round(
+    Number.isFinite(targetElevationM) ? targetElevationM : 100
+  );
+
+  let refBand: ElevationSnowBand | null = null;
+  let lowestBand: ElevationSnowBand | null = null;
+  let highestBand: ElevationSnowBand | null = null;
+
+  if (bands.length > 0) {
+    let bestDiff = Infinity;
+    for (const b of bands) {
+      const diff = Math.abs(b.elevationM - targetElevM);
+      if (
+        diff < bestDiff ||
+        (diff === bestDiff && b.isReferenceBand && !refBand?.isReferenceBand)
+      ) {
+        bestDiff = diff;
+        refBand = b;
+      }
+      if (!lowestBand || b.elevationM < lowestBand.elevationM) {
+        lowestBand = b;
+      }
+      if (!highestBand || b.elevationM > highestBand.elevationM) {
+        highestBand = b;
+      }
+    }
+  }
+
+  const locName = (location?.name ?? cityName ?? "").trim();
+  const locId = (location?.id ?? "").trim().toLowerCase();
+  const rawDistrict = (
+    districtName ??
+    location?.district ??
+    engineMeta?.mgmDistrictMatched ??
+    ""
+  ).trim();
+
+  const rawProvOrAdmin = (
+    provinceSummary?.provinceName ??
+    engineMeta?.provinceName ??
+    location?.admin1 ??
+    ""
+  ).trim();
+  const adminBase = rawProvOrAdmin.split(/[·(—–]/)[0]?.trim() ?? rawProvOrAdmin;
+
+  const isSummitByBandId =
+    refBand !== null &&
+    (refBand.id === "uludag_summit" ||
+      refBand.id.toLowerCase().includes("summit"));
+
+  const isSummitByName = SUMMIT_NAME_HINT_RE.test(locName);
+
+  const isSummitByHypsometry =
+    refBand !== null &&
+    highestBand !== null &&
+    lowestBand !== null &&
+    targetElevM >= 1750 &&
+    refBand === highestBand &&
+    targetElevM - lowestBand.elevationM >= 500;
+
+  if (isSummitByBandId || isSummitByName || isSummitByHypsometry) {
+    return {
+      targetElevM,
+      refBand,
+      lowestBand,
+      highestBand,
+      roleTitle: "Seçili Zirve"
+    };
+  }
+
+  const isCenterId =
+    locId === "bursa-tr" ||
+    locId.endsWith("-merkez") ||
+    locId === "observatory-ref";
+
+  const normDistrict = normalizeTrSnowToken(rawDistrict);
+  const normAdmin = normalizeTrSnowToken(adminBase);
+  const normLocName = normalizeTrSnowToken(locName);
+
+  const hasDistinctExplicitDistrict =
+    normDistrict.length > 0 &&
+    !isCenterId &&
+    normDistrict !== "merkez" &&
+    !normDistrict.endsWith(" merkez") &&
+    (normAdmin.length === 0 || normDistrict !== normAdmin);
+
+  const resolvedProvinceCode =
+    location?.provinceCode ??
+    provinceSummary?.provinceCode ??
+    engineMeta?.provinceCode ??
+    null;
+  const isTurkishProvinceContext =
+    (typeof resolvedProvinceCode === "string" &&
+      resolvedProvinceCode.startsWith("TR-")) ||
+    location?.countryCode === "TR" ||
+    location?.country === "Türkiye";
+
+  const hasDistinctSubProvinceLocation =
+    !isCenterId &&
+    locId.length > 0 &&
+    isTurkishProvinceContext &&
+    normLocName.length > 0 &&
+    normAdmin.length > 0 &&
+    normLocName !== normAdmin &&
+    !normLocName.includes("merkez");
+
+  const hasOtherProvinceCenterBand =
+    !isCenterId &&
+    locId.length === 0 &&
+    normLocName.length > 0 &&
+    !normLocName.includes("merkez") &&
+    bands.some((b) => {
+      if (refBand && b.id === refBand.id) return false;
+      const bNorm = normalizeTrSnowToken(b.labelTr);
+      return (
+        bNorm.includes("merkez") &&
+        !bNorm.startsWith(normLocName) &&
+        normLocName !== bNorm.split(/\s+/)[0]
+      );
+    });
+
+  const isExplicitDistrictBandId =
+    !isCenterId &&
+    refBand !== null &&
+    (refBand.id.toLowerCase().includes("district") ||
+      (/^tr-\d{2}_[a-z0-9]+/i.test(refBand.id) &&
+        !/^tr-\d{2}_band_/i.test(refBand.id) &&
+        !refBand.id.toLowerCase().includes("merkez")));
+
+  if (
+    hasDistinctExplicitDistrict ||
+    hasDistinctSubProvinceLocation ||
+    hasOtherProvinceCenterBand ||
+    isExplicitDistrictBandId
+  ) {
+    return {
+      targetElevM,
+      refBand,
+      lowestBand,
+      highestBand,
+      roleTitle: "Seçili İlçe"
+    };
+  }
+
+  return {
+    targetElevM,
+    refBand,
+    lowestBand,
+    highestBand,
+    roleTitle: "Seçili Merkez"
+  };
+}
+
+export function sanitizeElevationBandsForProvince(
+  bands: readonly ElevationSnowBand[],
+  provinceCode: string | null | undefined,
+  fallbackCenterName: string
+): ElevationSnowBand[] {
+  if (!provinceCode || provinceCode === "TR-16" || provinceCode === "GLOBAL") {
+    return [...bands];
+  }
+  const allowMarmara = MARMARA_PROVINCE_CODES.has(provinceCode);
+  const bursaLeakRe = allowMarmara
+    ? /uludağ|uludag|mudanya|çekirge|cekirge|17116|17676/i
+    : /uludağ|uludag|mudanya|çekirge|cekirge|marmara|17116|17676/i;
+
+  return bands.map((b, idx) => {
+    if (!bursaLeakRe.test(b.labelTr)) return b;
+    const cleanFallback =
+      idx === 0
+        ? "Alt Havza"
+        : idx === 1
+          ? `${fallbackCenterName} Merkez`
+          : idx === 2
+            ? "Yamaç Kuşağı"
+            : "Zirve Kuşağı";
+    return {
+      ...b,
+      labelTr: cleanFallback
+    };
+  });
 }
 
 function useOptionalWeatherScrub() {
@@ -147,40 +494,219 @@ function describeIcingTr(risk: RoadIcingRisk | undefined): {
   };
 }
 
-function describeDekTr(
-  dek: DekSnowStatus | undefined,
-  deltaT: number | null | undefined,
-  unit: UnitSystem
-): {
+export function resolveObservatoryDekBadge(params: {
+  dek: DekSnowStatus | undefined;
+  deltaT: number | null | undefined;
+  unit: UnitSystem;
+  provinceCode?: string | null;
+  waterBodyLabelTr?: string | null;
+  activeWaterBodies?: ProvinceSummaryPayload["activeWaterBodies"];
+  marmaraSstC?: number | null;
+}): {
   label: string;
   cls: string;
-} {
+} | null {
+  const {
+    dek,
+    deltaT,
+    unit,
+    provinceCode,
+    waterBodyLabelTr,
+    activeWaterBodies,
+    marmaraSstC
+  } = params;
+
+  const effectiveDek: DekSnowStatus = dek ?? "none";
   const dtTxt =
-    deltaT !== null && deltaT !== undefined && Number.isFinite(deltaT)
+    effectiveDek !== "none" &&
+    deltaT !== null &&
+    deltaT !== undefined &&
+    Number.isFinite(deltaT)
       ? ` (ΔT ${formatTempDelta(deltaT, unit, { decimals: 1, showUnit: true })})`
       : "";
-  if (dek === "heavy_dek") {
+
+  const isTr16 = provinceCode === "TR-16";
+  const allowMarmara = !provinceCode || MARMARA_PROVINCE_CODES.has(provinceCode);
+
+  let rawWaterLabel: string | null = null;
+  let resolvedKind:
+    | ProvinceSummaryPayload["activeWaterBodies"][number]["kind"]
+    | undefined;
+
+  // If engineMeta explicitly marks `waterBodyLabelTr: null` (inland sub-basin/province) and DEK is inactive, hide badge
+  if (waterBodyLabelTr === null && effectiveDek === "none") {
+    return null;
+  }
+
+  if (typeof waterBodyLabelTr === "string" && waterBodyLabelTr.trim().length > 0) {
+    const candidate = waterBodyLabelTr.trim();
+    if (allowMarmara || !/marmara|mudanya|uludağ|uludag/i.test(candidate)) {
+      rawWaterLabel = candidate;
+      const matched = activeWaterBodies?.find(
+        (wb) =>
+          wb.labelTr === candidate ||
+          normalizeTrSnowToken(candidate).includes(
+            normalizeTrSnowToken(wb.labelTr.slice(0, 10))
+          )
+      );
+      resolvedKind = matched?.kind;
+    }
+  }
+
+  if (!rawWaterLabel && activeWaterBodies && activeWaterBodies.length > 0) {
+    // Only open seas, inland seas, and large alkaline DEK lakes (e.g. Lake Van) drive synoptic DEK;
+    // shallow inland freshwater lakes (e.g. Konya Beyşehir) must NOT emit sea-effect snow labels when DEK is none!
+    const dekCapableBody = activeWaterBodies.find(
+      (wb) =>
+        (wb.kind === "open_sea" ||
+          wb.kind === "inland_sea" ||
+          wb.kind === "alkaline_lake") &&
+        (allowMarmara || !/marmara|mudanya|uludağ|uludag/i.test(wb.labelTr))
+    );
+    if (dekCapableBody) {
+      rawWaterLabel = dekCapableBody.labelTr;
+      resolvedKind = dekCapableBody.kind;
+    } else if (effectiveDek !== "none") {
+      const anyBody = activeWaterBodies[0];
+      if (anyBody && (allowMarmara || !/marmara/i.test(anyBody.labelTr))) {
+        rawWaterLabel = anyBody.labelTr;
+        resolvedKind = anyBody.kind;
+      }
+    }
+  }
+
+  if (
+    !rawWaterLabel &&
+    isTr16 &&
+    typeof marmaraSstC === "number" &&
+    Number.isFinite(marmaraSstC)
+  ) {
+    rawWaterLabel = "Marmara Denizi";
+    resolvedKind = "inland_sea";
+  }
+
+  // Filter out non-DEK freshwater lakes/corridors when `dek === "none"`
+  if (
+    rawWaterLabel &&
+    effectiveDek === "none" &&
+    (resolvedKind === "fresh_lake" ||
+      (/göl|baraj/i.test(rawWaterLabel) &&
+        resolvedKind !== "alkaline_lake" &&
+        !/van\s+gölü/i.test(rawWaterLabel)))
+  ) {
+    return null;
+  }
+
+  // Landlocked / waterbody-free province with `dek === "none"` -> emit ZERO sea-effect reference!
+  if (!rawWaterLabel && effectiveDek === "none") {
+    return null;
+  }
+
+  if (rawWaterLabel) {
+    const cleanedBase =
+      rawWaterLabel
+        .replace(/\s*\([^)]*\)/g, "")
+        .split(/\s+[—–]\s+/)[0]
+        ?.trim() || rawWaterLabel;
+
+    const isLake =
+      resolvedKind === "alkaline_lake" ||
+      resolvedKind === "fresh_lake" ||
+      /göl/i.test(cleanedBase);
+
+    const seaStem = cleanedBase.replace(/\s+Denizi$/i, " Deniz").trim();
+    const effectCore = isLake
+      ? `${cleanedBase} Etkisi`
+      : `${seaStem} Etkisi (DEK)`;
+
+    if (effectiveDek === "heavy_dek") {
+      return {
+        label: `Kuvvetli ${effectCore}${dtTxt}`,
+        cls: "border-cyan-300/45 bg-cyan-400/15 text-cyan-100"
+      };
+    }
+    if (effectiveDek === "moderate_dek") {
+      return {
+        label: `${effectCore}${dtTxt}`,
+        cls: "border-sky-400/40 bg-sky-400/12 text-sky-200"
+      };
+    }
+    if (effectiveDek === "watch") {
+      return {
+        label: `Zayıf ${effectCore}${dtTxt}`,
+        cls: "border-white/15 bg-white/[0.06] text-ink-secondary"
+      };
+    }
+    return {
+      label: `${effectCore}: Pasif`,
+      cls: "border-white/10 bg-white/[0.03] text-ink-muted"
+    };
+  }
+
+  if (effectiveDek === "heavy_dek") {
     return {
       label: `Kuvvetli DEK Bantları${dtTxt}`,
       cls: "border-cyan-300/45 bg-cyan-400/15 text-cyan-100"
     };
   }
-  if (dek === "moderate_dek") {
+  if (effectiveDek === "moderate_dek") {
     return {
-      label: `Aktif Deniz Etkisi (DEK)${dtTxt}`,
+      label: `Aktif Deniz/Göl Etkisi (DEK)${dtTxt}`,
       cls: "border-sky-400/40 bg-sky-400/12 text-sky-200"
     };
   }
-  if (dek === "watch") {
-    return {
-      label: `Zayıf DEK Potansiyeli${dtTxt}`,
-      cls: "border-white/15 bg-white/[0.06] text-ink-secondary"
-    };
-  }
   return {
-    label: "DEK Yok",
-    cls: "border-white/10 bg-white/[0.03] text-ink-muted"
+    label: `Zayıf DEK Potansiyeli${dtTxt}`,
+    cls: "border-white/15 bg-white/[0.06] text-ink-secondary"
   };
+}
+
+export function resolveObservatoryLiveSnowpackBadge(params: {
+  mgmLiveSnowpackCm?: number | null;
+  provinceCode?: string | null;
+  locationName?: string;
+  refBandLabelTr?: string | null;
+  unit: UnitSystem;
+}): string | null {
+  const { mgmLiveSnowpackCm, provinceCode, locationName, refBandLabelTr, unit } =
+    params;
+  if (
+    mgmLiveSnowpackCm === null ||
+    mgmLiveSnowpackCm === undefined ||
+    !Number.isFinite(mgmLiveSnowpackCm) ||
+    mgmLiveSnowpackCm <= 0
+  ) {
+    return null;
+  }
+
+  const depthText = formatSnowDepth(mgmLiveSnowpackCm, unit);
+  const isTr16 =
+    provinceCode === "TR-16" ||
+    (!provinceCode && /uludağ|uludag/i.test(locationName ?? ""));
+  const isUludag =
+    isTr16 &&
+    (/uludağ|uludag/i.test(locationName ?? "") ||
+      /uludağ|uludag/i.test(refBandLabelTr ?? ""));
+
+  if (isUludag) {
+    return `MGM Canlı Kar (Uludağ 17676): ${depthText}`;
+  }
+
+  const rawStationLabel = (
+    locationName?.trim() ||
+    refBandLabelTr?.trim() ||
+    "İstasyon"
+  )
+    .replace(/\b17676\b/g, "")
+    .replace(/\s*\(\s*\)/g, "")
+    .trim();
+
+  const safeLabel =
+    !isTr16 && /uludağ|uludag|mudanya|çekirge|cekirge|marmara/i.test(rawStationLabel)
+      ? "Seçili İstasyon"
+      : rawStationLabel;
+
+  return `MGM Canlı Kar (${safeLabel}): ${depthText}`;
 }
 
 function describeBlowingTr(risk: BlowingSnowRisk | undefined): string {
@@ -244,7 +770,7 @@ export function resolveObservatoryDensityMode(
     daily.some(
       (d) =>
         (d.airSnowSumCm ?? 0) >= 0.1 ||
-        (d.snowProbMaxPct ?? 0) >= 30 ||
+        sanitizeDaySnowProbPct(d) >= 30 ||
         (d.elevationSnowBands?.some((b) => b.airSnowCm >= 0.5) ?? false)
     );
 
@@ -406,7 +932,9 @@ function buildDailyFallbackRadar(
 function buildMinimalBundleForRadar(
   hourly: HourlyPoint[],
   daily: DailyPoint[],
-  summary: SnowAndLightningObservatorySummary
+  summary: SnowAndLightningObservatorySummary,
+  location?: GeoLocation | null,
+  cityName?: string
 ): WeatherBundle {
   const h0 = hourly[0];
   const fallbackCurrent: CurrentWeather = {
@@ -454,14 +982,19 @@ function buildMinimalBundleForRadar(
   };
 
   return {
-    location: {
-      id: "observatory-ref",
-      name: "Merkez",
-      country: "TR",
-      lat: 40.23,
-      lon: 29.01,
-      elevation: summary.referenceElevationM
-    },
+    location: location
+      ? {
+          ...location,
+          elevation: location.elevation ?? summary.referenceElevationM
+        }
+      : {
+          id: "observatory-ref",
+          name: cityName || "Merkez",
+          country: "TR",
+          lat: 39.0,
+          lon: 35.0,
+          elevation: summary.referenceElevationM
+        },
     source: "hybrid-nwp",
     fetchedAt: summary.lightningRadar.updatedAtIso,
     timezone: "UTC",
@@ -745,15 +1278,24 @@ function DayHourlySnowVectorSlider({
   const activeLocalIdx = matchedLocalIdx >= 0 ? matchedLocalIdx : 0;
   const activeEntry = dayHours[activeLocalIdx] ?? dayHours[0];
 
+  const sanitizedSlots = useMemo(
+    () =>
+      dayHours.map((dh) => ({
+        ...dh,
+        clean: sanitizeHourSnowTelemetry(dh.pt)
+      })),
+    [dayHours]
+  );
+
   const maxHourBar = useMemo(
     () =>
       Math.max(
         0.8,
-        ...dayHours.map((dh) =>
-          Math.max(dh.pt.airSnowCm ?? 0, dh.pt.groundSnowCm ?? 0)
+        ...sanitizedSlots.map((dh) =>
+          Math.max(dh.clean.airSnowCm, dh.clean.groundSnowCm)
         )
       ),
-    [dayHours]
+    [sanitizedSlots]
   );
 
   const selectByLocalIndex = useCallback(
@@ -852,8 +1394,9 @@ function DayHourlySnowVectorSlider({
   };
 
   const activePt = activeEntry?.pt;
+  const activeClean = sanitizedSlots[activeLocalIdx]?.clean ?? sanitizeHourSnowTelemetry(activePt);
   const valueText = activePt
-    ? `${dayName} ${activePt.hourLabel} · T ${formatTemperature(activePt.temperature, unit, { decimals: 1, showUnit: true })} (Tw ${formatTemperature(activePt.wetBulbC ?? activePt.temperature, unit, { decimals: 1, showUnit: true })}) · Havada ${formatSnowDepth(activePt.airSnowCm ?? 0, unit, { per: "hour" })} · Zeminde ${formatSnowDepth(activePt.groundSnowCm ?? 0, unit, { per: "hour" })} · Örtü ${formatSnowDepth(activePt.snowpackDepthCm ?? 0, unit)}`
+    ? `${dayName} ${activePt.hourLabel} · T ${formatTemperature(activePt.temperature, unit, { decimals: 1, showUnit: true })} (Tw ${formatTemperature(activePt.wetBulbC ?? activePt.temperature, unit, { decimals: 1, showUnit: true })}) · Havada ${formatSnowDepth(activeClean.airSnowCm, unit, { per: "hour" })} · Zeminde ${formatSnowDepth(activeClean.groundSnowCm, unit, { per: "hour" })} · Örtü ${formatSnowDepth(activeClean.snowpackDepthCm, unit)}`
     : `${dayName} saatlik kar akışı`;
 
   const svgW = 288;
@@ -904,10 +1447,10 @@ function DayHourlySnowVectorSlider({
             stroke="rgba(255,255,255,0.09)"
             strokeWidth="1"
           />
-          {dayHours.map(({ pt, globalIdx }, i) => {
-            const hAir = pt.airSnowCm ?? 0;
-            const hGnd = pt.groundSnowCm ?? 0;
-            const hProb = pt.airSnowProbPct ?? 0;
+          {sanitizedSlots.map(({ pt, globalIdx, clean }, i) => {
+            const hAir = clean.airSnowCm;
+            const hGnd = clean.groundSnowCm;
+            const hProb = clean.airSnowProbPct;
             const airFrac =
               hAir > 0
                 ? Math.max(0.14, Math.min(1, hAir / maxHourBar))
@@ -1121,6 +1664,11 @@ export interface SnowAndLightningObservatoryProps {
   summary?: SnowAndLightningObservatorySummary;
   storm?: StormAssessment;
   temporalLightningRadar?: TemporalLightningRadar;
+  bundle?: WeatherBundle | null;
+  location?: GeoLocation | null;
+  provinceSummary?: ProvinceSummaryPayload | null;
+  engineMeta?: AtmosEngineMeta | null;
+  mgmLiveSnowpackCm?: number | null;
   focusedDate?: string | null;
   onSelectDate?: (ymd: string) => void;
   onJumpTo30dSnow?: () => void;
@@ -1139,6 +1687,11 @@ function SnowAndLightningObservatoryBase({
   subseasonal,
   summary,
   temporalLightningRadar,
+  bundle: bundleProp,
+  location: locationProp,
+  provinceSummary: provinceSummaryProp,
+  engineMeta: engineMetaProp,
+  mgmLiveSnowpackCm: mgmLiveSnowpackProp,
   focusedDate: focusedDateProp,
   onSelectDate,
   onJumpTo30dSnow,
@@ -1153,13 +1706,33 @@ function SnowAndLightningObservatoryBase({
   const dataCtx = useOptionalWeatherData();
 
   const ctxBundle = dataCtx?.bundle ?? null;
+  const matchedCtxBundle =
+    ctxBundle && (ctxBundle.hourly === hourly || ctxBundle.daily === daily)
+      ? ctxBundle
+      : null;
+
+  const effectiveBundle = bundleProp ?? matchedCtxBundle;
+  const effectiveLocation = locationProp ?? effectiveBundle?.location ?? null;
+  const effectiveProvinceSummary =
+    provinceSummaryProp ?? effectiveBundle?.provinceSummary ?? null;
+  const effectiveEngineMeta =
+    engineMetaProp ?? effectiveBundle?.hybrid?.engineMeta ?? null;
+
+  const resolvedProvinceCode =
+    effectiveLocation?.provinceCode ??
+    effectiveProvinceSummary?.provinceCode ??
+    effectiveEngineMeta?.provinceCode ??
+    null;
+
   const ctxFrameIndex = scrubCtx?.frameIndex ?? null;
-  const ctxTemporalRadar = scrubCtx?.temporalView?.lightningRadar ?? null;
+  const ctxTemporalView = scrubCtx?.temporalView ?? null;
+  const ctxTemporalRadar = ctxTemporalView?.lightningRadar ?? null;
   const ctxSetFrameIndex = scrubCtx?.setFrameIndex ?? null;
   const ctxSetFocusedDate = scrubCtx?.setFocusedDate ?? null;
 
   const cityName =
     cityNameProp ??
+    effectiveLocation?.name ??
     ctxBundle?.location.name ??
     dataCtx?.activeLocation.name ??
     "Merkez";
@@ -1183,7 +1756,7 @@ function SnowAndLightningObservatoryBase({
   );
   const activeHour = hourly[clampedHourIdx] ?? null;
   const todayYmd = daily[0]?.date ?? hourly[0]?.time.slice(0, 10) ?? "";
-  const anchorKey = `${cityName}|${todayYmd}`;
+  const anchorKey = `${resolvedProvinceCode ?? ""}|${effectiveLocation?.id ?? cityName}|${todayYmd}`;
   const externalFocusedDate = focusedDateProp ?? scrubCtx?.focusedDate ?? null;
 
   const defaultSnowDate = useMemo(() => {
@@ -1195,12 +1768,18 @@ function SnowAndLightningObservatoryBase({
       return daily[0].date;
     }
     const firstCitySnow = daily.find(
-      (d) => (d.airSnowSumCm ?? 0) >= 0.1 || (d.snowProbMaxPct ?? 0) >= 25
+      (d) => (d.airSnowSumCm ?? 0) >= 0.1 || sanitizeDaySnowProbPct(d) >= 25
     );
     if (firstCitySnow) return firstCitySnow.date;
-    const firstHighlandSnow = daily.find((d) =>
-      d.elevationSnowBands?.some((b) => b.airSnowCm >= 0.3 || b.snowProbPct >= 30)
-    );
+    const firstHighlandSnow = daily.find((d) => {
+      const isDayBoneDry =
+        (d.precipSum ?? 0) < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM &&
+        (d.precipProbabilityMax ?? 0) < 15 &&
+        (d.airSnowSumCm ?? 0) < 0.05;
+      return d.elevationSnowBands?.some(
+        (b) => b.airSnowCm >= 0.3 || (!isDayBoneDry && b.snowProbPct >= 30)
+      );
+    });
     return firstHighlandSnow?.date ?? daily[0]?.date ?? "";
   }, [daily, summary]);
 
@@ -1357,19 +1936,75 @@ function SnowAndLightningObservatoryBase({
     }, dayHours[0]);
   }, [dayHours]);
 
-  const refElevM = Math.round(summary?.referenceElevationM ?? 100);
-  const isSummitRef = refElevM >= 1150;
-  const isFoothillRef = refElevM >= 380 && refElevM < 1150;
-  const refRoleShortTr = isSummitRef
-    ? "Seçili Zirve"
-    : isFoothillRef
-      ? "Seçili Yamaç"
-      : "Seçili Merkez";
+  // Resolve target elevation (`bundle.location.elevation` or explicit `summary.referenceElevationM`)
+  const hasSummaryOverride =
+    summary !== undefined &&
+    effectiveBundle !== null &&
+    effectiveBundle.snowAndLightning !== summary;
+
+  const targetElevM = Math.round(
+    locationProp?.elevation ??
+      (hasSummaryOverride
+        ? summary.referenceElevationM
+        : effectiveLocation?.elevation ?? summary?.referenceElevationM ?? 100)
+  );
+  const refElevM = Math.round(summary?.referenceElevationM ?? targetElevM);
+
+  const isHourView = inspectMode === "hour" && activeHour !== null;
+
+  const representativeBands = useMemo(() => {
+    const inspectedBands =
+      (isHourView ? activeHour?.elevationSnowBands : activeDay?.elevationSnowBands) ??
+      [];
+    const fallbackBands =
+      inspectedBands.length > 0
+        ? inspectedBands
+        : daily.find((d) => (d.elevationSnowBands?.length ?? 0) > 0)
+            ?.elevationSnowBands ??
+          hourly.find((h) => (h.elevationSnowBands?.length ?? 0) > 0)
+            ?.elevationSnowBands ??
+          [];
+    return sanitizeElevationBandsForProvince(
+      fallbackBands,
+      resolvedProvinceCode,
+      cityName
+    );
+  }, [
+    activeDay?.elevationSnowBands,
+    activeHour?.elevationSnowBands,
+    cityName,
+    daily,
+    hourly,
+    isHourView,
+    resolvedProvinceCode
+  ]);
+
+  const roleResolution = useMemo(
+    () =>
+      resolveObservatoryReferenceBandAndRole({
+        bands: representativeBands,
+        targetElevationM: targetElevM,
+        location: effectiveLocation,
+        cityName,
+        provinceSummary: effectiveProvinceSummary,
+        engineMeta: effectiveEngineMeta
+      }),
+    [
+      cityName,
+      effectiveEngineMeta,
+      effectiveLocation,
+      effectiveProvinceSummary,
+      representativeBands,
+      targetElevM
+    ]
+  );
+
+  const refRoleShortTr = roleResolution.roleTitle;
 
   const refSnowDatesCount15d = useMemo(
     () =>
       daily.filter(
-        (d) => (d.airSnowSumCm ?? 0) >= 0.1 || (d.snowProbMaxPct ?? 0) >= 20
+        (d) => (d.airSnowSumCm ?? 0) >= 0.1 || sanitizeDaySnowProbPct(d) >= 20
       ).length,
     [daily]
   );
@@ -1377,7 +2012,8 @@ function SnowAndLightningObservatoryBase({
   const highBandOnlySnowDatesCount15d = useMemo(
     () =>
       daily.filter((d) => {
-        const hasRef = (d.airSnowSumCm ?? 0) >= 0.1 || (d.snowProbMaxPct ?? 0) >= 20;
+        const hasRef =
+          (d.airSnowSumCm ?? 0) >= 0.1 || sanitizeDaySnowProbPct(d) >= 20;
         if (hasRef) return false;
         return (
           d.elevationSnowBands?.some(
@@ -1418,7 +2054,7 @@ function SnowAndLightningObservatoryBase({
         temperatureC: d.tempMin,
         precipMmHr: (d.precipSum ?? 0) >= 0.5 ? 0.2 : 0,
         precipProbabilityPct: d.precipProbabilityMax,
-        airSnowProbPct: d.snowProbMaxPct ?? 0,
+        airSnowProbPct: sanitizeDaySnowProbPct(d),
         snowpackDepthCm: d.maxSnowpackDepthCm ?? 0
       })
     );
@@ -1445,13 +2081,45 @@ function SnowAndLightningObservatoryBase({
 
   const bundleForRadar = useMemo(() => {
     if (!summary) return null;
-    if (ctxBundle && ctxBundle.hourly === hourly) {
-      return ctxBundle;
+    if (effectiveBundle && effectiveBundle.hourly === hourly) {
+      return effectiveBundle;
     }
-    return buildMinimalBundleForRadar(hourly, daily, summary);
-  }, [ctxBundle, daily, hourly, summary]);
+    return buildMinimalBundleForRadar(
+      hourly,
+      daily,
+      summary,
+      effectiveLocation,
+      cityName
+    );
+  }, [cityName, daily, effectiveBundle, effectiveLocation, hourly, summary]);
 
-  const isHourView = inspectMode === "hour" && activeHour !== null;
+  // Synchronized `temporalView.telemetry` for the active `clampedHourIdx`
+  const matchedHourTemporalTelemetry = useMemo((): TemporalTelemetry | null => {
+    if (
+      ctxTemporalView &&
+      ctxFrameIndex === clampedHourIdx &&
+      ctxBundle?.hourly === hourly
+    ) {
+      return ctxTemporalView.telemetry;
+    }
+    if (effectiveBundle && effectiveBundle.hourly === hourly) {
+      return resolveActiveTemporalView(effectiveBundle, clampedHourIdx).telemetry;
+    }
+    return null;
+  }, [
+    clampedHourIdx,
+    ctxBundle?.hourly,
+    ctxFrameIndex,
+    ctxTemporalView,
+    effectiveBundle,
+    hourly
+  ]);
+
+  const cleanActiveHourSnow = useMemo(
+    () => sanitizeHourSnowTelemetry(activeHour, matchedHourTemporalTelemetry),
+    [activeHour, matchedHourTemporalTelemetry]
+  );
+
   const isFutureDateInspect =
     !isHourView && Boolean(effectiveSelectedDate) && effectiveSelectedDate !== todayYmd;
 
@@ -1567,8 +2235,8 @@ function SnowAndLightningObservatoryBase({
   const scrubbedHourHasActiveHazard =
     clampedHourIdx > 0 &&
     activeHour !== null &&
-    ((activeHour.airSnowCm ?? 0) >= 0.08 ||
-      (activeHour.airSnowProbPct ?? 0) >= 25 ||
+    (cleanActiveHourSnow.airSnowCm >= 0.08 ||
+      cleanActiveHourSnow.airSnowProbPct >= 25 ||
       (activeHour.lightningProbPct ?? 0) > 20 ||
       Boolean(activeHour.isThundersnow));
 
@@ -1741,49 +2409,54 @@ function SnowAndLightningObservatoryBase({
     );
   }
 
-  // Unified Snow & Ground Energy Readout Values
+  // Unified Snow & Ground Energy Readout Values (100% locked to `temporalView.telemetry` / dry-air contract)
   const airSnowValCm = isHourView
-    ? activeHour.airSnowCm ?? 0
+    ? cleanActiveHourSnow.airSnowCm
     : activeDay.airSnowSumCm ?? 0;
   const airSnowP90Cm = isHourView
-    ? Math.max(airSnowValCm, Number(((activeHour.airSnowCm ?? 0) * 1.35).toFixed(1)))
+    ? Math.max(airSnowValCm, Number((airSnowValCm * 1.35).toFixed(1)))
     : activeDay.airSnowP90Cm ?? airSnowValCm;
   const snowProbPct = isHourView
-    ? activeHour.airSnowProbPct ?? 0
-    : activeDay.snowProbMaxPct ?? 0;
+    ? cleanActiveHourSnow.airSnowProbPct
+    : sanitizeDaySnowProbPct(activeDay);
 
   const groundSnowValCm = isHourView
-    ? activeHour.groundSnowCm ?? 0
+    ? cleanActiveHourSnow.groundSnowCm
     : activeDay.groundSnowSumCm ?? 0;
   const groundSnowP90Cm = isHourView
-    ? Math.max(
-        groundSnowValCm,
-        Number(((activeHour.groundSnowCm ?? 0) * 1.35).toFixed(1))
-      )
+    ? Math.max(groundSnowValCm, Number((groundSnowValCm * 1.35).toFixed(1)))
     : activeDay.groundSnowP90Cm ?? groundSnowValCm;
   const snowpackDepthCm = isHourView
-    ? activeHour.snowpackDepthCm ?? 0
+    ? cleanActiveHourSnow.snowpackDepthCm
     : activeDay.maxSnowpackDepthCm ?? 0;
 
   const roadSnowValCm = isHourView
-    ? activeHour.roadSnowCm ?? 0
+    ? cleanActiveHourSnow.roadSnowCm
     : activeDay.roadSnowSumCm ?? 0;
 
   const soilTempValC = isHourView
-    ? activeHour.soilTempC ?? summary.soilTempNowC
+    ? matchedHourTemporalTelemetry?.soilTempC ??
+      activeHour.soilTempC ??
+      summary.soilTempNowC
     : activeDay.minSoilTempC ?? summary.soilTempNowC;
   const roadTempValC = isHourView
-    ? activeHour.roadTempC ?? summary.roadTempNowC
+    ? matchedHourTemporalTelemetry?.roadTempC ??
+      activeHour.roadTempC ??
+      summary.roadTempNowC
     : activeDay.minRoadTempC ?? summary.roadTempNowC;
 
   const slrVal = isHourView
     ? activeHour.snowSlr ?? 0
     : activeDay.snowSlrMean ?? 0;
   const snowQuality = isHourView
-    ? activeHour.snowQualityTr ?? "Yok"
+    ? matchedHourTemporalTelemetry
+      ? matchedHourTemporalTelemetry.snowQualityTr
+      : !cleanActiveHourSnow.isWet || airSnowValCm <= 0
+        ? "Yok"
+        : activeHour.snowQualityTr ?? "Yok"
     : activeDay.snowQualityTr ?? "Yok";
   const snowLineM = isHourView
-    ? activeHour.snowLineElevationM ?? null
+    ? cleanActiveHourSnow.snowLineM
     : activeDay.minSnowLineM ?? null;
 
   const dayMinTemp850 =
@@ -1795,17 +2468,33 @@ function SnowAndLightningObservatoryBase({
         }, null)
       : null;
 
+  const dayMinFreezingLevelM =
+    dayHours.length > 0
+      ? dayHours.reduce<number | null>((acc, dh) => {
+          const v = dh.pt.freezingLevelM;
+          if (v === null || v === undefined || !Number.isFinite(v)) return acc;
+          return acc === null ? v : Math.min(acc, v);
+        }, null)
+      : activeHour?.freezingLevelM ?? null;
+
+  const activeFreezingLevelM = isHourView
+    ? cleanActiveHourSnow.freezingLevelM
+    : dayMinFreezingLevelM;
+
   const showActiveSnowLine = isHourView
-    ? isSnowLinePhysicallyRelevant({
-        snowLineElevationM: snowLineM,
-        baseElevationM: summary.referenceElevationM,
-        temperatureC: activeHour.temperature,
-        temp850hPa: activeHour.temp850hPa,
-        precipMmHr: activeHour.precipitation,
-        precipProbabilityPct: activeHour.precipProbability,
-        airSnowProbPct: activeHour.airSnowProbPct ?? 0,
-        snowpackDepthCm: activeHour.snowpackDepthCm ?? 0
-      })
+    ? matchedHourTemporalTelemetry !== null
+      ? matchedHourTemporalTelemetry.showSnowLine
+      : !cleanActiveHourSnow.isBoneDry &&
+        isSnowLinePhysicallyRelevant({
+          snowLineElevationM: snowLineM,
+          baseElevationM: summary.referenceElevationM,
+          temperatureC: activeHour.temperature,
+          temp850hPa: activeHour.temp850hPa,
+          precipMmHr: activeHour.precipitation,
+          precipProbabilityPct: activeHour.precipProbability,
+          airSnowProbPct: cleanActiveHourSnow.airSnowProbPct,
+          snowpackDepthCm: cleanActiveHourSnow.snowpackDepthCm
+        })
     : isSnowLinePhysicallyRelevant({
         snowLineElevationM: snowLineM,
         baseElevationM: summary.referenceElevationM,
@@ -1813,22 +2502,35 @@ function SnowAndLightningObservatoryBase({
         temp850hPa: dayMinTemp850,
         precipMmHr: (activeDay.precipSum ?? 0) >= 0.5 ? 0.2 : 0,
         precipProbabilityPct: activeDay.precipProbabilityMax,
-        airSnowProbPct: activeDay.snowProbMaxPct ?? 0,
+        airSnowProbPct: snowProbPct,
         snowpackDepthCm: activeDay.maxSnowpackDepthCm ?? 0
       });
 
   const icingRisk = isHourView
-    ? activeHour.icingRisk ?? "none"
+    ? matchedHourTemporalTelemetry?.icingRisk ?? activeHour.icingRisk ?? "none"
     : activeDay.icingRiskMax ?? "none";
   const blowingRisk = isHourView
-    ? activeHour.blowingSnowRisk ?? "none"
+    ? matchedHourTemporalTelemetry?.blowingSnowRisk ??
+      activeHour.blowingSnowRisk ??
+      "none"
     : activeDay.blowingSnowMax ?? "none";
   const dekStatus = isHourView
-    ? activeHour.dekStatus ?? "none"
+    ? matchedHourTemporalTelemetry?.dekStatus ?? activeHour.dekStatus ?? "none"
     : activeDay.dekStatus ?? "none";
 
-  const elevationBands: ElevationSnowBand[] =
+  const rawElevationBands: ElevationSnowBand[] =
     (isHourView ? activeHour.elevationSnowBands : activeDay.elevationSnowBands) ?? [];
+  const elevationBands = sanitizeElevationBandsForProvince(
+    rawElevationBands,
+    resolvedProvinceCode,
+    cityName
+  );
+
+  const isInspectedWindowBoneDry = isHourView
+    ? cleanActiveHourSnow.isBoneDry
+    : (activeDay.precipSum ?? 0) < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM &&
+      (activeDay.precipProbabilityMax ?? 0) < 15 &&
+      (activeDay.airSnowSumCm ?? 0) < 0.05;
 
   const inspectedAirTempC = isHourView ? activeHour.temperature : activeDay.tempMin;
   const isDryColdNoSnow = !showActiveSnowLine && inspectedAirTempC <= 4.0;
@@ -1841,26 +2543,79 @@ function SnowAndLightningObservatoryBase({
     Math.abs(activeSummitBand.elevationM - refElevM) >= 250 &&
     activeSummitBand.airSnowCm >= 0.4;
 
-  const activeReferenceBandId = (() => {
+  const activeReferenceBand = (() => {
     if (elevationBands.length === 0) return null;
-    let bestId: string | null = null;
+    let best: ElevationSnowBand | null = null;
     let bestDiff = Infinity;
     for (const b of elevationBands) {
-      const diff = Math.abs(b.elevationM - refElevM);
-      if (diff < bestDiff) {
+      const diff = Math.abs(b.elevationM - targetElevM);
+      if (
+        diff < bestDiff ||
+        (diff === bestDiff && b.isReferenceBand && !best?.isReferenceBand)
+      ) {
         bestDiff = diff;
-        bestId = b.id;
+        best = b;
       }
     }
-    return bestDiff <= 60 ? bestId : null;
+    return best;
   })();
+  const activeReferenceBandId = activeReferenceBand?.id ?? null;
+
+  const resolvedLiveSnowpackCm: number | null = (() => {
+    if (
+      typeof mgmLiveSnowpackProp === "number" &&
+      Number.isFinite(mgmLiveSnowpackProp)
+    ) {
+      return mgmLiveSnowpackProp;
+    }
+    const extraSummarySnow = (
+      summary as SnowAndLightningObservatorySummary & {
+        mgmLiveSnowpackCm?: number | null;
+      }
+    ).mgmLiveSnowpackCm;
+    if (typeof extraSummarySnow === "number" && Number.isFinite(extraSummarySnow)) {
+      return extraSummarySnow;
+    }
+    const extraEngineSnow = (
+      effectiveEngineMeta as
+        | (AtmosEngineMeta & { mgmLiveSnowpackCm?: number | null })
+        | null
+    )?.mgmLiveSnowpackCm;
+    if (typeof extraEngineSnow === "number" && Number.isFinite(extraEngineSnow)) {
+      return extraEngineSnow;
+    }
+    if (
+      effectiveBundle?.hybrid?.verification?.mode === "live-mgm-mesh" &&
+      typeof effectiveBundle.current.snowpackDepthCm === "number" &&
+      effectiveBundle.current.snowpackDepthCm > 0
+    ) {
+      return effectiveBundle.current.snowpackDepthCm;
+    }
+    return null;
+  })();
+
+  const liveSnowpackBadgeText = resolveObservatoryLiveSnowpackBadge({
+    mgmLiveSnowpackCm: resolvedLiveSnowpackCm,
+    provinceCode: resolvedProvinceCode,
+    locationName: effectiveLocation?.name ?? cityName,
+    refBandLabelTr: activeReferenceBand?.labelTr ?? roleResolution.refBand?.labelTr,
+    unit
+  });
 
   const snowRatePerOpt = isHourView
     ? ({ per: "hour" } as const)
     : ({ per: "day" } as const);
 
   const icingMeta = describeIcingTr(icingRisk);
-  const dekMeta = describeDekTr(dekStatus, summary.dekDeltaTSst850C, unit);
+  const dekMeta = resolveObservatoryDekBadge({
+    dek: dekStatus,
+    deltaT: summary.dekDeltaTSst850C,
+    unit,
+    provinceCode: resolvedProvinceCode,
+    waterBodyLabelTr: effectiveEngineMeta?.waterBodyLabelTr,
+    activeWaterBodies: effectiveProvinceSummary?.activeWaterBodies,
+    marmaraSstC: effectiveEngineMeta?.marmaraSstC
+  });
 
   const safetyColors =
     activeRadar.safetyLevel === "shelter_now"
@@ -1903,7 +2658,7 @@ function SnowAndLightningObservatoryBase({
                   KAR MİKROFİZİĞİ & ZEMİN ENERJİ BÜTÇESİ
                 </span>
                 <span className="rounded-md border border-sky-400/25 bg-sky-400/10 px-2 py-0.5 font-mono text-[10px] text-sky-200 tabular">
-                  {cityName} ({formatElevation(summary.referenceElevationM, unit)})
+                  {cityName} ({formatElevation(refElevM, unit)})
                 </span>
               </div>
               <h2 className="mt-1 font-display text-base sm:text-lg font-semibold text-ink-primary">
@@ -2040,6 +2795,11 @@ function SnowAndLightningObservatoryBase({
                 )}
             </div>
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              {liveSnowpackBadgeText && (
+                <span className="rounded border border-cyan-300/35 bg-cyan-400/12 px-2 py-0.5 text-cyan-100">
+                  {liveSnowpackBadgeText}
+                </span>
+              )}
               {hasAnyRelevantSnowLine15d && summary.lowest15dSnowLineM !== null ? (
                 <span className="rounded border border-sky-400/25 bg-sky-400/10 px-2 py-0.5 text-sky-200">
                   En Düşük Kar Sınırı: {formatElevation(summary.lowest15dSnowLineM, unit)}
@@ -2089,7 +2849,7 @@ function SnowAndLightningObservatoryBase({
                   : Boolean(activeHour?.time.startsWith(d.date));
                 const dAir = d.airSnowSumCm ?? 0;
                 const dGnd = d.groundSnowSumCm ?? 0;
-                const dProb = d.snowProbMaxPct ?? 0;
+                const dProb = sanitizeDaySnowProbPct(d);
                 const summitBand =
                   d.elevationSnowBands?.[d.elevationSnowBands.length - 1];
                 const summitAir = summitBand?.airSnowCm ?? 0;
@@ -2156,7 +2916,9 @@ function SnowAndLightningObservatoryBase({
                     ) : hasOnlySummitSnow ? (
                       <div className="rounded-lg border border-indigo-300/20 bg-indigo-400/10 px-2 py-1 font-mono text-[10px] text-indigo-200">
                         <div className="flex items-center justify-between">
-                          <span>{isFoothillRef ? "Yamaç:" : "Merkez:"}</span>
+                          <span>
+                            {refRoleShortTr === "Seçili İlçe" ? "İlçe:" : "Merkez:"}
+                          </span>
                           <span>{formatSnowDepth(0, unit)}</span>
                         </div>
                         <div className="flex items-center justify-between">
@@ -2176,7 +2938,7 @@ function SnowAndLightningObservatoryBase({
             </div>
           </div>
 
-          {/* Merkez vs. Zirve Ayrım Şeridi: Seçili rakımda 0 kar olup yalnızca zirvede kar varsa açıkça bildir */}
+          {/* Merkez/İlçe vs. Zirve Ayrım Şeridi: Seçili rakımda 0 kar olup yalnızca zirvede kar varsa açıkça bildir */}
           {hasOnlyHigherBandSnowActive && activeSummitBand && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-400/30 bg-indigo-500/10 px-3.5 py-2 font-mono text-[11px] text-indigo-100 tabular">
               <span>
@@ -2326,14 +3088,24 @@ function SnowAndLightningObservatoryBase({
             </div>
           </div>
 
-          {/* Fiziksel Risk Etiketleri (DEK · Gizli Buzlanma · Tipi) */}
+          {/* Fiziksel Risk Etiketleri (DEK · Donma Sınırı · Gizli Buzlanma · Tipi) */}
           <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular">
             <span className={`rounded-lg border px-2.5 py-1 ${icingMeta.cls}`}>
               Yol Durumu: <strong>{icingMeta.label}</strong>
             </span>
-            <span className={`rounded-lg border px-2.5 py-1 ${dekMeta.cls}`}>
-              {dekMeta.label}
-            </span>
+            {dekMeta && (
+              <span className={`rounded-lg border px-2.5 py-1 ${dekMeta.cls}`}>
+                {dekMeta.label}
+              </span>
+            )}
+            {activeFreezingLevelM !== null && Number.isFinite(activeFreezingLevelM) && (
+              <span className="rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-ink-secondary">
+                Donma Sınırı ({unit === "imperial" ? "32°F" : "0°C"}):{" "}
+                <strong className="text-sky-200">
+                  {formatElevation(activeFreezingLevelM, unit)}
+                </strong>
+              </span>
+            )}
             <span className="rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-ink-secondary">
               <Wind className="mr-1 inline h-3 w-3 text-signal-sky" />
               Rüzgar/Tipi:{" "}
@@ -2345,7 +3117,11 @@ function SnowAndLightningObservatoryBase({
               <span className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1 text-ink-muted">
                 Erime İntegrali: {activeHour.meltingEnergyJkg} J/kg (Tw=
                 {unit === "imperial" ? "32°F" : "0°C"}:{" "}
-                {formatElevation(activeHour.wetBulbZeroM ?? 0, unit)})
+                {formatElevation(
+                  cleanActiveHourSnow.wetBulbZeroM ?? activeHour.wetBulbZeroM ?? 0,
+                  unit
+                )}
+                )
               </span>
             )}
           </div>
@@ -2363,7 +3139,7 @@ function SnowAndLightningObservatoryBase({
             />
           )}
 
-          {/* 4. 4-Bant Rakım Kar Kesiti (Kıyı / Merkez / Yamaç / Zirve) */}
+          {/* 4. 4-Bant Rakım Kar Kesiti (Alt Havza / Merkez / Yamaç / Zirve) */}
           {elevationBands.length > 0 && (
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink-secondary">
@@ -2384,7 +3160,19 @@ function SnowAndLightningObservatoryBase({
 
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 font-mono text-xs tabular">
                 {elevationBands.map((b) => {
-                  const hasSnow = b.airSnowCm >= 0.1 || b.snowProbPct >= 20;
+                  const bandAirCm =
+                    isInspectedWindowBoneDry && b.airSnowCm < 0.05 ? 0 : b.airSnowCm;
+                  const bandGroundCm =
+                    isInspectedWindowBoneDry && b.airSnowCm < 0.05
+                      ? 0
+                      : b.groundSnowCm;
+                  const bandRoadCm =
+                    isInspectedWindowBoneDry && b.airSnowCm < 0.05 ? 0 : b.roadSnowCm;
+                  const bandSnowProb =
+                    isInspectedWindowBoneDry && bandAirCm < 0.05
+                      ? 0
+                      : Math.max(0, Math.min(100, Math.round(b.snowProbPct)));
+                  const hasSnow = bandAirCm >= 0.1 || bandSnowProb >= 20;
                   const isRefBand = activeReferenceBandId === b.id;
                   return (
                     <div
@@ -2428,7 +3216,7 @@ function SnowAndLightningObservatoryBase({
                           )
                         </span>
                         <span className="shrink-0 text-sky-300">
-                          ❄ %{b.snowProbPct}
+                          ❄ %{bandSnowProb}
                         </span>
                       </div>
 
@@ -2437,11 +3225,11 @@ function SnowAndLightningObservatoryBase({
                           <span className="text-ink-secondary">Havada:</span>
                           <strong
                             className={
-                              b.airSnowCm > 0 ? "text-sky-200" : "text-ink-muted"
+                              bandAirCm > 0 ? "text-sky-200" : "text-ink-muted"
                             }
                           >
                             {formatSnowDepth(
-                              b.airSnowCm,
+                              bandAirCm,
                               unit,
                               isHourView ? { per: "hour" } : undefined
                             )}
@@ -2451,11 +3239,11 @@ function SnowAndLightningObservatoryBase({
                           <span className="text-ink-secondary">Zeminde:</span>
                           <strong
                             className={
-                              b.groundSnowCm > 0 ? "text-white" : "text-ink-muted"
+                              bandGroundCm > 0 ? "text-white" : "text-ink-muted"
                             }
                           >
                             {formatSnowDepth(
-                              b.groundSnowCm,
+                              bandGroundCm,
                               unit,
                               isHourView ? { per: "hour" } : undefined
                             )}
@@ -2465,7 +3253,7 @@ function SnowAndLightningObservatoryBase({
                           <span>Asfalt / Örtü:</span>
                           <span>
                             {formatSnowDepth(
-                              b.roadSnowCm,
+                              bandRoadCm,
                               unit,
                               isHourView ? { per: "hour" } : undefined
                             )}{" "}
@@ -2474,7 +3262,7 @@ function SnowAndLightningObservatoryBase({
                         </div>
                       </div>
 
-                      {b.snowQualityTr !== "Yok" && (
+                      {b.snowQualityTr !== "Yok" && bandAirCm > 0 && (
                         <div className="truncate rounded bg-sky-400/10 px-1.5 py-0.5 text-[10px] text-sky-200">
                           {b.snowQualityTr} ({b.slr}:1)
                         </div>

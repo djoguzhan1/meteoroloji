@@ -471,6 +471,11 @@ const SPEC_TR_22: ProvinceSpec = {
     minPlausibleMslpHpa: 978,
     maxPlausibleMslpHpa: 1046,
     kalmanTempBiasCapC: 3.6
+  },
+  urbanHeatIsland: {
+    maxNocturnalUhiC: 1.9,
+    referenceUrbanFraction: 0.62,
+    coldBasinAirportIcaos: []
   }
 };
 

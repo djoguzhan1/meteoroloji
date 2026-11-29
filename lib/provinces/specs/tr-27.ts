@@ -16,20 +16,23 @@ function deepFreeze<T>(obj: T): T {
 }
 
 /**
- * ATMOS v5.0 — Wave 3C (REG-21) Bespoke Physical Regime Contract: `TR-27` Gaziantep
+ * ATMOS v5.0 — Wave 3D (REG-IMPL-21) Bespoke Physical Regime Contract: `TR-27` Gaziantep
  *
- * Captures Gaziantep's classic three-zone topographic structure and surprise heavy-snow physics:
- *  1. Elevated Gaziantep Plateau (~840–930 m: Şahinbey 854 m, Şehitkamil 927 m) & Sof Dağı (1,496 m):
- *     Standing 350–470 m above Şanlıurfa (550 m / Harran 375 m), Karkamış (375 m), and Kilis (640 m),
+ * Captures Gaziantep's classic four-zone topographic structure and surprise heavy-snow physics:
+ *  1. Elevated Gaziantep Urban Plateau (~840–930 m: Şahinbey 854 m, Şehitkamil 927 m) & Sof Dağı (1,496 m):
+ *     Standing 350–470 m above Şanlıurfa (550 m / Harran 373 m), Karkamış (375 m), and Kilis (640 m),
  *     Gaziantep acts as Southeastern Anatolia's classic heavy wet-snow battleground whenever moist
  *     Eastern Mediterranean / Cyprus lows (170°–235° aloft) overrun shallow NE/ENE continental cold
  *     wedges (`shallowColdWedgeRule`: 15°–85° surface shear >= 55° vs 850 hPa).
- *  2. Western İslahiye (470 m) – Nurdağı (491 m) Amanos / Dead Sea Rift Corridor:
+ *  2. Rural Oğuzeli / Sacır Basin (`oguzeli_sacir_airport_basin`, 685–701 m):
+ *     Isolates Oğuzeli Airport (`LTAJ` + numeric twin `"17260"`, 701 m, `excludeFromCenterHeadline: true`,
+ *     `coldBasinAirportIcaos: ["LTAJ"]`) from contaminating urban Şahinbey/Şehitkamil nocturnal headlines.
+ *  3. Western İslahiye (470 m) – Nurdağı (491 m) Amanos / Dead Sea Rift Corridor:
  *     Channeled SW Mediterranean moisture inflow (`maxPrecipMultiplierCap: 1.62`) & Gavurdağı/Ayran
  *     gap-wind acceleration (`speedMultiplier: 1.34`, `gustMultiplier: 1.46`).
- *  3. Eastern Karkamış (375 m) – Nizip (477 m) Low Euphrates Pistachio Valley:
+ *  4. Eastern Karkamış (375 m) – Nizip (477 m) Low Euphrates Pistachio Valley:
  *     330–550 m lower and +2.5..+3.5°C warmer than Şehitkamil/Sof Dağı, decoupled (`<= 0.22`) from
- *     central plateau snowstorms and exposed to Syrian steppe heat/dust plumes.
+ *     central plateau snowstorms and rated up to `maxPlausibleTempC: 48` °C for Basra heatwaves.
  */
 export const TR_27_GAZIANTEP_PLATEAU_SNOW_CONTRACT = deepFreeze({
   plateauElevationRangeM: [840, 930] as const,
@@ -69,7 +72,7 @@ const SPEC_TR_27: ProvinceSpec = {
     lon: 37.351,
     demVerifiedElevationM: 850,
     subBasinId: "gaziantep_central_plateau",
-    urbanFraction: 0.82,
+    urbanFraction: 0.84,
     monthlyTmaxNormalsC: CLIM_TR_27.tmaxC,
     monthlyTminNormalsC: CLIM_TR_27.tminC
   },
@@ -118,16 +121,29 @@ const SPEC_TR_27: ProvinceSpec = {
   subBasins: [
     {
       id: "gaziantep_central_plateau",
-      labelTr: "Gaziantep Merkez Platosu (Şahinbey – Şehitkamil – Oğuzeli LTAJ 700–960 m)",
+      labelTr: "Gaziantep Merkez Yüksek Platosu (Şahinbey 854 m – Şehitkamil 927 m)",
       polygonOrBbox: {
-        minLat: 36.88,
+        minLat: 37.01,
         maxLat: 37.24,
         minLon: 37.18,
-        maxLon: 37.62
+        maxLon: 37.6
       },
-      elevationRangeM: [680, 1020],
+      elevationRangeM: [780, 1020],
       defaultZone: "high_plateau",
-      defaultUrbanFraction: 0.78
+      defaultUrbanFraction: 0.8
+    },
+    {
+      id: "oguzeli_sacir_airport_basin",
+      labelTr: "Oğuzeli – Sacır Çayı – Havalimanı (LTAJ / 17260 · 701 m) Güney Kırsal Soğuk Çanağı",
+      polygonOrBbox: {
+        minLat: 36.78,
+        maxLat: 37.01,
+        minLon: 37.36,
+        maxLon: 37.64
+      },
+      elevationRangeM: [560, 745],
+      defaultZone: "rural_closed_basin",
+      defaultUrbanFraction: 0.18
     },
     {
       id: "sofdagi_duluk_snow_ridge",
@@ -161,7 +177,7 @@ const SPEC_TR_27: ProvinceSpec = {
       polygonOrBbox: {
         minLat: 36.7058,
         maxLat: 37.16,
-        minLon: 37.62,
+        minLon: 37.64,
         maxLon: 38.081
       },
       elevationRangeM: [340, 540],
@@ -185,13 +201,23 @@ const SPEC_TR_27: ProvinceSpec = {
   barrierCouplingMatrix: {
     gaziantep_central_plateau: {
       gaziantep_central_plateau: 1.0,
+      oguzeli_sacir_airport_basin: 0.36,
       sofdagi_duluk_snow_ridge: 0.62,
       islahiye_nurdagi_amanos_rift: 0.24,
       karkamis_nizip_euphrates_valley: 0.22,
       araban_yavuzeli_plain: 0.42
     },
+    oguzeli_sacir_airport_basin: {
+      gaziantep_central_plateau: 0.36,
+      oguzeli_sacir_airport_basin: 1.0,
+      sofdagi_duluk_snow_ridge: 0.16,
+      islahiye_nurdagi_amanos_rift: 0.14,
+      karkamis_nizip_euphrates_valley: 0.56,
+      araban_yavuzeli_plain: 0.38
+    },
     sofdagi_duluk_snow_ridge: {
       gaziantep_central_plateau: 0.58,
+      oguzeli_sacir_airport_basin: 0.16,
       sofdagi_duluk_snow_ridge: 1.0,
       islahiye_nurdagi_amanos_rift: 0.34,
       karkamis_nizip_euphrates_valley: 0.08,
@@ -199,6 +225,7 @@ const SPEC_TR_27: ProvinceSpec = {
     },
     islahiye_nurdagi_amanos_rift: {
       gaziantep_central_plateau: 0.22,
+      oguzeli_sacir_airport_basin: 0.14,
       sofdagi_duluk_snow_ridge: 0.32,
       islahiye_nurdagi_amanos_rift: 1.0,
       karkamis_nizip_euphrates_valley: 0.06,
@@ -206,6 +233,7 @@ const SPEC_TR_27: ProvinceSpec = {
     },
     karkamis_nizip_euphrates_valley: {
       gaziantep_central_plateau: 0.2,
+      oguzeli_sacir_airport_basin: 0.54,
       sofdagi_duluk_snow_ridge: 0.08,
       islahiye_nurdagi_amanos_rift: 0.05,
       karkamis_nizip_euphrates_valley: 1.0,
@@ -213,6 +241,7 @@ const SPEC_TR_27: ProvinceSpec = {
     },
     araban_yavuzeli_plain: {
       gaziantep_central_plateau: 0.4,
+      oguzeli_sacir_airport_basin: 0.38,
       sofdagi_duluk_snow_ridge: 0.26,
       islahiye_nurdagi_amanos_rift: 0.14,
       karkamis_nizip_euphrates_valley: 0.54,
@@ -226,10 +255,11 @@ const SPEC_TR_27: ProvinceSpec = {
       lat: 36.9472,
       lon: 37.4789,
       demElevationM: 701,
-      subBasinId: "gaziantep_central_plateau",
+      subBasinId: "oguzeli_sacir_airport_basin",
       urbanFraction: 0.16,
-      coldPoolSusceptibility: 0.74,
-      verticalStratumRole: "basin_floor"
+      coldPoolSusceptibility: 0.78,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     LTAJ: {
       stationId: "LTAJ",
@@ -237,9 +267,9 @@ const SPEC_TR_27: ProvinceSpec = {
       lat: 36.9472,
       lon: 37.4789,
       demElevationM: 701,
-      subBasinId: "gaziantep_central_plateau",
+      subBasinId: "oguzeli_sacir_airport_basin",
       urbanFraction: 0.14,
-      coldPoolSusceptibility: 0.74,
+      coldPoolSusceptibility: 0.78,
       verticalStratumRole: "basin_floor",
       excludeFromCenterHeadline: true
     },
@@ -419,10 +449,11 @@ const SPEC_TR_27: ProvinceSpec = {
     },
     {
       id: "karkamis_nizip_lee_steppe_attenuation",
-      labelTr: "Sof Dağı & Gaziantep Platosu Doğu Gölgesi — Nizip–Karkamış Fırat Vadisi Yağış Sönümlemesi",
+      labelTr: "Sof Dağı & Gaziantep Platosu Doğu/Güney Gölgesi — Oğuzeli–Nizip–Karkamış Fırat Vadisi Yağış Sönümlemesi",
       effectiveBarrierHeightM: 1496,
       crestPressureHpa: 850,
       applicableSubBasins: [
+        "oguzeli_sacir_airport_basin",
         "karkamis_nizip_euphrates_valley",
         "araban_yavuzeli_plain"
       ],
@@ -432,7 +463,7 @@ const SPEC_TR_27: ProvinceSpec = {
         minCrossCrestSpeedMs: 7.0,
         minFroudeNumber: 0.44,
         sourcePlateauElevationM: 880,
-        maxTargetElevationM: 560,
+        maxTargetElevationM: 730,
         maxWarmingCapC: 3.4,
         subCloudVirgaFactor: 0.65,
         wetCutoffMmHr: 0.25
@@ -575,10 +606,15 @@ const SPEC_TR_27: ProvinceSpec = {
   ],
   qcAndMosBounds: {
     minPlausibleTempC: -22,
-    maxPlausibleTempC: 45,
+    maxPlausibleTempC: 48,
     minPlausibleMslpHpa: 980,
     maxPlausibleMslpHpa: 1046,
     kalmanTempBiasCapC: 5.6
+  },
+  urbanHeatIsland: {
+    maxNocturnalUhiC: 2.6,
+    referenceUrbanFraction: 0.84,
+    coldBasinAirportIcaos: ["LTAJ"]
   }
 };
 

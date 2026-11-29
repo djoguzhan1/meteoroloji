@@ -2,8 +2,15 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Clock, Compass, Mountain, RefreshCw, ShieldCheck } from "lucide-react";
-import { useWeatherStatus } from "@/context/WeatherContext";
 import {
+  ATMOS_EPOCH_CHANGE_EVENT,
+  useWeatherData,
+  useWeatherStatus
+} from "@/context/WeatherContext";
+import {
+  canonicalizeCuratedTrId,
+  extractLocationProvinceCode,
+  isClientCacheLocationCompatible,
   readCachedModelsBundleAsync,
   readCachedModelsBundleSync,
   writeCachedModelsBundle
@@ -18,6 +25,7 @@ import { CORE_MODEL_KEYS, CORE_MODEL_META } from "@/lib/model-registry";
 import type { CalibrationTier, ProvinceClientSummary } from "@/lib/provinces/types";
 import {
   ATMOS_REFRESH_ALL_EVENT,
+  buildModelsApiUrl,
   convertPrecipMm,
   convertTempValue,
   convertWindSpeed,
@@ -39,6 +47,11 @@ import type {
 export type MetricTab = "temp2m" | "temp850" | "precip" | "wind10m";
 export type HorizonHours = 72 | 168 | 360;
 
+export type StampedMultiModelBundle = MultiModelBundle & {
+  id?: string;
+  district?: string;
+};
+
 export interface ModelComparisonChartProps {
   location: GeoLocation;
   unit: UnitSystem;
@@ -46,6 +59,7 @@ export interface ModelComparisonChartProps {
   onInspectTimeChange?: (iso: string | null) => void;
   provinceSummary?: ProvinceClientSummary | null;
   engineMeta?: AtmosEngineMeta | null;
+  requestEpochId?: number;
 }
 
 export interface HorizonModelItemSummary {
@@ -67,9 +81,7 @@ export interface HorizonModelSummaryResult {
   maxSpreadTimeLabel: string | null;
 }
 
-type CanonicalTierBadgeCode =
-  | CalibrationTier
-  | "GLOBAL";
+type CanonicalTierBadgeCode = CalibrationTier | "GLOBAL";
 
 interface ResolvedTierBadge {
   code: CanonicalTierBadgeCode;
@@ -95,13 +107,18 @@ function hasProvinceConflict(
   return pa !== pb;
 }
 
-function isSameModelTarget(
+/**
+ * Komşu metropol ilçeleri (`Beyoğlu` <-> `Fatih`), sınır komşusu iller (`Orhangazi TR-16` <-> `Yalova TR-77`)
+ * ve ova-zirve çiftleri (`Bursa 100m` <-> `Uludağ 1850m`) arasında `%0.00` model serisi sızıntısı sağlayan kalkan.
+ */
+export function isSameModelTarget(
   candidate:
     | {
         lat: number;
         lon: number;
         elevation?: number;
         id?: string;
+        district?: string;
         provinceCode?: string | null;
       }
     | null
@@ -109,7 +126,36 @@ function isSameModelTarget(
   target: GeoLocation
 ): boolean {
   if (!candidate) return false;
-  if (hasProvinceConflict(candidate.provinceCode, target.provinceCode)) {
+  const targetPc =
+    normalizeProvinceCode(target.provinceCode) ??
+    extractLocationProvinceCode(target);
+  const candPc =
+    normalizeProvinceCode(candidate.provinceCode) ??
+    extractLocationProvinceCode(candidate);
+  if (hasProvinceConflict(candPc, targetPc)) {
+    return false;
+  }
+  if (
+    !isClientCacheLocationCompatible(
+      {
+        lat: target.lat,
+        lon: target.lon,
+        id: target.id,
+        district: target.district,
+        provinceCode: targetPc,
+        elevation: target.elevation
+      },
+      {
+        lat: candidate.lat,
+        lon: candidate.lon,
+        id: candidate.id,
+        district: candidate.district,
+        provinceCode: candPc,
+        elevation: candidate.elevation
+      },
+      candPc
+    )
+  ) {
     return false;
   }
   return areLocationsEquivalent(
@@ -120,6 +166,144 @@ function isSameModelTarget(
       elevation: candidate.elevation
     },
     target
+  );
+}
+
+/**
+ * `[SK4-04]` Kanonik `/api/models` URL oluşturucu:
+ * Yerel eksik URL kopyası yerine `lib/weather-client.ts` içindeki `buildModelsApiUrl` fonksiyonuna delege eder
+ * ve `id`, `district`, `elevation` (`elev`), `pc`, `name`, `admin1`, `country`, `cc`, `tz` alanlarını
+ * komşu metropol ilçelerinde (`tr-34-beyoglu` <-> `tr-34-fatih`) bile ezilmeden eksiksiz taşır.
+ */
+export function buildCanonicalModelChartUrl(location: GeoLocation): string {
+  const resolvedPc =
+    normalizeProvinceCode(location.provinceCode) ??
+    extractLocationProvinceCode(location);
+  const rawTrimmedId =
+    typeof location.id === "string" ? location.id.trim() : "";
+  const curatedTrId = canonicalizeCuratedTrId(rawTrimmedId);
+  const preserveExplicitSubloc =
+    (typeof curatedTrId === "string" &&
+      curatedTrId.length > 0 &&
+      curatedTrId !== "bursa-tr" &&
+      !curatedTrId.startsWith("bursa-")) ||
+    rawTrimmedId.startsWith("coord_") ||
+    Boolean(
+      location.district?.trim() &&
+        rawTrimmedId &&
+        rawTrimmedId !== "bursa-tr"
+    );
+
+  const enriched: GeoLocation = {
+    ...location,
+    ...(resolvedPc ? { provinceCode: resolvedPc } : {})
+  };
+
+  return buildModelsApiUrl(enriched, {
+    ...(preserveExplicitSubloc && rawTrimmedId ? { id: rawTrimmedId } : {}),
+    ...(location.district?.trim()
+      ? { district: location.district.trim() }
+      : {}),
+    ...(preserveExplicitSubloc &&
+    typeof location.elevation === "number" &&
+    Number.isFinite(location.elevation)
+      ? {
+          elev: Math.round(location.elevation),
+          elevation: Math.round(location.elevation)
+        }
+      : {}),
+    ...(preserveExplicitSubloc && location.name?.trim()
+      ? { city: location.name.trim(), name: location.name.trim() }
+      : {}),
+    ...(preserveExplicitSubloc && location.admin1?.trim()
+      ? { admin1: location.admin1.trim() }
+      : {}),
+    ...(resolvedPc ? { pc: resolvedPc } : {})
+  });
+}
+
+/**
+ * `[SK4-04]` Ağdan dönen `MultiModelBundle` paketini `writeCachedModelsBundle` öncesinde
+ * aktif hedef konumun `id`, `district`, `name`, `admin1`, `provinceCode` ve `elevation` kimliğiyle damgalar.
+ */
+export function stampModelsBundleIdentity(
+  data: MultiModelBundle,
+  targetLoc: GeoLocation
+): StampedMultiModelBundle {
+  const rawMeta = data as StampedMultiModelBundle;
+  const resolvedPc =
+    normalizeProvinceCode(targetLoc.provinceCode) ??
+    extractLocationProvinceCode(targetLoc) ??
+    normalizeProvinceCode(data.provinceCode);
+  const resolvedElev =
+    typeof targetLoc.elevation === "number" &&
+    Number.isFinite(targetLoc.elevation)
+      ? Math.round(targetLoc.elevation)
+      : typeof data.elevation === "number" && Number.isFinite(data.elevation)
+        ? Math.round(data.elevation)
+        : undefined;
+  const resolvedId = targetLoc.id?.trim() || rawMeta.id?.trim() || undefined;
+  const resolvedDistrict =
+    targetLoc.district?.trim() || rawMeta.district?.trim() || undefined;
+
+  return {
+    ...data,
+    ...(resolvedId ? { id: resolvedId } : {}),
+    ...(resolvedDistrict ? { district: resolvedDistrict } : {}),
+    name: targetLoc.name?.trim() || data.name,
+    admin1: targetLoc.admin1?.trim() || data.admin1,
+    ...(resolvedPc ? { provinceCode: resolvedPc } : {}),
+    ...(resolvedElev !== undefined ? { elevation: resolvedElev } : {}),
+    country: targetLoc.country?.trim() || data.country,
+    timezone: targetLoc.timezone?.trim() || data.timezone
+  };
+}
+
+/**
+ * `[SK4-04]` Epoch + İstek Sırası + Konum Eşdeğerliği kapısı:
+ * Konum değiştiyse (`epochId` veya `reqSeq` ilerlediyse ya da `AbortSignal` tetiklendiyse)
+ * eski isteğin `localStorage` önbelleğine veya React state'ine yazılmasını `%100` engeller.
+ */
+export function shouldCommitModelResponse(params: {
+  aborted: boolean;
+  requestSeq: number;
+  currentSeq: number;
+  requestEpochId: number;
+  currentEpochId: number;
+  targetLocation: GeoLocation;
+  currentPropLocation: GeoLocation;
+  currentContextLocation?: GeoLocation | null;
+  responseData: MultiModelBundle;
+}): boolean {
+  if (params.aborted) return false;
+  if (params.requestSeq !== params.currentSeq) return false;
+  if (params.requestEpochId !== params.currentEpochId) return false;
+  if (!isSameModelTarget(params.currentPropLocation, params.targetLocation)) {
+    return false;
+  }
+  if (
+    params.currentContextLocation &&
+    !isSameModelTarget(params.currentContextLocation, params.targetLocation)
+  ) {
+    return false;
+  }
+  const rawMeta = params.responseData as StampedMultiModelBundle;
+  const isTightTargetCoord =
+    Math.abs(params.responseData.lat - params.targetLocation.lat) <= 0.004 &&
+    Math.abs(params.responseData.lon - params.targetLocation.lon) <= 0.004;
+  const responseCandidate = {
+    lat: params.responseData.lat,
+    lon: params.responseData.lon,
+    elevation: params.responseData.elevation,
+    id: rawMeta.id ?? (isTightTargetCoord ? params.targetLocation.id : undefined),
+    district:
+      rawMeta.district ??
+      (isTightTargetCoord ? params.targetLocation.district : undefined),
+    provinceCode: params.responseData.provinceCode
+  };
+  return (
+    isSameModelTarget(responseCandidate, params.targetLocation) &&
+    isSameModelTarget(responseCandidate, params.currentPropLocation)
   );
 }
 
@@ -368,47 +552,22 @@ function buildLinePath(points: Array<{ x: number; y: number | null }>): string {
   return d.trim();
 }
 
-function buildModelsApiUrl(location: GeoLocation): string {
-  const qs = new URLSearchParams({
-    lat: String(location.lat),
-    lon: String(location.lon)
-  });
-  if (location.name?.trim()) {
-    qs.set("name", location.name.trim());
-  }
-  if (location.admin1?.trim()) {
-    qs.set("admin1", location.admin1.trim());
-  }
-  if (location.country?.trim()) {
-    qs.set("country", location.country.trim());
-  }
-  if (location.countryCode?.trim()) {
-    qs.set("cc", location.countryCode.trim().toUpperCase());
-  }
-  if (location.id?.trim()) {
-    qs.set("id", location.id.trim());
-  }
-  if (location.elevation !== undefined && Number.isFinite(location.elevation)) {
-    qs.set("elevation", String(Math.round(location.elevation)));
-  }
-  const normalizedPc = normalizeProvinceCode(location.provinceCode);
-  const pcSuffix = normalizedPc
-    ? `&pc=${encodeURIComponent(normalizedPc)}`
-    : "";
-  return `/api/models?${qs.toString()}${pcSuffix}`;
-}
-
 function ModelComparisonChartBase({
   location,
   unit,
   syncedTimeIso,
   onInspectTimeChange,
   provinceSummary,
-  engineMeta
+  engineMeta,
+  requestEpochId: propEpochId
 }: ModelComparisonChartProps) {
+  const { activeLocation: contextActiveLocation, requestEpochId: contextEpochId } =
+    useWeatherData();
   const { recoveryCount, isOffline } = useWeatherStatus();
 
-  const [models, setModels] = useState<MultiModelBundle | null>(null);
+  const effectiveEpochId = propEpochId ?? contextEpochId ?? 0;
+
+  const [models, setModels] = useState<StampedMultiModelBundle | null>(null);
   const [loading, setLoading] = useState(true);
   const [revalidating, setRevalidating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -437,10 +596,16 @@ function ModelComparisonChartBase({
 
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const reqSeqRef = useRef(0);
+  const epochRef = useRef<number>(effectiveEpochId);
   const abortRef = useRef<AbortController | null>(null);
-  const modelsRef = useRef<MultiModelBundle | null>(null);
+  const modelsRef = useRef<StampedMultiModelBundle | null>(null);
   const locRef = useRef<GeoLocation>(location);
+  const contextLocRef = useRef<GeoLocation>(contextActiveLocation);
   const lastEmittedIsoRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    epochRef.current = effectiveEpochId;
+  }, [effectiveEpochId]);
 
   useEffect(() => {
     modelsRef.current = models;
@@ -451,7 +616,34 @@ function ModelComparisonChartBase({
   }, [location]);
 
   useEffect(() => {
+    contextLocRef.current = contextActiveLocation;
+  }, [contextActiveLocation]);
+
+  // Listen to global WeatherContext epoch transition event to abort in-flight model fetches at 0ms
+  useEffect(() => {
+    const handleEpochChange = (ev: Event) => {
+      const custom = ev as CustomEvent<{
+        epochId?: number;
+        location?: GeoLocation;
+      }>;
+      if (typeof custom.detail?.epochId === "number") {
+        epochRef.current = custom.detail.epochId;
+      }
+      if (custom.detail?.location) {
+        contextLocRef.current = custom.detail.location;
+        if (!isSameModelTarget(locRef.current, custom.detail.location)) {
+          abortRef.current?.abort();
+          abortRef.current = null;
+        }
+      } else {
+        abortRef.current?.abort();
+        abortRef.current = null;
+      }
+    };
+
+    window.addEventListener(ATMOS_EPOCH_CHANGE_EVENT, handleEpochChange);
     return () => {
+      window.removeEventListener(ATMOS_EPOCH_CHANGE_EVENT, handleEpochChange);
       abortRef.current?.abort();
       abortRef.current = null;
     };
@@ -464,12 +656,17 @@ function ModelComparisonChartBase({
       abortRef.current = controller;
 
       const seq = ++reqSeqRef.current;
+      const ticketEpochId = epochRef.current;
+      const resolvedTargetPc =
+        normalizeProvinceCode(location.provinceCode) ??
+        extractLocationProvinceCode(location);
+
       const targetLoc: GeoLocation = {
         id: location.id,
         name: location.name,
         admin1: location.admin1,
         district: location.district,
-        provinceCode: normalizeProvinceCode(location.provinceCode),
+        provinceCode: resolvedTargetPc,
         country: location.country,
         countryCode: location.countryCode,
         lat: location.lat,
@@ -489,7 +686,7 @@ function ModelComparisonChartBase({
       }
 
       try {
-        const apiUrl = buildModelsApiUrl(targetLoc);
+        const apiUrl = buildCanonicalModelChartUrl(targetLoc);
         const bypassCache =
           Boolean(opts?.forceNoStore) ||
           isBg ||
@@ -498,34 +695,49 @@ function ModelComparisonChartBase({
           cache: bypassCache ? "no-store" : "default",
           signal: controller.signal
         });
-        if (controller.signal.aborted || seq !== reqSeqRef.current) return;
+        if (
+          controller.signal.aborted ||
+          seq !== reqSeqRef.current ||
+          ticketEpochId !== epochRef.current
+        ) {
+          return;
+        }
 
         if (!res.ok) {
           const body = await res.json().catch(() => null);
           throw new Error(body?.error ?? `HTTP ${res.status}`);
         }
         const data: MultiModelBundle = await res.json();
-        if (controller.signal.aborted || seq !== reqSeqRef.current) return;
         if (
-          !isSameModelTarget(locRef.current, targetLoc) ||
-          !isSameModelTarget(data, targetLoc) ||
-          !isSameModelTarget(data, locRef.current)
+          !shouldCommitModelResponse({
+            aborted: controller.signal.aborted,
+            requestSeq: seq,
+            currentSeq: reqSeqRef.current,
+            requestEpochId: ticketEpochId,
+            currentEpochId: epochRef.current,
+            targetLocation: targetLoc,
+            currentPropLocation: locRef.current,
+            currentContextLocation: contextLocRef.current,
+            responseData: data
+          })
         ) {
           return;
         }
 
-        if ((data.freshness?.status ?? "live") === "live") {
-          writeCachedModelsBundle(data);
+        const stampedData = stampModelsBundleIdentity(data, targetLoc);
+        if ((stampedData.freshness?.status ?? "live") === "live") {
+          writeCachedModelsBundle(stampedData);
         }
-        modelsRef.current = data;
-        setModels(data);
+        modelsRef.current = stampedData;
+        setModels(stampedData);
         setError(null);
         if (!isBg && !syncedTimeIso) setHoverIdx(0);
       } catch (e) {
         if (
           controller.signal.aborted ||
           (e instanceof Error && e.name === "AbortError") ||
-          seq !== reqSeqRef.current
+          seq !== reqSeqRef.current ||
+          ticketEpochId !== epochRef.current
         ) {
           return;
         }
@@ -535,22 +747,25 @@ function ModelComparisonChartBase({
             : "8-Model sayısal tahmin verileri alınamadı.";
 
         if (modelsRef.current && isSameModelTarget(modelsRef.current, targetLoc)) {
-          const reanchored = reanchorMultiModelBundleToNow(
-            modelsRef.current,
-            Date.now(),
-            {
-              status: "stale",
-              sourceTier:
-                modelsRef.current.freshness?.sourceTier === "live"
-                  ? "client-cache"
-                  : (modelsRef.current.freshness?.sourceTier ?? "client-cache"),
-              cachedAtMs:
-                modelsRef.current.freshness?.cachedAtMs ??
-                Date.parse(modelsRef.current.fetchedAt),
-              staleReason: msg,
-              modelsRespondedCount:
-                modelsRef.current.freshness?.modelsRespondedCount
-            }
+          const reanchored = stampModelsBundleIdentity(
+            reanchorMultiModelBundleToNow(
+              modelsRef.current,
+              Date.now(),
+              {
+                status: "stale",
+                sourceTier:
+                  modelsRef.current.freshness?.sourceTier === "live"
+                    ? "client-cache"
+                    : (modelsRef.current.freshness?.sourceTier ?? "client-cache"),
+                cachedAtMs:
+                  modelsRef.current.freshness?.cachedAtMs ??
+                  Date.parse(modelsRef.current.fetchedAt),
+                staleReason: msg,
+                modelsRespondedCount:
+                  modelsRef.current.freshness?.modelsRespondedCount
+              }
+            ),
+            targetLoc
           );
           modelsRef.current = reanchored;
           setModels(reanchored);
@@ -560,14 +775,28 @@ function ModelComparisonChartBase({
             targetLoc.lat,
             targetLoc.lon,
             Date.now(),
-            { forceStale: true, staleReason: msg }
+            {
+              forceStale: true,
+              staleReason: msg,
+              id: targetLoc.id,
+              district: targetLoc.district,
+              provinceCode: resolvedTargetPc,
+              elevation: targetLoc.elevation
+            }
           );
-          if (controller.signal.aborted || seq !== reqSeqRef.current) return;
+          if (
+            controller.signal.aborted ||
+            seq !== reqSeqRef.current ||
+            ticketEpochId !== epochRef.current
+          ) {
+            return;
+          }
           if (!isSameModelTarget(locRef.current, targetLoc)) return;
 
           if (cached && isSameModelTarget(cached, targetLoc)) {
-            modelsRef.current = cached;
-            setModels(cached);
+            const stampedCached = stampModelsBundleIdentity(cached, targetLoc);
+            modelsRef.current = stampedCached;
+            setModels(stampedCached);
             setError(null);
             if (!syncedTimeIso) setHoverIdx(0);
           } else {
@@ -580,46 +809,46 @@ function ModelComparisonChartBase({
         if (abortRef.current === controller) {
           abortRef.current = null;
         }
-        if (seq === reqSeqRef.current) {
+        if (seq === reqSeqRef.current && ticketEpochId === epochRef.current) {
           setLoading(false);
           setRevalidating(false);
         }
       }
     },
     [
-      location.lat,
-      location.lon,
-      location.id,
-      location.name,
-      location.admin1,
-      location.district,
-      location.provinceCode,
-      location.country,
-      location.countryCode,
-      location.elevation,
-      location.timezone,
+      location,
       syncedTimeIso
     ]
   );
 
-  // Hydrate city-isolated cache immediately on location/province change, then fetch live
+  // Hydrate city/district-isolated cache immediately on location/province/district change, then fetch live
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
       const cur = modelsRef.current;
       const sameLoc = isSameModelTarget(cur, location);
+      const resolvedPc =
+        normalizeProvinceCode(location.provinceCode) ??
+        extractLocationProvinceCode(location);
 
       if (!sameLoc) {
         const syncHit = readCachedModelsBundleSync(
           location.lat,
           location.lon,
           Date.now(),
-          { forceStale: isOffline }
+          {
+            forceStale: isOffline,
+            id: location.id,
+            district: location.district,
+            provinceCode: resolvedPc,
+            elevation: location.elevation
+          }
         );
         if (syncHit && isSameModelTarget(syncHit, location)) {
-          modelsRef.current = syncHit;
-          setModels(syncHit);
+          const stampedSync = stampModelsBundleIdentity(syncHit, location);
+          modelsRef.current = stampedSync;
+          setModels(stampedSync);
           setError(null);
           setHoverIdx(0);
         } else {
@@ -639,8 +868,10 @@ function ModelComparisonChartBase({
     location.lat,
     location.lon,
     location.id,
+    location.district,
     location.provinceCode,
     location.elevation,
+    effectiveEpochId,
     loadModels
   ]);
 
@@ -663,7 +894,7 @@ function ModelComparisonChartBase({
     };
   }, [loadModels]);
 
-  // Zero-frame cross-city shield: never expose an older city's series under a newly selected location
+  // Zero-frame cross-city & cross-district shield: never expose an older city/district series under a newly selected location
   const activeModels = useMemo(
     () => (models && isSameModelTarget(models, location) ? models : null),
     [models, location]
@@ -928,12 +1159,13 @@ function ModelComparisonChartBase({
       normalizeProvinceCode(
         activeModels?.provinceCode ??
           location.provinceCode ??
+          extractLocationProvinceCode(location) ??
           provinceSummary?.provinceCode ??
           engineMeta?.provinceCode
       ),
     [
       activeModels?.provinceCode,
-      location.provinceCode,
+      location,
       provinceSummary?.provinceCode,
       engineMeta?.provinceCode
     ]
@@ -990,6 +1222,23 @@ function ModelComparisonChartBase({
       ? TAB_CONFIG[tab].subtitleImperial
       : TAB_CONFIG[tab].subtitle;
   }, [tab, targetElevationM, unit]);
+
+  const locationDisplayLabel = useMemo(() => {
+    const baseName = location.name;
+    const dist = location.district?.trim();
+    if (dist && dist.toLocaleLowerCase("tr-TR") !== baseName.toLocaleLowerCase("tr-TR")) {
+      return `${baseName} · ${dist}`;
+    }
+    const adm = location.admin1?.trim();
+    if (
+      adm &&
+      resolvedProvinceCode !== "TR-16" &&
+      adm.toLocaleLowerCase("tr-TR") !== baseName.toLocaleLowerCase("tr-TR")
+    ) {
+      return `${baseName}, ${adm}`;
+    }
+    return baseName;
+  }, [location.admin1, location.district, location.name, resolvedProvinceCode]);
 
   const emitInspectTime = useCallback(
     (nextIdx: number, series: ModelSeriesPoint[]) => {
@@ -1059,7 +1308,7 @@ function ModelComparisonChartBase({
           </div>
 
           <p className="text-xs text-ink-muted">
-            {location.name}
+            {locationDisplayLabel}
             {targetElevationM !== undefined && Number.isFinite(targetElevationM)
               ? ` (${formatElevation(targetElevationM, unit)})`
               : ""}{" "}
@@ -1165,7 +1414,7 @@ function ModelComparisonChartBase({
 
       {loading && !activeModels && !error && (
         <div className="h-[248px] rounded-xl border border-white/[0.06] bg-obsidian-950/60 flex items-center justify-center font-mono text-xs text-ink-muted">
-          {location.name} için 8 küresel ve mezoskaleli model verisi çekiliyor...
+          {locationDisplayLabel} için 8 küresel ve mezoskaleli model verisi çekiliyor...
         </div>
       )}
 
@@ -1226,7 +1475,7 @@ function ModelComparisonChartBase({
                 onPointerDown={handlePointer}
                 className="block w-full cursor-crosshair select-none touch-pan-y"
                 role="img"
-                aria-label={`${location.name} 8 meteoroloji modeli ${horizonHours} saatlik karşılaştırma grafiği`}
+                aria-label={`${locationDisplayLabel} 8 meteoroloji modeli ${horizonHours} saatlik karşılaştırma grafiği`}
               >
                 {chart.yTicks.map((tick) => (
                   <g key={tick.id}>
@@ -1295,7 +1544,9 @@ function ModelComparisonChartBase({
                   />
                 )}
 
-                <g key={`${location.id}-${resolvedProvinceCode ?? "loc"}-${tab}-${horizonHours}-${unit}`}>
+                <g
+                  key={`${location.id}-${location.district ?? ""}-${resolvedProvinceCode ?? "loc"}-${tab}-${horizonHours}-${unit}`}
+                >
                   {CORE_MODEL_KEYS.map((k) => {
                     if (!visibleModels[k] || !chart.paths[k]) return null;
                     return (

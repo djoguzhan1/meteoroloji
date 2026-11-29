@@ -125,8 +125,8 @@ const SPEC_TR_17: ProvinceSpec = {
     },
     {
       id: "biga_can_interior",
-      labelTr: "Biga – Çan – Yenice – Bayramiç İç Havza",
-      polygonOrBbox: { minLat: 39.78, maxLat: 40.46, minLon: 26.52, maxLon: 27.5487 },
+      labelTr: "Biga – Çan – Yenice – Bayramiç – Ezine İç Havza",
+      polygonOrBbox: { minLat: 39.74, maxLat: 40.46, minLon: 26.32, maxLon: 27.5487 },
       elevationRangeM: [25, 560],
       defaultZone: "rural_closed_basin",
       defaultUrbanFraction: 0.31
@@ -607,6 +607,11 @@ const SPEC_TR_17: ProvinceSpec = {
     minPlausibleMslpHpa: 978,
     maxPlausibleMslpHpa: 1044,
     kalmanTempBiasCapC: 3.2
+  },
+  urbanHeatIsland: {
+    maxNocturnalUhiC: 1.4,
+    referenceUrbanFraction: 0.68,
+    coldBasinAirportIcaos: []
   }
 };
 

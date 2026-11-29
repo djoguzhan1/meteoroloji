@@ -17,9 +17,12 @@ export const TR_15_BESPOKE_MODIFIERS = Object.freeze({
  * Fiziksel Karakteristikler:
  *  - Batı Toros / Katrancık – Söğüt sırtlarının rüzgaraltında kaldığı için Isparta'ya kıyasla
  *    belirgin yağış gölgesi (`rainShadowMultiplier: 0.78`) ve yazın daha sıcak/kuru tektonik çanak.
- *  - Tuzlu/alkali Burdur Gölü (845 m, kışın donmaz) ve Salda Gölü (1140 m, `effectiveFetchKm < 35`).
+ *  - Tuzlu/alkali Burdur Gölü (845 m, kışın donmaz) ve Salda Gölü (1140 m, `effectiveFetchKm <= 22`,
+ *    `convectiveInstabilityUpperHpa: 850`, sıfır sahte göl etkisi kar / DEK üretimi).
  *  - Çeltikçi Beli ve Çubuk Boğazı koridorlarından kuzeyli/güneyli kanalize rüzgar geçişi.
- *  - `LTFC` Süleyman Demirel Havalimanı kesinlikle Isparta'da (`TR-32`) kalır; `icaoWhitelist: []`.
+ *  - `LTFC` Süleyman Demirel Havalimanı fiziki pist sahipliği Isparta'da (`TR-32`) kalır (`icaoWhitelist: []`),
+ *    ancak savunma amaçlı `urbanHeatIsland.coldBasinAirportIcaos: ["LTFC"]` ve `stationOverrides.LTFC`
+ *    (`excludeFromCenterHeadline: true`) ile Keçiborlu–Burdur çanağı gece ayazı merkezden yalıtılır.
  */
 export const PROVINCE_SPEC_TR_15: ProvinceSpec = {
   provinceCode: "TR-15",
@@ -201,6 +204,16 @@ export const PROVINCE_SPEC_TR_15: ProvinceSpec = {
       coldPoolSusceptibility: 0.52,
       verticalStratumRole: "basin_floor"
     },
+    LTFC: {
+      stationId: "LTFC",
+      nameTr: "Süleyman Demirel Havalimanı (Keçiborlu–Burdur Sınır Ayaz Çanağı)",
+      demElevationM: 864,
+      subBasinId: "BURDUR_TECTONIC_LAKE_BASIN",
+      urbanFraction: 0.05,
+      coldPoolSusceptibility: 0.92,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
+    },
     "17894": {
       stationId: 17894,
       nameTr: "Bucak",
@@ -277,8 +290,8 @@ export const PROVINCE_SPEC_TR_15: ProvinceSpec = {
         ESELER_SOGUT_ALPINE: 0.02
       },
       onshoreWindSectorDeg: { fromDeg: 255, toDeg: 335 },
-      effectiveFetchKm: 24,
-      convectiveInstabilityUpperHpa: 700,
+      effectiveFetchKm: 22,
+      convectiveInstabilityUpperHpa: 850,
       dekWatchDeltaTC: 17.5,
       dekHeavyDeltaTC: 22.5,
       seaBreezeSpec: {
@@ -310,7 +323,7 @@ export const PROVINCE_SPEC_TR_15: ProvinceSpec = {
       },
       onshoreWindSectorDeg: { fromDeg: 310, toDeg: 50 },
       effectiveFetchKm: 8,
-      convectiveInstabilityUpperHpa: 700,
+      convectiveInstabilityUpperHpa: 850,
       dekWatchDeltaTC: 19.0,
       dekHeavyDeltaTC: 24.0,
       seaBreezeSpec: {
@@ -366,7 +379,7 @@ export const PROVINCE_SPEC_TR_15: ProvinceSpec = {
       ],
       foehnSpec: {
         enabled: true,
-        windFromSectorDeg: { fromDeg: 240, toDeg: 285 },
+        windFromSectorDeg: { fromDeg: 265, toDeg: 325 },
         minCrossCrestSpeedMs: 12.5,
         minFroudeNumber: 0.45,
         sourcePlateauElevationM: 1180,
@@ -377,7 +390,7 @@ export const PROVINCE_SPEC_TR_15: ProvinceSpec = {
       },
       upslopeSpec: {
         enabled: true,
-        windFromSectorDeg: { fromDeg: 205, toDeg: 255 },
+        windFromSectorDeg: { fromDeg: 185, toDeg: 235 },
         minOnshoreOrUpslopeSpeedMs: 5.5,
         coastalFrictionalConvergenceBoost: 1.2,
         maxPrecipMultiplierCap: 1.38
@@ -513,7 +526,13 @@ export const PROVINCE_SPEC_TR_15: ProvinceSpec = {
     minPlausibleMslpHpa: 978,
     maxPlausibleMslpHpa: 1044,
     kalmanTempBiasCapC: 5.5
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.3,
+    referenceUrbanFraction: 0.62,
+    coldBasinAirportIcaos: Object.freeze(["LTFC"] as const)
+  })
 };
 
+export const SPEC_TR_15: ProvinceSpec = PROVINCE_SPEC_TR_15;
 export default PROVINCE_SPEC_TR_15;

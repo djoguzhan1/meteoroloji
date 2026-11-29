@@ -1,12 +1,14 @@
-import type {
-  CalibrationTier,
-  HorizonBucket,
-  ProvinceCalibrationBundle as BaseProvinceCalibrationBundle,
-  ProvincePrecipEmosCell,
-  ProvinceTempEmosCell,
-  SeasonBucket,
-  SimplexModelWeightMap,
-  TrProvinceCode
+import {
+  isTrProvinceCode,
+  type CalibrationTier,
+  type HorizonBucket,
+  type ProvinceCalibrationBundle as BaseProvinceCalibrationBundle,
+  type ProvinceCode,
+  type ProvincePrecipEmosCell,
+  type ProvinceTempEmosCell,
+  type SeasonBucket,
+  type SimplexModelWeightMap,
+  type TrProvinceCode
 } from "../types";
 
 export type Wave4CalibrationTier = "TIER_A_EMPIRICAL_WMO" | "TIER_B_DONOR_ALARO";
@@ -75,6 +77,7 @@ export interface ProvinceCalibrationBundle extends BaseProvinceCalibrationBundle
   readonly stationLat: number;
   readonly stationLon: number;
   readonly stationElevationM: number;
+  readonly stationSlopeDirDeg?: number | null;
   readonly matchedHours2024_2025: number;
   readonly alaroAnchorWeight0to72h: number;
   readonly donorProvinces?: readonly TrProvinceCode[];
@@ -88,6 +91,119 @@ export interface ProvinceCalibrationBundle extends BaseProvinceCalibrationBundle
   readonly precipitation: Readonly<Record<SeasonBucket, ProvincePrecipEmosCell>>;
   readonly windWeights: SimplexModelWeightMap;
   readonly pressureWeights: SimplexModelWeightMap;
+}
+
+/**
+ * Exact physical upslope / Foehn wind-from reference azimuths (`0..360` degrees) for all 60
+ * Tier-A WMO SYNOP / ICAO calibration stations, matching `scripts/calibrate-tr80-honest-wmo.mjs`
+ * (`upslopeOrFoehnProj = clamp((windMs / 8.0) * cos((wdirDeg - slopeDirDeg) * pi / 180), -1.5, 1.5)`).
+ */
+export const WMO_STATION_SLOPE_DIR_DEG: Readonly<Record<string, number>> = Object.freeze({
+  "17352": 195, // TR-01 Adana
+  "17265": 190, // TR-02 Adıyaman
+  "17190": 210, // TR-03 Afyonkarahisar
+  "17099": 180, // TR-04 Ağrı
+  "17082": 195, // TR-05 Amasya
+  "17130": 205, // TR-06 Ankara
+  "17300": 350, // TR-07 Antalya
+  "17045": 185, // TR-08 Artvin
+  "17234": 265, // TR-09 Aydın
+  "17150": 215, // TR-10 Balıkesir
+  "17203": 190, // TR-12 Bingöl
+  "17070": 215, // TR-14 Bolu
+  "17241": 200, // TR-15 Burdur
+  "17112": 225, // TR-17 Çanakkale
+  "17080": 200, // TR-18 Çankırı
+  "17084": 200, // TR-19 Çorum
+  "17237": 210, // TR-20 Denizli
+  "17280": 185, // TR-21 Diyarbakır
+  "17050": 205, // TR-22 Edirne
+  "17202": 195, // TR-23 Elazığ
+  "17092": 195, // TR-24 Erzincan
+  "17096": 190, // TR-25 Erzurum
+  "17124": 215, // TR-26 Eskişehir
+  "17260": 225, // TR-27 Gaziantep
+  "17034": 185, // TR-28 Giresun
+  "17088": 185, // TR-29 Gümüşhane
+  "LTDA0": 235, // TR-31 Hatay
+  "17240": 195, // TR-32 Isparta
+  "17340": 350, // TR-33 Mersin
+  "17060": 215, // TR-34 İstanbul
+  "17220": 285, // TR-35 İzmir
+  "17098": 200, // TR-36 Kars
+  "17074": 195, // TR-37 Kastamonu
+  "17195": 185, // TR-38 Kayseri
+  "17160": 200, // TR-40 Kırşehir
+  "LTBQ0": 205, // TR-41 Kocaeli
+  "17244": 215, // TR-42 Konya
+  "17155": 210, // TR-43 Kütahya
+  "LTAO0": 190, // TR-44 Malatya
+  "17255": 210, // TR-46 Kahramanmaraş
+  "17292": 210, // TR-48 Muğla
+  "17204": 185, // TR-49 Muş
+  "17193": 200, // TR-50 Nevşehir
+  "17250": 200, // TR-51 Niğde
+  "17040": 175, // TR-53 Rize
+  "17069": 205, // TR-54 Sakarya
+  "17030": 190, // TR-55 Samsun
+  "17210": 195, // TR-56 Siirt
+  "17026": 195, // TR-57 Sinop
+  "17090": 200, // TR-58 Sivas
+  "17056": 215, // TR-59 Tekirdağ
+  "17086": 195, // TR-60 Tokat
+  "17038": 185, // TR-61 Trabzon
+  "17270": 190, // TR-63 Şanlıurfa
+  "17188": 215, // TR-64 Uşak
+  "17170": 245, // TR-65 Van
+  "17140": 200, // TR-66 Yozgat
+  "17022": 195, // TR-67 Zonguldak
+  "17282": 190, // TR-72 Batman
+  "LTBP0": 215 // TR-77 Yalova
+});
+
+const WMO_SYNOP_NUMERIC_SLOPE_ALIAS_DEG: Readonly<Record<string, number>> = Object.freeze({
+  "17372": 235, // TR-31 Hatay (LTDA0)
+  "17066": 205, // TR-41 Kocaeli (LTBQ0)
+  "17199": 190, // TR-44 Malatya (LTAO0)
+  "17119": 215 // TR-77 Yalova (LTBP0)
+});
+
+/**
+ * Resolves the calibrated reference slope azimuth (`0..360` degrees) for a Tier-A WMO / ICAO station ID.
+ */
+export function resolveWmoStationSlopeDirDeg(
+  wmoStationId: string | null | undefined
+): number | null {
+  if (!wmoStationId) return null;
+  if (Object.prototype.hasOwnProperty.call(WMO_STATION_SLOPE_DIR_DEG, wmoStationId)) {
+    return WMO_STATION_SLOPE_DIR_DEG[wmoStationId];
+  }
+  if (Object.prototype.hasOwnProperty.call(WMO_SYNOP_NUMERIC_SLOPE_ALIAS_DEG, wmoStationId)) {
+    return WMO_SYNOP_NUMERIC_SLOPE_ALIAS_DEG[wmoStationId];
+  }
+  return null;
+}
+
+/**
+ * Computes the dimensionless upslope / Foehn wind projection `P_slope` in `[-1.5, +1.5]`
+ * using the exact training convention from `scripts/calibrate-tr80-honest-wmo.mjs`.
+ */
+export function computeStationSlopeWindProjection(
+  windSpeedMs: number,
+  windDirFromDeg: number,
+  slopeDirDeg: number
+): number {
+  if (
+    !Number.isFinite(windSpeedMs) ||
+    !Number.isFinite(windDirFromDeg) ||
+    !Number.isFinite(slopeDirDeg)
+  ) {
+    return 0;
+  }
+  const proj =
+    (Math.max(0, windSpeedMs) / 8.0) *
+    Math.cos(((windDirFromDeg - slopeDirDeg) * Math.PI) / 180);
+  return Math.max(-1.5, Math.min(1.5, proj));
 }
 
 type BundleLoader = () => Promise<{ default: ProvinceCalibrationBundle }>;
@@ -177,6 +293,27 @@ const LAZY_BUNDLE_LOADERS: Partial<Record<TrProvinceCode, BundleLoader>> = {
 };
 
 const resolvedBundleCache = new Map<TrProvinceCode, ProvinceCalibrationBundle>();
+const inflightBundleCache = new Map<TrProvinceCode, Promise<ProvinceCalibrationBundle | null>>();
+
+function enrichAndFreezeBundle(rawBundle: ProvinceCalibrationBundle): ProvinceCalibrationBundle {
+  const inferredSlope =
+    rawBundle.stationSlopeDirDeg === undefined && rawBundle.wmoStationId !== null
+      ? resolveWmoStationSlopeDirDeg(rawBundle.wmoStationId)
+      : null;
+
+  if (inferredSlope !== null) {
+    if (!Object.isFrozen(rawBundle)) {
+      (rawBundle as { stationSlopeDirDeg?: number | null }).stationSlopeDirDeg = inferredSlope;
+      return Object.freeze(rawBundle);
+    }
+    return Object.freeze({
+      ...rawBundle,
+      stationSlopeDirDeg: inferredSlope
+    });
+  }
+
+  return Object.isFrozen(rawBundle) ? rawBundle : Object.freeze(rawBundle);
+}
 
 export function getSeasonBucketForMonth(month1To12: number): SeasonBucket {
   if (month1To12 === 12 || month1To12 === 1 || month1To12 === 2) return "DJF";
@@ -186,20 +323,47 @@ export function getSeasonBucketForMonth(month1To12: number): SeasonBucket {
 }
 
 /**
- * Lazily loads the calibrated EMOS bundle for any national province `TR-01..TR-81` (except `TR-16` Bursa, which returns `null`).
+ * Lazily loads and freezes the calibrated EMOS bundle for any national province `TR-01..TR-81` (except `TR-16` Bursa, which returns `null`).
  */
 export async function loadProvinceCalibrationBundle(
   provinceCode: TrProvinceCode
 ): Promise<ProvinceCalibrationBundle | null> {
-  if (provinceCode === "TR-16") return null;
+  if (!isTrProvinceCode(provinceCode) || provinceCode === "TR-16") {
+    return null;
+  }
   const cached = resolvedBundleCache.get(provinceCode);
   if (cached) return cached;
+
+  const inflight = inflightBundleCache.get(provinceCode);
+  if (inflight) return inflight;
 
   const loader = LAZY_BUNDLE_LOADERS[provinceCode];
   if (!loader) return null;
 
-  const mod = await loader();
-  const bundle = mod.default;
-  resolvedBundleCache.set(provinceCode, bundle);
-  return bundle;
+  const pending = loader()
+    .then((mod) => {
+      const bundle = enrichAndFreezeBundle(mod.default);
+      resolvedBundleCache.set(provinceCode, bundle);
+      inflightBundleCache.delete(provinceCode);
+      return bundle;
+    })
+    .catch((err) => {
+      inflightBundleCache.delete(provinceCode);
+      throw err;
+    });
+
+  inflightBundleCache.set(provinceCode, pending);
+  return pending;
+}
+
+/**
+ * Lazily loads and freezes the calibrated EMOS / donor-simplex bundle for a non-Bursa Turkish province (`TR-16` returns `null`).
+ */
+export async function loadProvinceCalibration(
+  provinceCode: ProvinceCode | string | null | undefined
+): Promise<ProvinceCalibrationBundle | null> {
+  if (!isTrProvinceCode(provinceCode) || provinceCode === "TR-16") {
+    return null;
+  }
+  return loadProvinceCalibrationBundle(provinceCode);
 }

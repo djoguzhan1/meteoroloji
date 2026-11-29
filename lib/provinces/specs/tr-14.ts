@@ -18,15 +18,18 @@ export const TR_14_SNOW_BASIN_META = Object.freeze({
 });
 
 /**
- * Wave 3A (REG-08) — `TR-14` Bolu Bespoke Physical & Microclimatic Specification:
+ * Wave 3A/3B (REG-08) — `TR-14` Bolu Bespoke Physical & Microclimatic Specification:
  *  - High Snow-Trapping Mountain Bowl (`742–743 m` Bolu Merkez `WMO 17070`) & Köroğlu / Kartalkaya
  *    (`2052–2400 m` alpine snowpack): Residual Black Sea moisture spills across Bolu Dağı & Yedigöller,
  *    depositing deep snow cover that triggers severe snow-albedo nocturnal radiative frost (`-24..-30°C`,
- *    `snowpackBoostFactor: 1.5`, `kalmanTempBiasCapC: 7.5`).
- *  - Gerede – Yeniçağa – Dörtdivan (`1083–1300 m`) Highway Frost & Blizzard Gorge: One of Türkiye's coldest
+ *    `snowpackBoostFactor: 1.5`, `kalmanTempBiasCapC: 7.5`) alongside persistent basin stratus/fog lock,
+ *    contrasted with Bolu urban canopy (`urbanHeatIsland.maxNocturnalUhiC: 1.9`, `coldBasinAirportIcaos: []`)
+ *    and rural Abant (`1350 m`) / Kartalkaya (`2052–2400 m`).
+ *  - Gerede – Yeniçağa – Dörtdivan (`1083–1324 m`) Highway Frost & Blizzard Gorge: One of Türkiye's coldest
  *    wind-swept mountain passes (Cankurtaran / Arkut Dağı `1605 m`) contrasted against milder sheltered
  *    southwestern/northern valleys (Mudurnu `785 m`, Göynük `735 m`, Seben `757 m`, Mengen `636 m`).
- *  - Strict Inland Isolation: `waterBodies: []`, `icaoWhitelist: []`, `calibrationTier: "TIER_A_WMO"`.
+ *  - Strict Inland Isolation: `waterBodies: []` (`useOpenMeteoMarineApi: false`, zero false DEK),
+ *    `icaoWhitelist: []`, `calibrationTier: "TIER_A_WMO"`.
  */
 const SPEC_TR_14_ENGINE = Object.freeze({
   provinceCode: "TR-14",
@@ -147,14 +150,14 @@ const SPEC_TR_14_ENGINE = Object.freeze({
     }),
     Object.freeze({
       id: "TR14_KARTALKAYA_KOROGLU_ALPINE",
-      labelTr: "Kartalkaya – Köroğlu Dağları – Kıbrıscık Alpin Kar Kuşağı (2000–2400 m)",
+      labelTr: "Kartalkaya – Köroğlu Dağları – Kıbrıscık Alpin Kar Kuşağı (1190–2400 m)",
       polygonOrBbox: Object.freeze({
         minLat: 40.34,
         maxLat: 40.66,
         minLon: 31.68,
         maxLon: 32.12
       }),
-      elevationRangeM: Object.freeze([1450, 2400] as const),
+      elevationRangeM: Object.freeze([1180, 2400] as const),
       defaultZone: "alpine_summit",
       defaultUrbanFraction: 0.03
     })
@@ -530,6 +533,11 @@ const SPEC_TR_14_ENGINE = Object.freeze({
     maxPlausibleMslpHpa: 1048,
     kalmanTempBiasCapC: 7.5
   }),
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 1.9,
+    referenceUrbanFraction: 0.62,
+    coldBasinAirportIcaos: Object.freeze([])
+  }),
   inversion: Object.freeze({
     valleyFloorM: 742,
     coldPoolDepthM: 380,
@@ -539,5 +547,6 @@ const SPEC_TR_14_ENGINE = Object.freeze({
   })
 } satisfies ProvinceEngineSpec);
 
-export const PROVINCE_SPEC_TR_14: ProvinceSpec = SPEC_TR_14_ENGINE;
+export const SPEC_TR_14: ProvinceSpec = SPEC_TR_14_ENGINE;
+export const PROVINCE_SPEC_TR_14: ProvinceSpec = SPEC_TR_14;
 export default PROVINCE_SPEC_TR_14;

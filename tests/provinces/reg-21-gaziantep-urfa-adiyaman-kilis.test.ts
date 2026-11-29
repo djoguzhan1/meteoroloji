@@ -3,7 +3,10 @@ import {
   getAllowedTurkeyIcaosForProvince,
   isIcaoAllowedForProvince
 } from "../../lib/metar-verify";
-import { getTrCatalogByProvince } from "../../lib/provinces/catalog-1102";
+import {
+  getTrCatalogByProvince,
+  searchTrNationalCatalog
+} from "../../lib/provinces/catalog-1102";
 import { computeTrDailyClimatologyNormal } from "../../lib/provinces/climatology-1991-2020";
 import PROVINCE_CALIBRATION_TR_02 from "../../lib/provinces/emos-weights/tr-02";
 import PROVINCE_CALIBRATION_TR_63 from "../../lib/provinces/emos-weights/tr-63";
@@ -21,6 +24,7 @@ import { resolveProvinceElevationBandSpecs } from "../../lib/provinces/hypsometr
 import {
   MGM_DEM_ELEVATION_REPAIR_BY_ISTNO,
   MGM_DEM_ELEVATION_REPAIR_BY_MERKEZ_ID,
+  MGM_STATION_DEM_BY_ISTNO,
   STATIC_MGM_ISTNO_OWNER_PROVINCE
 } from "../../lib/provinces/mgm-dem-repair";
 import PROVINCE_SPEC_TR_02, {
@@ -40,8 +44,9 @@ import PROVINCE_SPEC_TR_79, {
   TR_79_KILIS_OLIVE_THRESHOLD_CONTRACT
 } from "../../lib/provinces/specs/tr-79";
 import type { ProvinceSpec } from "../../lib/provinces/types";
+import { evaluateSeaEffectSnow } from "../../lib/snow-and-lightning-engine";
 
-describe("Wave 3C — REG-21 (Batı Güneydoğu Anadolu, Fırat Havzası & Suriye Eşiği: TR-02, TR-27, TR-63, TR-79)", () => {
+describe("Wave 3C / 3D — REG-21 (Fırat Platoları, Atatürk Barajı & Harran Sınır Kuşağı: TR-02, TR-27, TR-63, TR-79)", () => {
   const ALL_SPECS: readonly ProvinceSpec[] = [
     PROVINCE_SPEC_TR_02,
     PROVINCE_SPEC_TR_27,
@@ -61,6 +66,8 @@ describe("Wave 3C — REG-21 (Batı Güneydoğu Anadolu, Fırat Havzası & Suriy
       expect(Object.isFrozen(spec.subBasins)).toBe(true);
       expect(Object.isFrozen(spec.directionalBarriers)).toBe(true);
       expect(Object.isFrozen(spec.stencil9Points)).toBe(true);
+      expect(spec.urbanHeatIsland).toBeDefined();
+      expect(Object.isFrozen(spec.urbanHeatIsland)).toBe(true);
 
       expect(spec.region).toBe("SOUTHEASTERN_ANATOLIA");
       expect(spec.climateRegion).toBe("GUNEYDOGU");
@@ -70,6 +77,11 @@ describe("Wave 3C — REG-21 (Batı Güneydoğu Anadolu, Fırat Havzası & Suriy
       expect(spec.primaryCenter.monthlyTmaxNormalsC).toHaveLength(12);
       expect(spec.primaryCenter.monthlyTminNormalsC).toHaveLength(12);
       expect(spec.aridAndSevereDrivers.coastalWaterspoutSusceptibility).toBe(0);
+
+      // Denize kıyısı olmayan 4 ilde curatedSubLocations içinde asla role="coast" bulunamaz
+      for (const subLoc of spec.curatedSubLocations) {
+        expect(subLoc.role).not.toBe("coast");
+      }
 
       // 4-düğümlü dikey profil ve 4 kar bandı kesin artan olmalıdır
       const knots = spec.verticalProfileSpec.piecewiseKnotsM;
@@ -133,7 +145,7 @@ describe("Wave 3C — REG-21 (Batı Güneydoğu Anadolu, Fırat Havzası & Suriy
     }
   });
 
-  it("2. TR-02 Adıyaman: Atatürk Baraj Gölü (fresh_lake 540 m, açık deniz DEK değil!) + Nemrut (2150 m) / Çelikhan (1380 m) dik güney Toros orografik yağış duvarı ve +44°C Basra sıcağı", () => {
+  it("2. TR-02 Adıyaman: Atatürk Baraj Gölü (fresh_lake 540 m, 850 hPa, fetch=20 km, açık deniz DEK değil!) + Nemrut (2150 m) / Çelikhan (1380 m) dik güney Toros orografik yağış duvarı ve +44°C Basra sıcağı", () => {
     expect(PROVINCE_SPEC_TR_02.calibrationTier).toBe("TIER_A_WMO");
     expect(PROVINCE_SPEC_TR_02.primaryCenter.wmoId).toBe("17265");
     expect(PROVINCE_SPEC_TR_02.primaryCenter.demVerifiedElevationM).toBe(672);
@@ -151,8 +163,9 @@ describe("Wave 3C — REG-21 (Batı Güneydoğu Anadolu, Fırat Havzası & Suriy
     expect(reservoir.useOpenMeteoMarineApi).toBe(false);
     expect(reservoir.mgmMarineStationIds).toEqual([]);
     expect(reservoir.surfaceElevationM).toBe(540);
-    expect(reservoir.effectiveFetchKm).toBeLessThanOrEqual(35);
-    expect(reservoir.convectiveInstabilityUpperHpa).toBe(700);
+    expect(reservoir.effectiveFetchKm).toBe(20);
+    expect(reservoir.effectiveFetchKm).toBeLessThanOrEqual(22);
+    expect(reservoir.convectiveInstabilityUpperHpa).toBe(850);
     expect(reservoir.dekWatchDeltaTC).toBeGreaterThanOrEqual(18.0);
     expect(reservoir.subBasinInfluenceWeights.ataturk_reservoir_samsat_terrace).toBeGreaterThan(
       0.75
@@ -266,6 +279,7 @@ describe("Wave 3C — REG-21 (Batı Güneydoğu Anadolu, Fırat Havzası & Suriy
       PROVINCE_SPEC_TR_02.qcAndMosBounds.maxPlausibleTempC
     );
     expect(TR_02_ATATURK_RESERVOIR_NEMRUT_CONTRACT.nemrutSummitElevationM).toBe(2150);
+    expect(TR_02_ATATURK_RESERVOIR_NEMRUT_CONTRACT.reservoirEffectiveFetchKm).toBe(20);
   });
 
   it("3. TR-27 Gaziantep: 850–927 m Plato & Sof Dağı (1496 m) sürpriz yoğun kar mekanizması (sığ soğuk kama vs Akdeniz alçağı), İslahiye Amanos koridoru vs 375 m Karkamış Fırat tabanı", () => {
@@ -283,7 +297,7 @@ describe("Wave 3C — REG-21 (Batı Güneydoğu Anadolu, Fırat Havzası & Suriy
     expect(isIcaoAllowedForProvince("LTCS", "TR-27")).toBe(false);
     expect(isIcaoAllowedForProvince("OSAP", "TR-27")).toBe(false);
 
-    // İrtifa farkı doğrulaması: Gaziantep Platosu (850–927 m) Şanlıurfa (550 m), Harran (375 m), Karkamış (375 m) ve Kilis'ten (640 m) belirgin yüksektir
+    // İrtifa farkı doğrulaması: Gaziantep Platosu (850–927 m) Şanlıurfa (550 m), Harran (373–375 m), Karkamış (375 m) ve Kilis'ten (640 m) belirgin yüksektir
     const antepElev = PROVINCE_SPEC_TR_27.stationOverrides["17261"].demElevationM;
     const sehitkamilElev = PROVINCE_SPEC_TR_27.stationOverrides["18272"].demElevationM;
     const karkamisElev = PROVINCE_SPEC_TR_27.stationOverrides["18150"].demElevationM;
@@ -443,6 +457,7 @@ describe("Wave 3C — REG-21 (Batı Güneydoğu Anadolu, Fırat Havzası & Suriy
     expect(PROVINCE_SPEC_TR_63.stationOverrides["19270"].demElevationM).toBe(375);
     expect(MGM_DEM_ELEVATION_REPAIR_BY_MERKEZ_ID[96303]).toBe(548);
     expect(MGM_DEM_ELEVATION_REPAIR_BY_MERKEZ_ID[96305]).toBe(548);
+    expect(MGM_DEM_ELEVATION_REPAIR_BY_MERKEZ_ID[96309]).toBe(373);
     expect(PROVINCE_SPEC_TR_63.stationOverrides["19341"].demElevationM).toBe(
       MGM_DEM_ELEVATION_REPAIR_BY_ISTNO[19341]
     );
@@ -545,9 +560,9 @@ describe("Wave 3C — REG-21 (Batı Güneydoğu Anadolu, Fırat Havzası & Suriy
     const harranWinter = solveProvinceTopographicSurface({
       spec: PROVINCE_SPEC_TR_63,
       target: {
-        lat: 36.8644,
+        lat: 36.8639,
         lon: 39.0314,
-        elevationM: 375,
+        elevationM: 373,
         subBasinId: "harran_akcakale_ceylanpinar_plain"
       },
       stations: urfaWinterStations,
@@ -595,11 +610,17 @@ describe("Wave 3C — REG-21 (Batı Güneydoğu Anadolu, Fırat Havzası & Suriy
     expect(karacadagBands.find((b) => b.isReferenceBand)?.id).toBe("summit");
   });
 
-  it("5. TR-79 Kilis: TIER_B_DONOR_KALMAN (intercept=0), sıfır METAR listesi (Gaziantep LTAJ & Halep OSAP kesin yasak!), Akdeniz-zeytinlik esinti eşiği ve toz duyarlılığı", () => {
+  it("5. TR-79 Kilis: TIER_B_DONOR_KALMAN (intercept=0), sıfır METAR listesi (Gaziantep LTAJ & Halep OSAP kesin yasak!), Akdeniz-zeytinlik esinti eşiği ve AUD02-DEF-08 temizliği", () => {
     expect(PROVINCE_SPEC_TR_79.calibrationTier).toBe("TIER_B_DONOR_KALMAN");
     expect(PROVINCE_SPEC_TR_79.primaryCenter.wmoId).toBeUndefined();
     expect(PROVINCE_SPEC_TR_79.primaryCenter.demVerifiedElevationM).toBe(640);
     expect(PROVINCE_SPEC_TR_79.waterBodies).toEqual([]);
+    expect(PROVINCE_SPEC_TR_79.qcAndMosBounds.maxPlausibleTempC).toBeGreaterThanOrEqual(46.5);
+
+    // AUD02-DEF-08: waterBodies=[] olan Kilis'te hiçbir stencil9Points noktasında role="marine_upwind" kalmamalıdır
+    for (const pt of PROVINCE_SPEC_TR_79.stencil9Points) {
+      expect(pt.role).not.toBe("marine_upwind");
+    }
 
     // KESİN METAR İZOLASYONU: Kilis [] olmalı; Gaziantep LTAJ, Hatay LTDA ve Suriye OSAP sızıntısı YASAK!
     expect(PROVINCE_SPEC_TR_79.icaoWhitelist).toEqual([]);
@@ -734,5 +755,387 @@ describe("Wave 3C — REG-21 (Batı Güneydoğu Anadolu, Fırat Havzası & Suriy
     expect(getTrCatalogByProvince("TR-27").length).toBeGreaterThanOrEqual(10);
     expect(getTrCatalogByProvince("TR-63").length).toBeGreaterThanOrEqual(15);
     expect(getTrCatalogByProvince("TR-79").length).toBeGreaterThanOrEqual(5);
+  });
+
+  it("6. AUD02-DEF-00 Kapatma Kanıtı: Atatürk Barajı dahil 4 ilin tamamında (TR-02, TR-27, TR-63, TR-79) 360° tüm kış rüzgârlarında evaluateSeaEffectSnow === 'none'", () => {
+    const wb02 = PROVINCE_SPEC_TR_02.waterBodies[0];
+    const wb63 = PROVINCE_SPEC_TR_63.waterBodies[0];
+
+    expect(wb02.id).toBe("ataturk_dam_reservoir");
+    expect(wb02.kind).toBe("fresh_lake");
+    expect(wb02.useOpenMeteoMarineApi).toBe(false);
+    expect(wb02.convectiveInstabilityUpperHpa).toBe(850);
+    expect(wb02.effectiveFetchKm).toBe(20);
+
+    expect(wb63.id).toBe("ataturk_reservoir_bozova_arm");
+    expect(wb63.kind).toBe("fresh_lake");
+    expect(wb63.useOpenMeteoMarineApi).toBe(false);
+    expect(wb63.convectiveInstabilityUpperHpa).toBe(850);
+    expect(wb63.effectiveFetchKm).toBe(20);
+
+    expect(PROVINCE_SPEC_TR_27.waterBodies).toHaveLength(0);
+    expect(PROVINCE_SPEC_TR_79.waterBodies).toHaveLength(0);
+
+    const sweepTargets: ReadonlyArray<{
+      spec: ProvinceSpec;
+      label: string;
+      lat: number;
+      lon: number;
+      elevationM: number;
+      subBasinId: string;
+    }> = [
+      {
+        spec: PROVINCE_SPEC_TR_02,
+        label: "Adıyaman Merkez",
+        lat: PROVINCE_SPEC_TR_02.primaryCenter.lat,
+        lon: PROVINCE_SPEC_TR_02.primaryCenter.lon,
+        elevationM: PROVINCE_SPEC_TR_02.primaryCenter.demVerifiedElevationM,
+        subBasinId: PROVINCE_SPEC_TR_02.primaryCenter.subBasinId
+      },
+      {
+        spec: PROVINCE_SPEC_TR_02,
+        label: "Samsat Atatürk Barajı Kıyısı",
+        lat: 37.5825,
+        lon: 38.4806,
+        elevationM: 590,
+        subBasinId: "ataturk_reservoir_samsat_terrace"
+      },
+      {
+        spec: PROVINCE_SPEC_TR_02,
+        label: "Nemrut Zirve",
+        lat: 37.9808,
+        lon: 38.7408,
+        elevationM: 2134,
+        subBasinId: "nemrut_akdag_alpine"
+      },
+      {
+        spec: PROVINCE_SPEC_TR_27,
+        label: "Gaziantep Merkez",
+        lat: PROVINCE_SPEC_TR_27.primaryCenter.lat,
+        lon: PROVINCE_SPEC_TR_27.primaryCenter.lon,
+        elevationM: PROVINCE_SPEC_TR_27.primaryCenter.demVerifiedElevationM,
+        subBasinId: PROVINCE_SPEC_TR_27.primaryCenter.subBasinId
+      },
+      {
+        spec: PROVINCE_SPEC_TR_63,
+        label: "Şanlıurfa Merkez",
+        lat: PROVINCE_SPEC_TR_63.primaryCenter.lat,
+        lon: PROVINCE_SPEC_TR_63.primaryCenter.lon,
+        elevationM: PROVINCE_SPEC_TR_63.primaryCenter.demVerifiedElevationM,
+        subBasinId: PROVINCE_SPEC_TR_63.primaryCenter.subBasinId
+      },
+      {
+        spec: PROVINCE_SPEC_TR_63,
+        label: "Bozova Atatürk Barajı Kolu",
+        lat: 37.3651,
+        lon: 38.5134,
+        elevationM: 622,
+        subBasinId: "bozova_halfeti_euphrates_terrace"
+      },
+      {
+        spec: PROVINCE_SPEC_TR_63,
+        label: "Karacadağ Zirve",
+        lat: 37.7151,
+        lon: 39.8293,
+        elevationM: 1946,
+        subBasinId: "karacadag_shield_summit"
+      },
+      {
+        spec: PROVINCE_SPEC_TR_79,
+        label: "Kilis Merkez",
+        lat: PROVINCE_SPEC_TR_79.primaryCenter.lat,
+        lon: PROVINCE_SPEC_TR_79.primaryCenter.lon,
+        elevationM: PROVINCE_SPEC_TR_79.primaryCenter.demVerifiedElevationM,
+        subBasinId: PROVINCE_SPEC_TR_79.primaryCenter.subBasinId
+      }
+    ];
+
+    for (const pt of sweepTargets) {
+      for (let dir = 0; dir < 360; dir += 5) {
+        const res = evaluateSeaEffectSnow({
+          lat: pt.lat,
+          lon: pt.lon,
+          elevationM: pt.elevationM,
+          subBasinId: pt.subBasinId,
+          provinceCode: pt.spec.provinceCode,
+          waterBodies: pt.spec.waterBodies,
+          liveWaterTempC: 11.5,
+          temp850hPa: -14,
+          temp700hPa: -23,
+          surfaceTempC: -1.5,
+          windSpeedKmh: 36,
+          windDirDeg: dir,
+          precipMmHr: 1.8,
+          month: 1
+        });
+        expect(
+          res.status,
+          `${pt.spec.provinceCode} (${pt.label}) dir=${dir}° sahte DEK üretti!`
+        ).toBe("none");
+      }
+    }
+  });
+
+  it("7. AUD02-DEF-05/06/07 Kanıtı: TR-27 (maxPlausibleTempC=48, LTAJ+17260 Oğuzeli yalıtımı) & TR-63/TR-02/TR-79 UHI + soğuk çanak havalimanı karantinası", () => {
+    // TR-27 Gaziantep UHI + LTAJ/17260 Oğuzeli yalıtımı + 48°C üst sınır
+    expect(PROVINCE_SPEC_TR_27.qcAndMosBounds.maxPlausibleTempC).toBe(48);
+    expect(PROVINCE_SPEC_TR_27.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 2.6,
+      referenceUrbanFraction: 0.84,
+      coldBasinAirportIcaos: ["LTAJ"]
+    });
+
+    const ov27Icao = PROVINCE_SPEC_TR_27.stationOverrides.LTAJ;
+    const ov27Mgm = PROVINCE_SPEC_TR_27.stationOverrides["17260"];
+    expect(ov27Icao.subBasinId).toBe("oguzeli_sacir_airport_basin");
+    expect(ov27Mgm.subBasinId).toBe("oguzeli_sacir_airport_basin");
+    expect(ov27Icao.subBasinId).not.toBe(PROVINCE_SPEC_TR_27.primaryCenter.subBasinId);
+    expect(ov27Icao.excludeFromCenterHeadline).toBe(true);
+    expect(ov27Mgm.excludeFromCenterHeadline).toBe(true);
+    expect(
+      PROVINCE_SPEC_TR_27.barrierCouplingMatrix.gaziantep_central_plateau
+        .oguzeli_sacir_airport_basin
+    ).toBeLessThanOrEqual(0.4);
+
+    // Canlı gece ayaz testi: Oğuzeli LTAJ/17260 (-4.8°C) kırsal çanağı Şahinbey kent merkezini (+3.4°C) aşağı çekemez
+    const antepNightHeadline = solveProvinceTopographicSurface({
+      spec: PROVINCE_SPEC_TR_27,
+      target: {
+        lat: PROVINCE_SPEC_TR_27.primaryCenter.lat,
+        lon: PROVINCE_SPEC_TR_27.primaryCenter.lon,
+        elevationM: PROVINCE_SPEC_TR_27.primaryCenter.demVerifiedElevationM,
+        subBasinId: PROVINCE_SPEC_TR_27.primaryCenter.subBasinId,
+        urbanFraction: PROVINCE_SPEC_TR_27.primaryCenter.urbanFraction
+      },
+      stations: [
+        {
+          stationId: 17261,
+          provinceCode: "TR-27",
+          name: "Gaziantep Şahinbey Merkez",
+          lat: 37.0585,
+          lon: 37.351,
+          elevationM: 854,
+          tempC: 3.4
+        },
+        {
+          stationId: 17260,
+          provinceCode: "TR-27",
+          icaoId: "LTAJ",
+          name: "Gaziantep Oğuzeli Havalimanı",
+          lat: 36.9472,
+          lon: 37.4789,
+          elevationM: 701,
+          tempC: -4.8
+        }
+      ],
+      drivers: {
+        localHour: 4,
+        month: 1,
+        isNight: true,
+        cloudCoverPct: 5,
+        wind10mDirDeg: 35,
+        wind10mSpeedKmh: 4
+      }
+    })!;
+    expect(antepNightHeadline.tempC).toBeGreaterThan(2.8);
+
+    // Karkamış (375 m, +47.2°C) ve Nizip (477 m, +46.1°C) Basra pikleri maxPlausibleTempC=48 ile reddedilmez!
+    const karkamisHeatwave = solveProvinceTopographicSurface({
+      spec: PROVINCE_SPEC_TR_27,
+      target: {
+        lat: 36.8356,
+        lon: 38.0008,
+        elevationM: 375,
+        subBasinId: "karkamis_nizip_euphrates_valley"
+      },
+      stations: [
+        {
+          stationId: 18150,
+          provinceCode: "TR-27",
+          name: "Gaziantep Karkamış",
+          lat: 36.8356,
+          lon: 38.0008,
+          elevationM: 375,
+          tempC: 47.2
+        },
+        {
+          stationId: 18153,
+          provinceCode: "TR-27",
+          name: "Gaziantep Nizip",
+          lat: 37.0122,
+          lon: 37.8628,
+          elevationM: 477,
+          tempC: 46.1
+        }
+      ],
+      drivers: {
+        localHour: 15,
+        month: 7,
+        isNight: false,
+        cloudCoverPct: 0,
+        wind10mDirDeg: 190,
+        wind10mSpeedKmh: 16
+      }
+    })!;
+    expect(karkamisHeatwave.acceptedStationCount).toBe(2);
+    expect(karkamisHeatwave.tempC).toBeGreaterThan(46.8);
+
+    // TR-63 Şanlıurfa UHI + LTCS/17271 spotlight kilidi
+    expect(PROVINCE_SPEC_TR_63.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 2.7,
+      referenceUrbanFraction: 0.8,
+      coldBasinAirportIcaos: ["LTCS"]
+    });
+    expect(PROVINCE_SPEC_TR_63.stationOverrides.LTCS.excludeFromCenterHeadline).toBe(true);
+    expect(PROVINCE_SPEC_TR_63.stationOverrides["17271"].excludeFromCenterHeadline).toBe(true);
+    expect(PROVINCE_SPEC_TR_63.qcAndMosBounds.maxPlausibleTempC).toBeGreaterThanOrEqual(49);
+
+    // TR-02 Adıyaman & TR-79 Kilis UHI ve sıcaklık sınırları
+    expect(PROVINCE_SPEC_TR_02.urbanHeatIsland?.coldBasinAirportIcaos).toEqual(["LTCP"]);
+    expect(PROVINCE_SPEC_TR_02.stationOverrides.LTCP.excludeFromCenterHeadline).toBe(true);
+    expect(PROVINCE_SPEC_TR_02.stationOverrides["17266"].excludeFromCenterHeadline).toBe(true);
+    expect(PROVINCE_SPEC_TR_02.qcAndMosBounds.maxPlausibleTempC).toBeGreaterThanOrEqual(46);
+    expect(PROVINCE_SPEC_TR_79.urbanHeatIsland?.maxNocturnalUhiC).toBeGreaterThan(0);
+    expect(PROVINCE_SPEC_TR_79.qcAndMosBounds.maxPlausibleTempC).toBeGreaterThanOrEqual(46.5);
+  });
+
+  it("8. Ulusal Katalog (TR_NATIONAL_CATALOG) Alt-Havza Paritesi ve MGM_STATION_DEM_BY_ISTNO 1-e-1 Eşitliği (Harran 373m, Karacadağ, Karkamış, İslahiye/Nurdağı, Nemrut)", () => {
+    // A. Dört ildeki tüm sayısal stationOverrides kayıtları MGM_STATION_DEM_BY_ISTNO ile birebir aynı olmalıdır
+    for (const spec of ALL_SPECS) {
+      for (const [key, ov] of Object.entries(spec.stationOverrides)) {
+        const istNo = Number(ov.stationId);
+        if (Number.isFinite(istNo)) {
+          expect(
+            MGM_STATION_DEM_BY_ISTNO[istNo],
+            `${spec.provinceCode} stationOverride ${key} MGM_STATION_DEM_BY_ISTNO içinde tanımlı olmalı`
+          ).toBeDefined();
+          expect(
+            ov.demElevationM,
+            `${spec.provinceCode} stationOverride ${key} demElevationM !== MGM_STATION_DEM_BY_ISTNO[${istNo}]`
+          ).toBe(MGM_STATION_DEM_BY_ISTNO[istNo]);
+        }
+      }
+    }
+
+    // B. Katalog araması (provinceHint) ve kritik mikro-iklim çiftleri doğrulaması
+    const harranHits = searchTrNationalCatalog("Harran", { provinceHint: "TR-63" });
+    expect(harranHits.length).toBeGreaterThan(0);
+    expect(harranHits[0].provinceCode).toBe("TR-63");
+    expect(harranHits[0].elevationM).toBe(373);
+    expect(harranHits[0].lat).toBeCloseTo(36.8639, 3);
+    expect(harranHits[0].lon).toBeCloseTo(39.0314, 3);
+
+    const karacadagHits = searchTrNationalCatalog("Karacadağ", { provinceHint: "TR-63" });
+    expect(karacadagHits[0].provinceCode).toBe("TR-63");
+    expect(karacadagHits[0].elevationM).toBeGreaterThanOrEqual(1919);
+
+    const karkamisHits = searchTrNationalCatalog("Karkamış", { provinceHint: "TR-27" });
+    expect(karkamisHits[0].provinceCode).toBe("TR-27");
+    expect(karkamisHits[0].elevationM).toBe(375);
+
+    const islahiyeHits = searchTrNationalCatalog("İslahiye", { provinceHint: "TR-27" });
+    expect(islahiyeHits[0].provinceCode).toBe("TR-27");
+    expect(islahiyeHits[0].elevationM).toBe(470);
+
+    const nurdagiHits = searchTrNationalCatalog("Nurdağı", { provinceHint: "TR-27" });
+    expect(nurdagiHits[0].provinceCode).toBe("TR-27");
+    expect(nurdagiHits[0].elevationM).toBe(491);
+
+    const nemrutHits = searchTrNationalCatalog("Nemrut Dağı", { provinceHint: "TR-02" });
+    expect(nemrutHits[0].provinceCode).toBe("TR-02");
+    expect(nemrutHits[0].elevationM).toBe(2150);
+
+    // Ayrıca Karacadağ 1919 m bazalt zirvesi ile Harran (373 m, 36.8639, 39.0314) doğrudan çözümlemesi
+    expect(
+      resolveProvinceTargetMetadata(PROVINCE_SPEC_TR_63, {
+        lat: 36.8639,
+        lon: 39.0314,
+        elevationM: 373
+      }).subBasinId
+    ).toBe("harran_akcakale_ceylanpinar_plain");
+    expect(
+      resolveProvinceTargetMetadata(PROVINCE_SPEC_TR_63, {
+        lat: 37.7151,
+        lon: 39.8293,
+        elevationM: 1919
+      }).subBasinId
+    ).toBe("karacadag_shield_summit");
+
+    // C. Kısmi il sözlüğü (Record<string, Record<string, string>>) ile kilit alt-havza beklentileri + 41 katalog kaydı tam paritesi
+    const expectedSubBasinsByProvince: Record<string, Record<string, string>> = {
+      "TR-02": {
+        "tr-02-adiyaman": "adiyaman_kahta_piedmont",
+        "tr-02-kahta": "adiyaman_kahta_piedmont",
+        "tr-02-samsat": "ataturk_reservoir_samsat_terrace",
+        "tr-02-golbasi": "golbasi_besni_west_corridor",
+        "tr-02-besni": "golbasi_besni_west_corridor",
+        "tr-02-celikhan": "celikhan_sincik_taurus_slope",
+        "tr-02-sincik": "celikhan_sincik_taurus_slope",
+        "tr-02-nemrut-dagi": "nemrut_akdag_alpine"
+      },
+      "TR-27": {
+        "tr-27-gaziantep": "gaziantep_central_plateau",
+        "tr-27-sahinbey": "gaziantep_central_plateau",
+        "tr-27-sehitkamil": "gaziantep_central_plateau",
+        "tr-27-oguzeli": "oguzeli_sacir_airport_basin",
+        "tr-27-karkamis": "karkamis_nizip_euphrates_valley",
+        "tr-27-nizip": "karkamis_nizip_euphrates_valley",
+        "tr-27-islahiye": "islahiye_nurdagi_amanos_rift",
+        "tr-27-nurdagi": "islahiye_nurdagi_amanos_rift",
+        "tr-27-araban": "araban_yavuzeli_plain",
+        "tr-27-yavuzeli": "araban_yavuzeli_plain"
+      },
+      "TR-63": {
+        "tr-63-sanliurfa": "sanliurfa_piedmont_steppe",
+        "tr-63-harran": "harran_akcakale_ceylanpinar_plain",
+        "tr-63-akcakale": "harran_akcakale_ceylanpinar_plain",
+        "tr-63-ceylanpinar": "harran_akcakale_ceylanpinar_plain",
+        "tr-63-birecik": "bozova_halfeti_euphrates_terrace",
+        "tr-63-bozova": "bozova_halfeti_euphrates_terrace",
+        "tr-63-halfeti": "bozova_halfeti_euphrates_terrace",
+        "tr-63-siverek": "siverek_hilvan_basalt_plateau",
+        "tr-63-hilvan": "siverek_hilvan_basalt_plateau",
+        "tr-63-karacadag-kayak": "karacadag_shield_summit"
+      },
+      "TR-79": {
+        "tr-79-kilis": "kilis_olive_piedmont_threshold",
+        "tr-79-elbeyli": "elbeyli_syrian_steppe_plain",
+        "tr-79-musabeyli": "musabeyli_polateli_kartal_ridge",
+        "tr-79-polateli": "musabeyli_polateli_kartal_ridge"
+      }
+    };
+
+    for (const spec of ALL_SPECS) {
+      const catalogEntries = getTrCatalogByProvince(spec.provinceCode);
+      expect(catalogEntries.length).toBeGreaterThan(0);
+      const validBasinIds = new Set(spec.subBasins.map((sb) => sb.id));
+
+      for (const entry of catalogEntries) {
+        const resolved = resolveProvinceTargetMetadata(spec, {
+          lat: entry.lat,
+          lon: entry.lon,
+          elevationM: entry.elevationM
+        });
+        expect(validBasinIds.has(resolved.subBasinId)).toBe(true);
+
+        const expectedBasin = expectedSubBasinsByProvince[spec.provinceCode]?.[entry.id];
+        if (expectedBasin) {
+          expect(
+            resolved.subBasinId,
+            `${entry.id} (${entry.name}) yanlış alt-havzaya çözümlendi`
+          ).toBe(expectedBasin);
+        }
+
+        if (entry.mgmSondurumIstNo !== undefined) {
+          const ov = spec.stationOverrides[String(entry.mgmSondurumIstNo)];
+          if (ov) {
+            expect(
+              resolved.subBasinId,
+              `${entry.id} (${entry.name}) alt-havzası stationOverrides[${entry.mgmSondurumIstNo}] ile uyuşmuyor`
+            ).toBe(ov.subBasinId);
+          }
+        }
+      }
+    }
   });
 });

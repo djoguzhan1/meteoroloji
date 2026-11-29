@@ -6,22 +6,23 @@ const CLIM_TR_69 = TR81_CLIMATOLOGY_1991_2020["TR-69"];
 const HYPSO_TR_69 = TR81_HYPSOMETRIC_PROFILES["TR-69"];
 
 /**
- * ATMOS v5.0 — Wave 3C (REG-17) Bespoke Microclimate Spec: TR-69 Bayburt
+ * ATMOS v5.0 — Wave 3D (REG-IMPL-17) Bespoke Microclimate Spec: TR-69 Bayburt
  *
  * Key Synoptic & Microclimate Mechanisms (Upper Çoruh Steppe-Plateau Transition — 700 hPa Reference):
  *  1. Soğanlı – Haldizen Northern Barrier (`~3,100–3,356 m`, `rainShadowSpec`):
  *     Despite sitting <50 km south of the Eastern Black Sea coast (Rize/Trabzon), the continuous
  *     3,000 m+ Soğanlı wall blocks shallow maritime boundary-layer moisture (`precipAttenuationFactor: 0.46`
  *     under NNW–NE flow), turning Bayburt (`~1,550–1,584 m`) into a dry-snow continental plateau.
- *  2. Kop Dağı Pass (`2,409 m` / Kop Ski Center `~2,900 m`) Blizzard Gap (`VenturiCorridorRule`):
+ *  2. Kop Dağı Pass (`2,409 m` / Kop Ski Center `2,045–2,900 m`) Blizzard Gap (`VenturiCorridorRule`):
  *     Intense channeling between the Upper Çoruh basin and the Aşkale/Karasu trough (`speedMultiplier: 1.38`,
  *     `gustMultiplier: 1.52`), producing severe blowing-snow/blizzard (`tipi`) events and mechanically
  *     eroding nocturnal inversions along the pass corridor.
  *  3. Honest Tier-B Donor Kalman Architecture (`icaoWhitelist: []`):
  *     Zero foreign METAR contamination (blocks Trabzon `LTCG`, Erzurum `LTCE`, Erzincan `LTCD`),
- *     paired with a `700 hPa` upper-reference snow-albedo inversion solver in the Aydıntepe–Bayburt basin.
+ *     paired with a `700 hPa` upper-reference snow-albedo inversion solver and basin-floor UHI canopy
+ *     in the Aydıntepe–Bayburt Upper Çoruh valley.
  */
-const SPEC_TR_69: ProvinceEngineSpec = {
+const SPEC_TR_69: ProvinceEngineSpec = Object.freeze<ProvinceEngineSpec>({
   provinceCode: "TR-69",
   plateCode: 69,
   slug: "bayburt",
@@ -85,7 +86,7 @@ const SPEC_TR_69: ProvinceEngineSpec = {
     },
     {
       id: "tr-69-kop-dagi-kayak",
-      name: "Kop Dağı Geçidi & Kayak Merkezi (2409–2900 m)",
+      name: "Kop Dağı Geçidi & Kayak Merkezi (2045–2900 m)",
       role: "summit",
       lat: 40.0505,
       lon: 40.4568,
@@ -134,7 +135,7 @@ const SPEC_TR_69: ProvinceEngineSpec = {
     },
     {
       id: "KOP_MESCIT_ALPINE_PASS",
-      labelTr: "Kop Dağı Geçidi (2409 m) – Kayak Merkezi (~2900 m) & Mescit Batı Sırtı",
+      labelTr: "Kop Dağı Geçidi (2409 m) – Kayak Merkezi (2045–2900 m) & Mescit Batı Sırtı",
       polygonOrBbox: {
         minLat: 39.9307,
         maxLat: 40.26,
@@ -459,7 +460,7 @@ const SPEC_TR_69: ProvinceEngineSpec = {
     maxPlausibleMslpHpa: 1062,
     kalmanTempBiasCapC: 4.2
   }
-};
+});
 
-export const PROVINCE_SPEC_TR_69: ProvinceEngineSpec = Object.freeze(SPEC_TR_69);
+export const PROVINCE_SPEC_TR_69: ProvinceEngineSpec = SPEC_TR_69;
 export default PROVINCE_SPEC_TR_69;

@@ -16,22 +16,23 @@ function deepFreeze<T>(obj: T): T {
 }
 
 /**
- * ATMOS v5.0 — Wave 3C (REG-21) Bespoke Physical Regime Contract: `TR-02` Adıyaman
+ * ATMOS v5.0 — Wave 3D (REG-IMPL-21) Bespoke Physical Regime Contract: `TR-02` Adıyaman
  *
  * Captures the sharp hydro-thermodynamic contrast between:
  *  1. Atatürk Baraj Gölü (~817 km², 540 m `fresh_lake`): moderates nocturnal radiation frost
  *     across Samsat–Kahta–Adıyaman terraces and moistens pre-frontal S/SW boundary layers,
- *     strictly WITHOUT open-sea DEK instability (`useOpenMeteoMarineApi: false`, `dekWatchDeltaTC: 18.0`).
+ *     strictly WITHOUT open-sea DEK instability (`useOpenMeteoMarineApi: false`,
+ *     `convectiveInstabilityUpperHpa: 850`, `effectiveFetchKm: 20` — `AUD02-DEF-00` closed).
  *  2. Southeastern Taurus Escarpment — Nemrut Dağı (2,150 m / MGM 19258 DEM 2,134 m), Akdağ (2,551 m),
  *     Çelikhan (~1,380 m) & Sincik (~1,368 m): orthogonal S/SW (160°–235°) Mediterranean cyclonic
  *     warm-conveyor upslope lifting (`maxPrecipMultiplierCap: 1.76`), making northern Adıyaman one of
  *     Southeastern Anatolia's wettest winter/spring orographic belts (~700–1,000+ mm/yr on slopes).
- *  3. Summer Basra Thermal Low Lowland Surge (`+44°C` Samsat / Kahta / LTCP peaks) & N/NE Malatya
- *     downslope Foehn drying across the Taurus crest.
+ *  3. Summer Basra Thermal Low Lowland Surge (`+44..46.5°C` Samsat / Kahta / LTCP peaks), rural LTCP
+ *     cold-basin UHI quarantine (`coldBasinAirportIcaos: ["LTCP"]`), & N/NE Malatya downslope Foehn drying.
  */
 export const TR_02_ATATURK_RESERVOIR_NEMRUT_CONTRACT = deepFreeze({
   reservoirSurfaceElevationM: 540,
-  reservoirEffectiveFetchKm: 34,
+  reservoirEffectiveFetchKm: 20,
   celikhanHighlandTownElevationM: 1380,
   nemrutSummitElevationM: 2150,
   akdagMaxPhysicalPeakM: 2551,
@@ -239,7 +240,8 @@ const SPEC_TR_02: ProvinceSpec = {
       subBasinId: "adiyaman_kahta_piedmont",
       urbanFraction: 0.16,
       coldPoolSusceptibility: 0.56,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     LTCP: {
       stationId: "LTCP",
@@ -250,7 +252,8 @@ const SPEC_TR_02: ProvinceSpec = {
       subBasinId: "adiyaman_kahta_piedmont",
       urbanFraction: 0.16,
       coldPoolSusceptibility: 0.56,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "18345": {
       stationId: 18345,
@@ -388,7 +391,7 @@ const SPEC_TR_02: ProvinceSpec = {
       },
       onshoreWindSectorDeg: { fromDeg: 130, toDeg: 225 },
       effectiveFetchKm: 20,
-      convectiveInstabilityUpperHpa: 700,
+      convectiveInstabilityUpperHpa: 850,
       dekWatchDeltaTC: 18.0,
       dekHeavyDeltaTC: 23.5,
       seaBreezeSpec: {
@@ -591,10 +594,15 @@ const SPEC_TR_02: ProvinceSpec = {
   ],
   qcAndMosBounds: {
     minPlausibleTempC: -24,
-    maxPlausibleTempC: 46,
+    maxPlausibleTempC: 46.5,
     minPlausibleMslpHpa: 980,
     maxPlausibleMslpHpa: 1046,
     kalmanTempBiasCapC: 5.4
+  },
+  urbanHeatIsland: {
+    maxNocturnalUhiC: 2.2,
+    referenceUrbanFraction: 0.68,
+    coldBasinAirportIcaos: ["LTCP"]
   }
 };
 

@@ -14,9 +14,10 @@ const HYPSO_TR_59 = TR81_HYPSOMETRIC_PROFILES["TR-59"];
  *     gales into a coastal corner jet along Şarköy while shielding coastal orchards from shallow
  *     continental Thracian frosts.
  *  2. Sharp Coastal (`4–10 m` Süleymanpaşa / Marmaraereğlisi) vs. Inland Industrial Plateau
- *     (`145–207 m` Çorlu `LTBU` / Çerkezköy / Kapaklı / Malkara) Freeze & Snow Boundary:
- *     Prevents inland `LTBU` (-2°C blizzard/freezing fog) from biasing mild coastal `17056` (+3°C rain)
- *     via low cross-basin coupling (`0.28`) and `excludeFromCenterHeadline: true` on `LTBU`.
+ *     (`145–207 m` Çorlu `LTBU` / `17054` / Çerkezköy / Kapaklı / Malkara) Freeze & Snow Boundary:
+ *     Prevents inland `LTBU` (-2°C blizzard/freezing fog) and numeric twin `17054` from biasing mild
+ *     coastal `17056` (+3°C rain) via low cross-basin coupling (`0.28`), `coldBasinAirportIcaos: ["LTBU"]`,
+ *     and `excludeFromCenterHeadline: true`.
  */
 const SPEC_TR_59: ProvinceSpec = {
   provinceCode: "TR-59",
@@ -110,7 +111,7 @@ const SPEC_TR_59: ProvinceSpec = {
     {
       id: "corlu_cerkezkoy_plateau",
       labelTr: "Çorlu – Çerkezköy – Kapaklı – Saray İç Sanayi Platosu",
-      polygonOrBbox: { minLat: 41.06, maxLat: 41.6097, minLon: 27.45, maxLon: 28.1442 },
+      polygonOrBbox: { minLat: 41.06, maxLat: 41.6097, minLon: 27.58, maxLon: 28.1442 },
       elevationRangeM: [90, 260],
       defaultZone: "high_plateau",
       defaultUrbanFraction: 0.62
@@ -118,7 +119,7 @@ const SPEC_TR_59: ProvinceSpec = {
     {
       id: "malkara_hayrabolu_basin",
       labelTr: "Malkara – Hayrabolu – Muratlı İç Trakya Havzası",
-      polygonOrBbox: { minLat: 40.8, maxLat: 41.36, minLon: 26.6932, maxLon: 27.52 },
+      polygonOrBbox: { minLat: 40.8, maxLat: 41.36, minLon: 26.6932, maxLon: 27.56 },
       elevationRangeM: [55, 320],
       defaultZone: "rural_closed_basin",
       defaultUrbanFraction: 0.32
@@ -211,8 +212,8 @@ const SPEC_TR_59: ProvinceSpec = {
       lon: 27.9191,
       demElevationM: 174,
       subBasinId: "corlu_cerkezkoy_plateau",
-      urbanFraction: 0.44,
-      coldPoolSusceptibility: 0.62,
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.68,
       verticalStratumRole: "mid_slope",
       excludeFromCenterHeadline: true
     },
@@ -540,6 +541,11 @@ const SPEC_TR_59: ProvinceSpec = {
     minPlausibleMslpHpa: 978,
     maxPlausibleMslpHpa: 1045,
     kalmanTempBiasCapC: 3.4
+  },
+  urbanHeatIsland: {
+    maxNocturnalUhiC: 1.8,
+    referenceUrbanFraction: 0.66,
+    coldBasinAirportIcaos: ["LTBU"]
   }
 };
 

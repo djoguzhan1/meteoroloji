@@ -2,21 +2,28 @@
  * ATMOS v5.0 — Dual-Tier Client Forecast Vault (L1 Memory + L2 Browser Storage)
  * File: lib/client-forecast-cache.ts
  *
- * Provides strictly province- and elevation-isolated browser persistence across:
- *  - Tier L1 (Sync Memory): Pinned Bursa (`TR-16`) slot (`pinnedBursaEntry`) + bounded session LRU map.
+ * Provides strictly province-, district-, curated-ID-, and elevation-isolated browser persistence across:
+ *  - Tier L1 (Sync Memory): Pinned Bursa (`TR-16`) center & sub-location slots (`pinnedBursaEntry`,
+ *    `pinnedBursaSubMap`, `pinnedBursaModelsEntry`, `pinnedBursaModelsSubMap`) + bounded session LRU maps.
  *  - Tier L2a (Sync Storage): Quota-guarded `localStorage` LRU mirror (`atmos:v5:bundle-cache`
- *    & `atmos:v5:models-cache`, instant 0-ms hydration) with dedicated `pinnedBursaEntry`
- *    exempt from 80-province LRU eviction.
+ *    & `atmos:v5:models-cache`, instant 0-ms hydration) with dedicated `pinnedBursaEntry` and
+ *    `pinnedBursaSubEntries` exempt from 80-province LRU eviction.
  *  - Tier L2b (Async IndexedDB): `IndexedDB` (`atmos_v5_forecast_db`, full 72h `hourlySoundings`,
  *    16-city LRU + pinned Bursa retention, 72-hour retention).
  *
- * Guarantees `%0.00` cross-province & cross-elevation bleed:
- *  1. `provinceCode` mismatch veto: Border neighbors (e.g. Orhangazi `TR-16` vs Yalova `TR-77`,
- *     Tuzla `TR-34` vs Gebze `TR-41`) NEVER read or overwrite each other's cached bundles.
- *  2. Elevation delta shield (`|Δelev| <= 65 m`): Plain vs summit pairs (e.g. Bursa `100 m` vs
+ * Guarantees `%0.00` cross-province, cross-district, & cross-elevation bleed:
+ *  1. `provinceCode` mismatch veto (including automatic `tr-\d{2}-*` plate extraction): Border neighbors
+ *     (e.g. Orhangazi `TR-16` vs Yalova `TR-77`, Tuzla `TR-34` vs Gebze `TR-41`) NEVER read or overwrite
+ *     each other's cached bundles.
+ *  2. Curated Turkish sub-location & district veto (`canonicalizeCuratedTrId` & `district`): Adjacent
+ *     metropolitan districts within `< 0.018°` and `<= 65 m` (e.g. `tr-34-beyoglu` vs `tr-34-sisli`,
+ *     `tr-34-kadikoy` vs `tr-34-uskudar`, `tr-35-konak` vs `tr-35-karsiyaka`, `tr-06-cankaya` vs
+ *     `tr-06-altindag`) NEVER cross-contaminate, while canonical `bursa-tr` and `tr-16-bursa-merkez`
+ *     remain 100% compatible.
+ *  3. Elevation delta shield (`|Δelev| <= 65 m`): Plain vs summit pairs (e.g. Bursa `100 m` vs
  *     Uludağ `1850 m`, Kayseri `1054 m` vs Erciyes `2215 m`) NEVER cross-contaminate.
- *  3. Pinned Bursa (`TR-16` / `bursa-tr`) immunity: Visiting all 80 other provinces never evicts
- *     Bursa from L1 memory, L2 `localStorage`, or IndexedDB.
+ *  4. Pinned Bursa (`TR-16` / `bursa-tr` + sub-locations) immunity: Visiting all 80 other provinces
+ *     never evicts Bursa center or Bursa sub-locations (Weather & Multi-Model) from L1 or L2 vaults.
  */
 
 import {
@@ -54,6 +61,17 @@ interface LocalStorageVaultEnvelope<T> {
   entries: Record<string, T>;
 }
 
+export interface ModelsCacheReadOptions {
+  forceStale?: boolean;
+  staleReason?: string;
+  storage?: StorageLike | null;
+  provinceCode?: string;
+  elevation?: number;
+  id?: string;
+  district?: string;
+  name?: string;
+}
+
 const IDB_NAME = "atmos_v5_forecast_db";
 const IDB_VERSION = 1;
 const IDB_WEATHER_STORE = "weather_bundles";
@@ -69,6 +87,7 @@ const MAX_IDB_CITIES = 16;
 let pinnedBursaEntry: StoredClientWeatherEntry | null = null;
 const pinnedBursaSubMap = new Map<string, StoredClientWeatherEntry>();
 let pinnedBursaModelsEntry: StoredClientModelsEntry | null = null;
+const pinnedBursaModelsSubMap = new Map<string, StoredClientModelsEntry>();
 
 const sessionWeatherMap = new Map<string, StoredClientWeatherEntry>();
 const sessionModelsMap = new Map<string, StoredClientModelsEntry>();
@@ -86,6 +105,46 @@ export function normalizeProvinceCodeToken(
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+export function canonicalizeCuratedTrId(id?: string): string | undefined {
+  if (typeof id !== "string") return undefined;
+  const lower = id.trim().toLowerCase();
+  if (!lower) return undefined;
+  if (lower === "bursa-tr" || lower === "tr-16-bursa-merkez") {
+    return "bursa-tr";
+  }
+  if (lower.startsWith("bursa-")) {
+    return lower;
+  }
+  const trCuratedMatch = /^tr-(\d{2})-(.+)$/.exec(lower);
+  if (trCuratedMatch) {
+    const plateNum = Number(trCuratedMatch[1]);
+    if (plateNum >= 1 && plateNum <= 81) {
+      return lower;
+    }
+  }
+  return undefined;
+}
+
+function normalizeDistrictTokenTr(raw?: string | null): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return trimmed
+    .replace(/İ/g, "i")
+    .replace(/I/g, "ı")
+    .toLocaleLowerCase("tr-TR");
+}
+
+function normalizeLocationNameTokenTr(raw?: string | null): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("°")) return undefined;
+  return trimmed
+    .replace(/İ/g, "i")
+    .replace(/I/g, "ı")
+    .toLocaleLowerCase("tr-TR");
+}
+
 export function extractLocationProvinceCode(
   loc:
     | (Pick<GeoLocation, "lat" | "lon"> & {
@@ -98,11 +157,19 @@ export function extractLocationProvinceCode(
   if (!loc) return undefined;
   const explicit = normalizeProvinceCodeToken(loc.provinceCode);
   if (explicit) return explicit;
-  if (
-    typeof loc.id === "string" &&
-    (loc.id === "bursa-tr" || loc.id.startsWith("bursa-"))
-  ) {
-    return "TR-16";
+  if (typeof loc.id === "string") {
+    const trimmedId = loc.id.trim();
+    const lowerId = trimmedId.toLowerCase();
+    if (lowerId === "bursa-tr" || lowerId.startsWith("bursa-")) {
+      return "TR-16";
+    }
+    const trPlateMatch = /^tr-(\d{2})(?:-|$)/i.exec(trimmedId);
+    if (trPlateMatch) {
+      const plateNum = Number(trPlateMatch[1]);
+      if (plateNum >= 1 && plateNum <= 81) {
+        return `TR-${trPlateMatch[1]}`;
+      }
+    }
   }
   return undefined;
 }
@@ -125,6 +192,8 @@ export function extractBundleProvinceCode(
 export function buildIsolatedClientCacheKey(
   loc: Pick<GeoLocation, "lat" | "lon"> & {
     id?: string;
+    name?: string | null;
+    district?: string | null;
     provinceCode?: string | null;
     elevation?: number | null;
   },
@@ -139,6 +208,21 @@ export function buildIsolatedClientCacheKey(
     typeof loc.elevation === "number" && Number.isFinite(loc.elevation)
       ? `e${Math.round(loc.elevation)}`
       : "eNA";
+  const canonId = canonicalizeCuratedTrId(loc.id);
+  if (canonId) {
+    return `${prov}:${coordKey}:${elevToken}:${canonId}`;
+  }
+  const distToken = normalizeDistrictTokenTr(loc.district);
+  const nameToken = normalizeLocationNameTokenTr(loc.name);
+  if (distToken) {
+    if (nameToken && nameToken !== distToken) {
+      return `${prov}:${coordKey}:${elevToken}:d=${distToken}:n=${nameToken}`;
+    }
+    return `${prov}:${coordKey}:${elevToken}:d=${distToken}`;
+  }
+  if (nameToken) {
+    return `${prov}:${coordKey}:${elevToken}:n=${nameToken}`;
+  }
   return `${prov}:${coordKey}:${elevToken}`;
 }
 
@@ -151,7 +235,9 @@ function isPrimaryBursaCenterLocation(
   },
   resolvedProvinceCode?: string
 ): boolean {
-  if (loc.id === "bursa-tr") return true;
+  const canonId = canonicalizeCuratedTrId(loc.id);
+  if (canonId === "bursa-tr") return true;
+  if (canonId && canonId !== "bursa-tr") return false;
   const prov = resolvedProvinceCode ?? extractLocationProvinceCode(loc);
   if (prov !== "TR-16") return false;
   const nearWmo17116 =
@@ -160,7 +246,8 @@ function isPrimaryBursaCenterLocation(
     loc.elevation === undefined ||
     loc.elevation === null ||
     !Number.isFinite(loc.elevation) ||
-    Math.abs(loc.elevation - 100) <= MAX_ELEVATION_DELTA_CACHE_M;
+    (loc.elevation <= 165 &&
+      Math.abs(loc.elevation - 100) <= MAX_ELEVATION_DELTA_CACHE_M);
   return nearWmo17116 && plainElev;
 }
 
@@ -169,7 +256,13 @@ export function isBursaProvinceWeatherBundle(bundle: WeatherBundle): boolean {
 }
 
 function isBursaModelsBundle(models: MultiModelBundle): boolean {
-  const prov = normalizeProvinceCodeToken(models.provinceCode);
+  const meta = models as MultiModelBundle & { id?: string };
+  const prov = extractLocationProvinceCode({
+    lat: models.lat,
+    lon: models.lon,
+    id: meta.id,
+    provinceCode: models.provinceCode
+  });
   if (prov === "TR-16") return true;
   if (prov && prov !== "TR-16") return false;
   const nearWmo17116 =
@@ -182,10 +275,29 @@ function isBursaModelsBundle(models: MultiModelBundle): boolean {
   return nearWmo17116 && plainElev;
 }
 
+function isPrimaryBursaCenterModels(models: MultiModelBundle): boolean {
+  const meta = models as MultiModelBundle & { id?: string };
+  const canonId = canonicalizeCuratedTrId(meta.id);
+  if (canonId === "bursa-tr") return true;
+  if (canonId && canonId !== "bursa-tr") return false;
+  if (!isBursaModelsBundle(models)) return false;
+  const nearWmo17116 =
+    Math.abs(models.lat - 40.2308) <= 0.06 &&
+    Math.abs(models.lon - 29.0133) <= 0.08;
+  const plainElev =
+    models.elevation === undefined ||
+    models.elevation === null ||
+    !Number.isFinite(models.elevation) ||
+    (models.elevation <= 165 &&
+      Math.abs(models.elevation - 100) <= MAX_ELEVATION_DELTA_CACHE_M);
+  return nearWmo17116 && plainElev;
+}
+
 /**
  * Strict client-side location equivalence gate enforcing:
- *  1. Curated `bursa-*` sub-location identity separation,
- *  2. Explicit `provinceCode` mismatch veto (`TR-16` vs `TR-77`, `TR-34` vs `TR-41`),
+ *  1. Curated Turkish sub-location (`bursa-*`, `tr-\d{2}-*`) & Turkish-lowercase `district` separation
+ *     (with canonical equivalence between `bursa-tr` and `tr-16-bursa-merkez`),
+ *  2. Explicit or ID-derived `provinceCode` mismatch veto (`TR-16` vs `TR-77`, `TR-34` vs `TR-41`),
  *  3. Elevation shield (`|Δelev| <= 65 m` allowed; `|Δelev| > 65 m` strictly vetoed),
  *  4. Coordinate proximity (`<= toleranceDeg`, default `0.018°`).
  */
@@ -193,6 +305,8 @@ export function isClientCacheLocationCompatible(
   requested:
     | (Pick<GeoLocation, "lat" | "lon"> & {
         id?: string;
+        name?: string | null;
+        district?: string | null;
         provinceCode?: string | null;
         elevation?: number | null;
       })
@@ -201,6 +315,8 @@ export function isClientCacheLocationCompatible(
   cached:
     | (Pick<GeoLocation, "lat" | "lon"> & {
         id?: string;
+        name?: string | null;
+        district?: string | null;
         provinceCode?: string | null;
         elevation?: number | null;
       })
@@ -211,12 +327,55 @@ export function isClientCacheLocationCompatible(
 ): boolean {
   if (!requested || !cached) return false;
 
+  const canonReq = canonicalizeCuratedTrId(requested.id);
+  const canonCached = canonicalizeCuratedTrId(cached.id);
+  if (canonReq && canonCached && canonReq !== canonCached) {
+    return false;
+  }
+
+  const isBothCanonicalBursa =
+    canonReq === "bursa-tr" && canonCached === "bursa-tr";
+  const isSameCuratedTrId = Boolean(
+    canonReq && canonCached && canonReq === canonCached
+  );
+
+  const reqDistrict = normalizeDistrictTokenTr(requested.district);
+  const cachedDistrict = normalizeDistrictTokenTr(cached.district);
   if (
-    requested.id &&
-    cached.id &&
-    requested.id.startsWith("bursa-") &&
-    cached.id.startsWith("bursa-") &&
-    requested.id !== cached.id
+    reqDistrict &&
+    cachedDistrict &&
+    reqDistrict !== cachedDistrict &&
+    !isBothCanonicalBursa
+  ) {
+    return false;
+  }
+
+  const isCanonicalBursaCenterPair =
+    isBothCanonicalBursa ||
+    ((canonReq === "bursa-tr" || canonCached === "bursa-tr") &&
+      (!reqDistrict || reqDistrict === "merkez") &&
+      (!cachedDistrict || cachedDistrict === "merkez") &&
+      Math.abs(requested.lat - 40.2308) <= 0.008 &&
+      Math.abs(requested.lon - 29.0133) <= 0.008 &&
+      Math.abs(cached.lat - 40.2308) <= 0.008 &&
+      Math.abs(cached.lon - 29.0133) <= 0.008);
+
+  if (
+    Boolean(reqDistrict) !== Boolean(cachedDistrict) &&
+    !isSameCuratedTrId &&
+    !isCanonicalBursaCenterPair
+  ) {
+    return false;
+  }
+
+  const reqName = normalizeLocationNameTokenTr(requested.name);
+  const cachedName = normalizeLocationNameTokenTr(cached.name);
+  if (
+    reqName &&
+    cachedName &&
+    reqName !== cachedName &&
+    !isSameCuratedTrId &&
+    !isCanonicalBursaCenterPair
   ) {
     return false;
   }
@@ -582,7 +741,7 @@ function hydrateWeatherRecord(
   const ageMs = Number.isFinite(fetchedMs) ? nowMs - fetchedMs : nowMs - entry.savedAtMs;
   const isStale = Boolean(options?.forceStale) || ageMs > 5 * 60 * 1000;
   const resolvedProv =
-    normalizeProvinceCodeToken(requestedLoc.provinceCode) ?? cachedProvinceCode;
+    extractLocationProvinceCode(requestedLoc) ?? cachedProvinceCode;
 
   return reanchorWeatherBundleToNow(
     {
@@ -800,7 +959,8 @@ export async function readCachedWeatherBundleAsync(
             isPrimaryBursaCenterLocation(
               candidate.bundle.location,
               extractBundleProvinceCode(candidate.bundle)
-            )
+            ) ||
+            pinnedBursaEntry === null
           ) {
             pinnedBursaEntry = candidate;
           }
@@ -821,22 +981,27 @@ function hydrateModelsRecord(
   lat: number,
   lon: number,
   nowMs: number,
-  options?: {
-    forceStale?: boolean;
-    staleReason?: string;
-    provinceCode?: string;
-    elevation?: number;
-  }
+  options?: ModelsCacheReadOptions
 ): MultiModelBundle | null {
+  const cachedMeta = entry.models as MultiModelBundle & {
+    id?: string;
+    district?: string;
+  };
   const probeLoc = {
     lat,
     lon,
+    id: options?.id,
+    name: options?.name,
+    district: options?.district,
     provinceCode: options?.provinceCode,
     elevation: options?.elevation
   };
   const cachedLoc = {
     lat: entry.models.lat,
     lon: entry.models.lon,
+    id: cachedMeta.id,
+    name: entry.models.name,
+    district: cachedMeta.district,
     provinceCode: entry.models.provinceCode,
     elevation: entry.models.elevation
   };
@@ -852,7 +1017,10 @@ function hydrateModelsRecord(
   const fetchedMs = Date.parse(entry.models.fetchedAt);
   const ageMs = Number.isFinite(fetchedMs) ? nowMs - fetchedMs : nowMs - entry.savedAtMs;
   const isStale = Boolean(options?.forceStale) || ageMs > 10 * 60 * 1000;
-  return reanchorMultiModelBundleToNow(entry.models, nowMs, {
+  const resolvedProv =
+    extractLocationProvinceCode(probeLoc) ?? extractLocationProvinceCode(cachedLoc);
+
+  const reanchored = reanchorMultiModelBundleToNow(entry.models, nowMs, {
     status: isStale ? "stale" : (entry.models.freshness?.status ?? "live"),
     sourceTier: "client-cache",
     cachedAtMs: entry.savedAtMs,
@@ -863,6 +1031,11 @@ function hydrateModelsRecord(
         : undefined),
     modelsRespondedCount: entry.models.freshness?.modelsRespondedCount
   });
+
+  if (resolvedProv && !reanchored.provinceCode) {
+    return { ...reanchored, provinceCode: resolvedProv };
+  }
+  return reanchored;
 }
 
 export function writeCachedModelsBundle(
@@ -870,14 +1043,27 @@ export function writeCachedModelsBundle(
   nowMs = Date.now(),
   storage?: StorageLike | null
 ): void {
+  const meta = models as MultiModelBundle & {
+    id?: string;
+    district?: string;
+  };
+  const resolvedProv = extractLocationProvinceCode({
+    lat: models.lat,
+    lon: models.lon,
+    id: meta.id,
+    provinceCode: models.provinceCode
+  });
   const locKey = buildIsolatedClientCacheKey(
     {
       lat: models.lat,
       lon: models.lon,
+      id: meta.id,
+      name: models.name,
+      district: meta.district,
       provinceCode: models.provinceCode,
       elevation: models.elevation
     },
-    models.provinceCode
+    resolvedProv ?? models.provinceCode
   );
   const record: StoredClientModelsEntry = {
     locKey,
@@ -886,10 +1072,15 @@ export function writeCachedModelsBundle(
   };
 
   const isBursa = isBursaModelsBundle(models);
+  const isBursaPrimary = isPrimaryBursaCenterModels(models);
 
   if (storage === undefined) {
     if (isBursa) {
-      pinnedBursaModelsEntry = record;
+      if (isBursaPrimary || pinnedBursaModelsEntry === null) {
+        pinnedBursaModelsEntry = record;
+      }
+      pinnedBursaModelsSubMap.set(locKey, record);
+      pruneSessionMap(pinnedBursaModelsSubMap, MAX_PINNED_BURSA_SUB_ENTRIES, nowMs);
     } else {
       sessionModelsMap.set(locKey, record);
       pruneSessionMap(sessionModelsMap, MAX_SESSION_MODELS_CITIES, nowMs);
@@ -903,7 +1094,9 @@ export function writeCachedModelsBundle(
       storage
     );
     if (isBursa) {
-      vault.pinnedBursaEntry = record;
+      if (isBursaPrimary || vault.pinnedBursaEntry === null) {
+        vault.pinnedBursaEntry = record;
+      }
       vault.pinnedBursaSubEntries[locKey] = record;
     } else {
       vault.entries[locKey] = record;
@@ -928,17 +1121,14 @@ export function readCachedModelsBundleSync(
   lat: number,
   lon: number,
   nowMs = Date.now(),
-  options?: {
-    forceStale?: boolean;
-    staleReason?: string;
-    storage?: StorageLike | null;
-    provinceCode?: string;
-    elevation?: number;
-  }
+  options?: ModelsCacheReadOptions
 ): MultiModelBundle | null {
   const exactKey = buildIsolatedClientCacheKey({
     lat,
     lon,
+    id: options?.id,
+    name: options?.name,
+    district: options?.district,
     provinceCode: options?.provinceCode,
     elevation: options?.elevation
   });
@@ -947,6 +1137,15 @@ export function readCachedModelsBundleSync(
   if (options?.storage === undefined) {
     if (pinnedBursaModelsEntry) {
       const h = hydrateModelsRecord(pinnedBursaModelsEntry, lat, lon, nowMs, options);
+      if (h) return h;
+    }
+    const pinnedSubHit = pinnedBursaModelsSubMap.get(exactKey);
+    if (pinnedSubHit) {
+      const h = hydrateModelsRecord(pinnedSubHit, lat, lon, nowMs, options);
+      if (h) return h;
+    }
+    for (const subCandidate of pinnedBursaModelsSubMap.values()) {
+      const h = hydrateModelsRecord(subCandidate, lat, lon, nowMs, options);
       if (h) return h;
     }
     const memHit = sessionModelsMap.get(exactKey) ?? sessionModelsMap.get(legacyKey);
@@ -976,9 +1175,25 @@ export function readCachedModelsBundleSync(
     }
   }
 
+  const subDirect = vault.pinnedBursaSubEntries[exactKey];
+  if (subDirect) {
+    const h = hydrateModelsRecord(subDirect, lat, lon, nowMs, options);
+    if (h) {
+      if (options?.storage === undefined) {
+        pinnedBursaModelsSubMap.set(exactKey, subDirect);
+      }
+      return h;
+    }
+  }
+
   for (const subCandidate of Object.values(vault.pinnedBursaSubEntries)) {
     const h = hydrateModelsRecord(subCandidate, lat, lon, nowMs, options);
-    if (h) return h;
+    if (h) {
+      if (options?.storage === undefined) {
+        pinnedBursaModelsSubMap.set(subCandidate.locKey, subCandidate);
+      }
+      return h;
+    }
   }
 
   const direct = vault.entries[exactKey] ?? vault.entries[legacyKey];
@@ -1011,17 +1226,14 @@ export async function readCachedModelsBundleAsync(
   lat: number,
   lon: number,
   nowMs = Date.now(),
-  options?: {
-    forceStale?: boolean;
-    staleReason?: string;
-    storage?: StorageLike | null;
-    provinceCode?: string;
-    elevation?: number;
-  }
+  options?: ModelsCacheReadOptions
 ): Promise<MultiModelBundle | null> {
   const exactKey = buildIsolatedClientCacheKey({
     lat,
     lon,
+    id: options?.id,
+    name: options?.name,
+    district: options?.district,
     provinceCode: options?.provinceCode,
     elevation: options?.elevation
   });
@@ -1036,7 +1248,13 @@ export async function readCachedModelsBundleAsync(
       const hydrated = hydrateModelsRecord(candidate, lat, lon, nowMs, options);
       if (hydrated) {
         if (isBursaModelsBundle(candidate.models)) {
-          pinnedBursaModelsEntry = candidate;
+          if (
+            isPrimaryBursaCenterModels(candidate.models) ||
+            pinnedBursaModelsEntry === null
+          ) {
+            pinnedBursaModelsEntry = candidate;
+          }
+          pinnedBursaModelsSubMap.set(candidate.locKey, candidate);
         } else {
           sessionModelsMap.set(candidate.locKey, candidate);
         }
@@ -1054,6 +1272,7 @@ export function clearClientForecastSessionForTests(): void {
   pinnedBursaEntry = null;
   pinnedBursaSubMap.clear();
   pinnedBursaModelsEntry = null;
+  pinnedBursaModelsSubMap.clear();
   sessionWeatherMap.clear();
   sessionModelsMap.clear();
 }

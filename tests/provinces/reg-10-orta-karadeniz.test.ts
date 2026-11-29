@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { TURKEY_ICAO_WHITELIST_BY_PROVINCE } from "../../lib/metar-verify";
-import { TR_NATIONAL_CATALOG } from "../../lib/provinces/catalog-1102";
+import {
+  getTrCatalogByProvince,
+  searchTrNationalCatalog,
+  TR_NATIONAL_CATALOG
+} from "../../lib/provinces/catalog-1102";
 import { TR81_CLIMATOLOGY_1991_2020 } from "../../lib/provinces/climatology-1991-2020";
 import { PROVINCE_CALIBRATION_TR_05 } from "../../lib/provinces/emos-weights/tr-05";
 import { PROVINCE_CALIBRATION_TR_19 } from "../../lib/provinces/emos-weights/tr-19";
@@ -10,33 +14,46 @@ import {
   applyDirectionalBarrierRules,
   applyVenturiCorridorRules,
   computeProvinceMicroclimateOffsetC,
+  computeProvinceSeaMaritimityIndex,
   resolveProvinceTargetMetadata,
   solveProvinceTopographicSurface
 } from "../../lib/provinces/engine/province-cressman";
-import { computeProvinceLiveVerticalProfile } from "../../lib/provinces/engine/province-vertical-profile";
+import {
+  computeProvinceLiveVerticalProfile,
+  evaluateProvinceWaterBodyRegime
+} from "../../lib/provinces/engine/province-vertical-profile";
 import { resolveProvinceCode } from "../../lib/provinces/geo-adm1-resolver";
 import {
   interpolateProvinceOrographicWeight,
   TR81_HYPSOMETRIC_PROFILES
 } from "../../lib/provinces/hypsometric-bands-tr81";
-import { STATIC_MGM_ISTNO_OWNER_PROVINCE } from "../../lib/provinces/mgm-dem-repair";
+import {
+  MGM_STATION_DEM_BY_ISTNO,
+  STATIC_MGM_ISTNO_OWNER_PROVINCE
+} from "../../lib/provinces/mgm-dem-repair";
+import { resolveNationalSynopticRegime } from "../../lib/provinces/national-synoptic-bridge";
 import PROVINCE_SPEC_TR_05_DEFAULT, {
   PROVINCE_SPEC_TR_05,
+  SPEC_TR_05,
   TR_05_MICROCLIMATE_META
 } from "../../lib/provinces/specs/tr-05";
 import PROVINCE_SPEC_TR_19_DEFAULT, {
   PROVINCE_SPEC_TR_19,
+  SPEC_TR_19,
   TR_19_TRANSITION_BASIN_META
 } from "../../lib/provinces/specs/tr-19";
 import PROVINCE_SPEC_TR_55_DEFAULT, {
   PROVINCE_SPEC_TR_55,
+  SPEC_TR_55,
   TR_55_DELTA_CANIK_META
 } from "../../lib/provinces/specs/tr-55";
 import PROVINCE_SPEC_TR_57_DEFAULT, {
   PROVINCE_SPEC_TR_57,
+  SPEC_TR_57,
   TR_57_PENINSULA_SHADOW_META
 } from "../../lib/provinces/specs/tr-57";
 import type { ProvinceSpec, TrProvinceCode } from "../../lib/provinces/types";
+import { evaluateSeaEffectSnow } from "../../lib/snow-and-lightning-engine";
 
 const REG_10_SPECS: readonly ProvinceSpec[] = [
   PROVINCE_SPEC_TR_05,
@@ -64,12 +81,31 @@ function collectAllSpecMgmIds(spec: ProvinceSpec): number[] {
   return [...ids];
 }
 
+function resolveCatalogBasin(spec: ProvinceSpec, districtOrPlaceName: string): string {
+  const entries = getTrCatalogByProvince(spec.provinceCode);
+  const entry = entries.find((e) => e.name === districtOrPlaceName);
+  expect(
+    entry,
+    `Catalog entry '${districtOrPlaceName}' missing in ${spec.provinceCode}`
+  ).toBeDefined();
+  return resolveProvinceTargetMetadata(spec, {
+    lat: entry!.lat,
+    lon: entry!.lon,
+    elevationM: entry!.elevationM
+  }).subBasinId;
+}
+
 describe("Wave 3B REG-10: Central Black Sea & Yesilirmak/Kizilirmak Inland Transition (TR-05, TR-19, TR-55, TR-57)", () => {
   it("exports frozen Tier-A WMO ProvinceSpec contracts aligned with EMOS bundles, ICAO whitelists, 4-band hypsometry, and ADM1 polygons", () => {
     expect(PROVINCE_SPEC_TR_05_DEFAULT).toBe(PROVINCE_SPEC_TR_05);
     expect(PROVINCE_SPEC_TR_19_DEFAULT).toBe(PROVINCE_SPEC_TR_19);
     expect(PROVINCE_SPEC_TR_55_DEFAULT).toBe(PROVINCE_SPEC_TR_55);
     expect(PROVINCE_SPEC_TR_57_DEFAULT).toBe(PROVINCE_SPEC_TR_57);
+
+    expect(SPEC_TR_05).toBe(PROVINCE_SPEC_TR_05);
+    expect(SPEC_TR_19).toBe(PROVINCE_SPEC_TR_19);
+    expect(SPEC_TR_55).toBe(PROVINCE_SPEC_TR_55);
+    expect(SPEC_TR_57).toBe(PROVINCE_SPEC_TR_57);
 
     expect(PROVINCE_SPEC_TR_05.primaryCenter.wmoId).toBe(PROVINCE_CALIBRATION_TR_05.wmoStationId);
     expect(PROVINCE_SPEC_TR_19.primaryCenter.wmoId).toBe(PROVINCE_CALIBRATION_TR_19.wmoStationId);
@@ -646,5 +682,496 @@ describe("Wave 3B REG-10: Central Black Sea & Yesilirmak/Kizilirmak Inland Trans
     expect(corumSolved!.acceptedStationCount).toBe(1);
     expect(corumSolved!.rejectedCrossBorderCount).toBe(3);
     expect(corumSolved!.tempC).toBeCloseTo(-4.2, 1);
+  });
+
+  it("Wave 3B (a): defines frozen SPEC_TR_05/55/57/19.urbanHeatIsland contracts and quarantines LTAP (17082) & LTFH (17031) nocturnal frost/fog from Amasya & Samsun center headlines", () => {
+    for (const spec of REG_10_SPECS) {
+      expect(spec.urbanHeatIsland).toBeDefined();
+      expect(Object.isFrozen(spec.urbanHeatIsland)).toBe(true);
+      expect(Object.isFrozen(spec.urbanHeatIsland!.coldBasinAirportIcaos)).toBe(true);
+    }
+
+    // Backward-compatible meta constants remain intact alongside direct SPEC_TR_XX.urbanHeatIsland
+    expect(TR_05_MICROCLIMATE_META.merzifonAerodromeIcao).toBe("LTAP");
+    expect(TR_55_DELTA_CANIK_META.carsambaAerodromeIcao).toBe("LTFH");
+    expect(TR_57_PENINSULA_SHADOW_META.sinopAerodromeIcao).toBe("LTCM");
+    expect(TR_19_TRANSITION_BASIN_META.steppeFrostBasinElevM).toBe(776);
+
+    expect(SPEC_TR_05.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 2.3,
+      referenceUrbanFraction: 0.62,
+      coldBasinAirportIcaos: ["LTAP"]
+    });
+    expect(SPEC_TR_55.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 2.5,
+      referenceUrbanFraction: 0.78,
+      coldBasinAirportIcaos: ["LTFH"]
+    });
+    expect(SPEC_TR_57.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 1.5,
+      referenceUrbanFraction: 0.56,
+      coldBasinAirportIcaos: []
+    });
+    expect(SPEC_TR_19.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 2.2,
+      referenceUrbanFraction: 0.58,
+      coldBasinAirportIcaos: []
+    });
+
+    // Both ICAO and numeric MGM twin airport overrides are excluded from center headlines
+    expect(SPEC_TR_05.stationOverrides.LTAP.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_05.stationOverrides["17082"].excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_05.stationOverrides["17085"].excludeFromCenterHeadline).toBeUndefined();
+
+    expect(SPEC_TR_55.stationOverrides.LTFH.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_55.stationOverrides["17031"].excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_55.stationOverrides["17030"].excludeFromCenterHeadline).toBeUndefined();
+
+    expect(SPEC_TR_57.stationOverrides.LTCM.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_57.stationOverrides["17028"].excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_57.stationOverrides["17026"].excludeFromCenterHeadline).toBeUndefined();
+
+    // 1) Amasya Harşena canyon center (412 m, +4.6°C) is protected from Merzifon LTAP / 17082 (-4.4°C / -4.2°C) radiative frost
+    const amasyaHeadline = solveProvinceTopographicSurface({
+      spec: SPEC_TR_05,
+      target: {
+        lat: SPEC_TR_05.primaryCenter.lat,
+        lon: SPEC_TR_05.primaryCenter.lon,
+        elevationM: SPEC_TR_05.primaryCenter.demVerifiedElevationM
+      },
+      stations: [
+        {
+          stationId: 17085,
+          provinceCode: "TR-05",
+          name: "Amasya Merkez (17085)",
+          lat: 40.6668,
+          lon: 35.8353,
+          elevationM: 409,
+          tempC: 4.6,
+          relHumidityPct: 70,
+          windSpeedKmh: 4
+        },
+        {
+          stationId: "LTAP",
+          icaoId: "LTAP",
+          provinceCode: "TR-05",
+          name: "Merzifon Havalimanı (LTAP)",
+          lat: 40.824,
+          lon: 35.5086,
+          elevationM: 535,
+          tempC: -4.4,
+          relHumidityPct: 92,
+          windSpeedKmh: 4
+        },
+        {
+          stationId: 17082,
+          provinceCode: "TR-05",
+          name: "Merzifon Havalimanı MGM (17082)",
+          lat: 40.824,
+          lon: 35.5086,
+          elevationM: 535,
+          tempC: -4.2,
+          relHumidityPct: 91,
+          windSpeedKmh: 4
+        }
+      ],
+      drivers: {
+        localHour: 3,
+        month: 1,
+        isNight: true,
+        cloudCoverPct: 8,
+        wind10mSpeedKmh: 4
+      }
+    });
+    expect(amasyaHeadline).not.toBeNull();
+    expect(amasyaHeadline!.tempC).toBeGreaterThan(4.1);
+    const ltapContrib = amasyaHeadline!.contributions.find((c) => c.stationId === "LTAP");
+    const ist17082Contrib = amasyaHeadline!.contributions.find((c) => c.stationId === 17082);
+    expect(ltapContrib?.usedColdBasinUnbias).toBe(true);
+    expect(ltapContrib!.normalizedWeight).toBeLessThan(0.03);
+    expect(ist17082Contrib!.normalizedWeight).toBeLessThan(0.03);
+
+    // 2) Samsun Atakum/İlkadım urban coast (4 m, +6.4°C) is protected from Çarşamba LTFH / 17031 (-0.8°C / -0.6°C) delta fog/frost
+    const samsunHeadline = solveProvinceTopographicSurface({
+      spec: SPEC_TR_55,
+      target: {
+        lat: SPEC_TR_55.primaryCenter.lat,
+        lon: SPEC_TR_55.primaryCenter.lon,
+        elevationM: SPEC_TR_55.primaryCenter.demVerifiedElevationM
+      },
+      stations: [
+        {
+          stationId: 17030,
+          provinceCode: "TR-55",
+          name: "Samsun Bölge (17030)",
+          lat: 41.3443,
+          lon: 36.2558,
+          elevationM: 4,
+          tempC: 6.4,
+          relHumidityPct: 76,
+          windSpeedKmh: 6
+        },
+        {
+          stationId: "LTFH",
+          icaoId: "LTFH",
+          provinceCode: "TR-55",
+          name: "Çarşamba Havalimanı (LTFH)",
+          lat: 41.2631,
+          lon: 36.5587,
+          elevationM: 7,
+          tempC: -0.8,
+          relHumidityPct: 98,
+          windSpeedKmh: 3
+        },
+        {
+          stationId: 17031,
+          provinceCode: "TR-55",
+          name: "Çarşamba Havalimanı MGM (17031)",
+          lat: 41.2631,
+          lon: 36.5587,
+          elevationM: 7,
+          tempC: -0.6,
+          relHumidityPct: 97,
+          windSpeedKmh: 3
+        }
+      ],
+      drivers: {
+        localHour: 4,
+        month: 1,
+        isNight: true,
+        cloudCoverPct: 6,
+        wind10mSpeedKmh: 4
+      }
+    });
+    expect(samsunHeadline).not.toBeNull();
+    expect(samsunHeadline!.tempC).toBeGreaterThan(5.9);
+    const ltfhContrib = samsunHeadline!.contributions.find((c) => c.stationId === "LTFH");
+    const ist17031Contrib = samsunHeadline!.contributions.find((c) => c.stationId === 17031);
+    expect(ltfhContrib?.usedColdBasinUnbias).toBe(true);
+    expect(ltfhContrib!.normalizedWeight).toBeLessThan(0.03);
+    expect(ist17031Contrib!.normalizedWeight).toBeLessThan(0.03);
+
+    // 3) Sinop south harbor (17026, +7.2°C) stays decoupled from LTCM windy isthmus (+5.5°C) and Boyabat Gökırmak hollow (-2.4°C)
+    const sinopHeadline = solveProvinceTopographicSurface({
+      spec: SPEC_TR_57,
+      target: {
+        lat: SPEC_TR_57.primaryCenter.lat,
+        lon: SPEC_TR_57.primaryCenter.lon,
+        elevationM: SPEC_TR_57.primaryCenter.demVerifiedElevationM
+      },
+      stations: [
+        {
+          stationId: 17026,
+          provinceCode: "TR-57",
+          name: "Sinop Merkez (17026)",
+          lat: 42.0298,
+          lon: 35.1543,
+          elevationM: 32,
+          tempC: 7.2,
+          relHumidityPct: 78,
+          windSpeedKmh: 8
+        },
+        {
+          stationId: "LTCM",
+          icaoId: "LTCM",
+          provinceCode: "TR-57",
+          name: "Sinop Havalimanı Kıstak (LTCM)",
+          lat: 42.0209,
+          lon: 35.079,
+          elevationM: 7,
+          tempC: 5.5,
+          relHumidityPct: 84,
+          windSpeedKmh: 22
+        },
+        {
+          stationId: 17620,
+          provinceCode: "TR-57",
+          name: "Boyabat Gökırmak (17620)",
+          lat: 41.463,
+          lon: 34.7853,
+          elevationM: 350,
+          tempC: -2.4,
+          relHumidityPct: 92,
+          windSpeedKmh: 3
+        }
+      ],
+      drivers: {
+        localHour: 3,
+        month: 1,
+        isNight: true,
+        cloudCoverPct: 12,
+        wind10mSpeedKmh: 8
+      }
+    });
+    expect(sinopHeadline).not.toBeNull();
+    expect(sinopHeadline!.tempC).toBeGreaterThan(6.8);
+  });
+
+  it("Wave 3B (b): resolves all 52 TR_NATIONAL_CATALOG entries across TR-05, TR-19, TR-55, TR-57 to physically accurate sub-basins and preserves unhinted primaryCenter alignment", () => {
+    // Unhinted primaryCenter coordinate lookup resolves to primaryCenter.subBasinId across ALL 4 specs (including TR-55!)
+    for (const spec of REG_10_SPECS) {
+      const pc = spec.primaryCenter;
+      const unhinted = resolveProvinceTargetMetadata(spec, {
+        lat: pc.lat,
+        lon: pc.lon,
+        elevationM: pc.demVerifiedElevationM
+      });
+      expect(unhinted.subBasinId, `${spec.provinceCode} unhinted primaryCenter subBasin`).toBe(
+        pc.subBasinId
+      );
+    }
+
+    let totalCatalogEntriesChecked = 0;
+    for (const spec of REG_10_SPECS) {
+      const validSubBasinIds = new Set(spec.subBasins.map((sb) => sb.id));
+      const entries = getTrCatalogByProvince(spec.provinceCode);
+      expect(entries.length).toBeGreaterThanOrEqual(8);
+      for (const entry of entries) {
+        const meta = resolveProvinceTargetMetadata(spec, {
+          lat: entry.lat,
+          lon: entry.lon,
+          elevationM: entry.elevationM
+        });
+        expect(validSubBasinIds.has(meta.subBasinId)).toBe(true);
+        totalCatalogEntriesChecked++;
+      }
+    }
+    expect(totalCatalogEntriesChecked).toBe(52);
+
+    // TR-55 Samsun: urban coastal core vs Bafra/Çarşamba alluvial deltas vs Canik inland pass vs Ladik Akdağ snow basin
+    for (const coastalDistrict of [
+      "Samsun",
+      "İlkadım",
+      "Atakum",
+      "Canik",
+      "Ondokuzmayıs",
+      "Alaçam",
+      "Yakakent"
+    ]) {
+      expect(resolveCatalogBasin(SPEC_TR_55, coastalDistrict), `TR-55 ${coastalDistrict}`).toBe(
+        "samsun_coastal_core"
+      );
+    }
+    for (const deltaDistrict of [
+      "Bafra",
+      "Çarşamba",
+      "Terme",
+      "Tekkeköy",
+      "Salıpazarı",
+      "Ayvacık"
+    ]) {
+      expect(resolveCatalogBasin(SPEC_TR_55, deltaDistrict), `TR-55 ${deltaDistrict}`).toBe(
+        "bafra_carsamba_alluvial_deltas"
+      );
+    }
+    for (const inlandDistrict of ["Kavak", "Havza", "Vezirköprü", "Asarcık"]) {
+      expect(resolveCatalogBasin(SPEC_TR_55, inlandDistrict), `TR-55 ${inlandDistrict}`).toBe(
+        "kavak_havza_vezirkopru_inland"
+      );
+    }
+    expect(resolveCatalogBasin(SPEC_TR_55, "Ladik")).toBe("ladik_akdag_snow_basin");
+    expect(resolveCatalogBasin(SPEC_TR_55, "Akdağ Kayak Merkezi (Ladik)")).toBe(
+      "ladik_akdag_snow_basin"
+    );
+
+    // TR-05 Amasya: Harşena–Taşova orchard canyon vs Merzifon–Suluova–Gümüşhacıköy–Hamamözü plain vs Göynücek valley
+    for (const canyonName of ["Amasya", "Amasya Merkez", "Taşova"]) {
+      expect(resolveCatalogBasin(SPEC_TR_05, canyonName), `TR-05 ${canyonName}`).toBe(
+        "yesilirmak_harsena_canyon"
+      );
+    }
+    for (const plainName of ["Merzifon", "Suluova", "Gümüşhacıköy", "Hamamözü"]) {
+      expect(resolveCatalogBasin(SPEC_TR_05, plainName), `TR-05 ${plainName}`).toBe(
+        "merzifon_suluova_open_plain"
+      );
+    }
+    expect(resolveCatalogBasin(SPEC_TR_05, "Göynücek")).toBe("goynucek_cekerek_valley");
+
+    // TR-19 Çorum: Osmancık/Kargı/Dodurga/Oğuzlar mild Kızılırmak rice trench vs İskilip/Bayat/Laçin foothills vs Çorum/Alaca/Sungurlu frost steppe
+    for (const trenchName of ["Osmancık", "Kargı", "Dodurga", "Oğuzlar"]) {
+      expect(resolveCatalogBasin(SPEC_TR_19, trenchName), `TR-19 ${trenchName}`).toBe(
+        "osmancik_kargi_kizilirmak_trench"
+      );
+    }
+    for (const foothillName of ["İskilip", "Bayat", "Laçin"]) {
+      expect(resolveCatalogBasin(SPEC_TR_19, foothillName), `TR-19 ${foothillName}`).toBe(
+        "iskilip_bayat_foothill"
+      );
+    }
+    for (const steppeName of [
+      "Çorum",
+      "Çorum Merkez",
+      "Alaca",
+      "Sungurlu",
+      "Boğazkale",
+      "Mecitözü",
+      "Ortaköy",
+      "Uğurludağ"
+    ]) {
+      expect(resolveCatalogBasin(SPEC_TR_19, steppeName), `TR-19 ${steppeName}`).toBe(
+        "corum_alaca_sungurlu_frost_steppe"
+      );
+    }
+
+    // TR-57 Sinop: İnceburun/Boztepe/Gerze peninsula vs Ayancık/Türkeli/Erfelek windward coast vs Boyabat/Durağan/Saraydüzü Gökırmak Küre rain shadow
+    for (const penName of ["Sinop", "Sinop Merkez", "Gerze"]) {
+      expect(resolveCatalogBasin(SPEC_TR_57, penName), `TR-57 ${penName}`).toBe(
+        "inceburun_boztepe_peninsula"
+      );
+    }
+    for (const windwardName of ["Ayancık", "Türkeli", "Erfelek"]) {
+      expect(resolveCatalogBasin(SPEC_TR_57, windwardName), `TR-57 ${windwardName}`).toBe(
+        "ayancik_turkeli_windward_coast"
+      );
+    }
+    expect(resolveCatalogBasin(SPEC_TR_57, "Dikmen")).toBe("kure_dranaz_cangal_crest");
+    for (const shadowName of ["Boyabat", "Durağan", "Saraydüzü"]) {
+      expect(resolveCatalogBasin(SPEC_TR_57, shadowName), `TR-57 ${shadowName}`).toBe(
+        "boyabat_duragan_gokirmak_shadow"
+      );
+    }
+
+    // Verify searchTrNationalCatalog disambiguation using `provinceHint`
+    expect(searchTrNationalCatalog("Ayvacık", { provinceHint: "TR-55", limit: 3 })[0]?.provinceCode).toBe(
+      "TR-55"
+    );
+    expect(searchTrNationalCatalog("Bayat", { provinceHint: "TR-19", limit: 3 })[0]?.provinceCode).toBe(
+      "TR-19"
+    );
+    expect(searchTrNationalCatalog("Ortaköy", { provinceHint: "TR-19", limit: 3 })[0]?.provinceCode).toBe(
+      "TR-19"
+    );
+    expect(
+      searchTrNationalCatalog("Ladik Akdağ", { provinceHint: "TR-55", limit: 3 })[0]?.id
+    ).toBe("tr-55-akdag-kayak");
+  });
+
+  it("Wave 3B (c): enforces 100% MGM_STATION_DEM_BY_ISTNO DEM parity, AUD-01 hypsometric/marine locks, and Samsun/Sinop Black Sea DEK vs Amasya/Corum zero-DEK isolation", () => {
+    let checkedNumericOverrides = 0;
+
+    for (const spec of REG_10_SPECS) {
+      expect(spec.verticalProfileSpec.snowElevationBands).toBe(
+        TR81_HYPSOMETRIC_PROFILES[spec.provinceCode].bands
+      );
+
+      for (const [key, ov] of Object.entries(spec.stationOverrides)) {
+        if (typeof ov.stationId === "number" || /^\d+$/.test(key)) {
+          const istNo = Number(ov.stationId);
+          expect(Number.isInteger(istNo)).toBe(true);
+          expect(
+            MGM_STATION_DEM_BY_ISTNO[istNo],
+            `${spec.provinceCode} stationOverride ${istNo} DEM mismatch vs MGM_STATION_DEM_BY_ISTNO`
+          ).toBe(ov.demElevationM);
+          expect(STATIC_MGM_ISTNO_OWNER_PROVINCE[istNo]).toBe(spec.provinceCode);
+          checkedNumericOverrides++;
+        } else {
+          expect(spec.icaoWhitelist).toContain(String(ov.stationId));
+        }
+      }
+    }
+
+    expect(checkedNumericOverrides).toBe(44);
+    expect(SPEC_TR_05.stationOverrides.LTAP.demElevationM).toBe(MGM_STATION_DEM_BY_ISTNO[17082]);
+    expect(SPEC_TR_55.stationOverrides.LTFH.demElevationM).toBe(MGM_STATION_DEM_BY_ISTNO[17031]);
+    expect(SPEC_TR_57.stationOverrides.LTCM.demElevationM).toBe(MGM_STATION_DEM_BY_ISTNO[17028]);
+
+    // Coastal Samsun (TR-55) & Sinop (TR-57): open_sea Black Sea >= 350 km fetch triggers genuine heavy_dek & SEA_EFFECT_CONVECTIVE
+    for (const coastalSpec of [SPEC_TR_55, SPEC_TR_57] as const) {
+      expect(coastalSpec.waterBodies).toHaveLength(1);
+      const wb = coastalSpec.waterBodies[0];
+      expect(wb.kind).toBe("open_sea");
+      expect(wb.effectiveFetchKm).toBeGreaterThanOrEqual(350);
+      expect(wb.useOpenMeteoMarineApi).toBe(true);
+
+      const maritimity = computeProvinceSeaMaritimityIndex(coastalSpec, {
+        lat: coastalSpec.primaryCenter.lat,
+        lon: coastalSpec.primaryCenter.lon,
+        elevationM: coastalSpec.primaryCenter.demVerifiedElevationM,
+        subBasinId: coastalSpec.primaryCenter.subBasinId
+      });
+      expect(maritimity).toBeGreaterThan(0.85);
+
+      const dekSnow = evaluateSeaEffectSnow({
+        lat: coastalSpec.primaryCenter.lat,
+        lon: coastalSpec.primaryCenter.lon,
+        provinceCode: coastalSpec.provinceCode,
+        waterBodies: coastalSpec.waterBodies,
+        liveWaterTempC: 9.8,
+        temp850hPa: -9.5,
+        surfaceTempC: 0.6,
+        windSpeedKmh: 34,
+        windDirDeg: 350,
+        precipMmHr: 2.2,
+        month: 1
+      });
+      expect(dekSnow.status).toBe("heavy_dek");
+
+      const wbRegime = evaluateProvinceWaterBodyRegime({
+        spec: coastalSpec,
+        subBasinId: coastalSpec.primaryCenter.subBasinId,
+        month: 1,
+        windDirDeg: 350,
+        windSpeedKmh: 34,
+        surfaceTempC: 0.6,
+        temp850C: -9.5,
+        precipMmHr: 2.2,
+        liveWaterTempC: 9.8
+      });
+      expect(wbRegime.isTrueSeaBody).toBe(true);
+      expect(wbRegime.dekStatus).toBe("heavy_dek");
+
+      const synRegime = resolveNationalSynopticRegime({
+        spec: coastalSpec,
+        subBasinId: coastalSpec.primaryCenter.subBasinId,
+        waterBodyRegime: wbRegime
+      });
+      expect(synRegime.regime).toBe("SEA_EFFECT_CONVECTIVE");
+      expect(synRegime.isSeaEffectConvective).toBe(true);
+    }
+
+    // Landlocked Amasya (TR-05) & Çorum (TR-19): zero marine waterBodies, zero Marine API, and 0.00% false DEK across 360° wind sweep
+    for (const inlandSpec of [SPEC_TR_05, SPEC_TR_19] as const) {
+      expect(inlandSpec.waterBodies).toHaveLength(0);
+      expect(inlandSpec.aridAndSevereDrivers.coastalWaterspoutSusceptibility).toBe(0);
+
+      const maritimity = computeProvinceSeaMaritimityIndex(inlandSpec, {
+        lat: inlandSpec.primaryCenter.lat,
+        lon: inlandSpec.primaryCenter.lon,
+        elevationM: inlandSpec.primaryCenter.demVerifiedElevationM,
+        subBasinId: inlandSpec.primaryCenter.subBasinId
+      });
+      expect(maritimity).toBe(0);
+
+      for (let dir = 0; dir < 360; dir += 15) {
+        const dekRes = evaluateSeaEffectSnow({
+          lat: inlandSpec.primaryCenter.lat,
+          lon: inlandSpec.primaryCenter.lon,
+          provinceCode: inlandSpec.provinceCode,
+          waterBodies: inlandSpec.waterBodies,
+          temp850hPa: -13.0,
+          temp700hPa: -20.0,
+          surfaceTempC: -2.0,
+          windSpeedKmh: 32,
+          windDirDeg: dir,
+          precipMmHr: 1.8,
+          month: 1
+        });
+        expect(dekRes.status, `${inlandSpec.provinceCode} false DEK at ${dir}°`).toBe("none");
+
+        const synRegime = resolveNationalSynopticRegime({
+          spec: inlandSpec,
+          subBasinId: inlandSpec.primaryCenter.subBasinId,
+          month: 1,
+          wind10mDirDeg: dir,
+          wind10mSpeedKmh: 32,
+          temp850C: -13.0,
+          temp700C: -20.0,
+          surfaceTempC: -2.0,
+          precipMmHr: 1.8
+        });
+        expect(synRegime.isSeaEffectConvective).toBe(false);
+        expect(synRegime.regime).not.toBe("SEA_EFFECT_CONVECTIVE");
+      }
+    }
   });
 });

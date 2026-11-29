@@ -10,18 +10,22 @@ const HYPSO_TR_37 = TR81_HYPSOMETRIC_PROFILES["TR-37"];
  *
  * Key Physical Mechanisms:
  *  1. Dual-Barrier Topography (Coastal Küre Mountains + Southern Ilgaz Massif 2,587 m):
- *     - Steep Black Sea littoral (`İnebolu–Abana–Bozkurt–Cide`, `0–350 m`) experiences intense
- *       Karayel/Yıldız (`290°–55°`) upslope rain/floods and Sea-Effect Snow (DEK: `watch 11°C`,
- *       `heavy 13°C` at `850 hPa`), plus warm southerly Küre Foehn (`+18..+23°C` winter spikes).
- *     - Inland Gökırmak / Karaçomak Bowl (`Kastamonu Merkez WMO 17074`, `~800 m` & `Seydiler`
- *       `-30°C` frost plateau) sits in deep Küre rain shadow (`0.54x`) with persistent winter
- *       fog/stratus inversions, decoupled (`0.08` coupling) from coastal İnebolu.
- *     - Southern Ilgaz Ski / Çatalılgaz Alpine Ridge (`1,850–2,587 m`) intercepts upper-level
+ *     - Steep Black Sea littoral (`İnebolu–Abana–Bozkurt–Cide–Çatalzeytin–Doğanyurt`, `0–350 m`)
+ *       experiences intense Karayel/Yıldız (`290°–55°`) upslope rain/floods and Sea-Effect Snow
+ *       (DEK: `watch 11°C`, `heavy 13°C` at `850 hPa`, `480 km` open-sea fetch), plus warm southerly
+ *       Küre Foehn (`+18..+23°C` winter spikes).
+ *     - Inland Gökırmak / Karaçomak Bowl (`Kastamonu Merkez WMO 17074`, `800 m` & `Seydiler/Devrekani`
+ *       `-34°C` frost plateau) sits in deep Küre rain shadow (`0.54x`) with persistent winter
+ *       fog/stratus inversions, strictly decoupled (`0.08` coupling, `0.01` sea weight -> zero DEK bleed)
+ *       from coastal İnebolu/Bozkurt/Cide `1+ m` DEK snowstorms.
+ *     - Southern Ilgaz Ski / Yurduntepe Alpine Ridge (`1,843–2,587 m`) intercepts upper-level
  *       moisture overtopping Küre.
- *  2. `LTAL` Kastamonu Uzunyazı Airport (`1,073 m` open plateau) isolated via `stationOverrides`
- *     (`excludeFromCenterHeadline: true`) so exposed runway winds/temps never skew `800 m` city bowl.
+ *  2. `LTAL` Kastamonu Uzunyazı Airport (`1,073 m` exposed windy/frosty plateau ridge, `+273 m` above
+ *     `800 m` Karaçomak/Gökırmak city bowl) isolated via both `urbanHeatIsland.coldBasinAirportIcaos: ["LTAL"]`
+ *     and `stationOverrides.LTAL` (`excludeFromCenterHeadline: true`) so runway winds/temps never skew
+ *     the `800 m` Kastamonu Merkez headline.
  */
-const SPEC_TR_37: ProvinceSpec = {
+export const SPEC_TR_37: ProvinceSpec = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-37",
   plateCode: 37,
   slug: "kastamonu",
@@ -89,31 +93,39 @@ const SPEC_TR_37: ProvinceSpec = {
     {
       id: "kure_black_sea_littoral",
       labelTr: "İnebolu – Abana – Bozkurt – Cide Dik Karadeniz DEK & Kıyı Kuşağı",
-      polygonOrBbox: { minLat: 41.82, maxLat: 42.0195, minLon: 32.7467, maxLon: 34.35 },
+      polygonOrBbox: { minLat: 41.85, maxLat: 42.0195, minLon: 32.7467, maxLon: 34.35 },
       elevationRangeM: [0, 360],
       defaultZone: "coastal_marine",
       defaultUrbanFraction: 0.28
     },
     {
       id: "kure_karst_highland_wall",
-      labelTr: "Küre – Ağlı – Azdavay – Pınarbaşı – Yaralıgöz Karst Dağ Kalkanı",
-      polygonOrBbox: { minLat: 41.52, maxLat: 41.88, minLon: 32.95, maxLon: 34.18 },
+      labelTr: "Küre – Ağlı – Azdavay – Pınarbaşı – Şenpazar Karst Dağ Kalkanı",
+      polygonOrBbox: { minLat: 41.54, maxLat: 41.85, minLon: 32.95, maxLon: 33.715 },
       elevationRangeM: [380, 2019],
       defaultZone: "mountain_slope",
       defaultUrbanFraction: 0.14
     },
     {
       id: "gokirmak_kastamonu_bowl",
-      labelTr: "Kastamonu Merkez – Taşköprü – Seydiler – Tosya İç Ayaz ve Gölge Çanağı",
-      polygonOrBbox: { minLat: 40.96, maxLat: 41.66, minLon: 33.18, maxLon: 34.6043 },
-      elevationRangeM: [400, 1180],
+      labelTr: "Kastamonu Merkez – Taşköprü – Seydiler – Devrekani – Tosya İç Ayaz ve Gölge Çanağı",
+      polygonOrBbox: { minLat: 40.96, maxLat: 41.66, minLon: 33.31, maxLon: 34.6043 },
+      elevationRangeM: [400, 1055],
       defaultZone: "rural_closed_basin",
       defaultUrbanFraction: 0.42
     },
     {
+      id: "uzunyazi_ilgaz_foothill_plateau",
+      labelTr: "Kastamonu Uzunyazı (LTAL 1073m) Açık Rüzgârlı Plato Sırtı",
+      polygonOrBbox: { minLat: 41.26, maxLat: 41.34, minLon: 33.72, maxLon: 33.88 },
+      elevationRangeM: [1060, 1240],
+      defaultZone: "high_plateau",
+      defaultUrbanFraction: 0.14
+    },
+    {
       id: "ilgaz_north_alpine_ski",
       labelTr: "Ilgaz Dağı Kuzey Yüzü – Yurduntepe Kayak & Büyükhacet Zirve Kuşağı",
-      polygonOrBbox: { minLat: 40.8222, maxLat: 41.18, minLon: 33.42, maxLon: 34.08 },
+      polygonOrBbox: { minLat: 40.8222, maxLat: 41.18, minLon: 33.42, maxLon: 34.0 },
       elevationRangeM: [1250, 2587],
       defaultZone: "alpine_summit",
       defaultUrbanFraction: 0.04
@@ -124,31 +136,42 @@ const SPEC_TR_37: ProvinceSpec = {
       kure_black_sea_littoral: 1.0,
       kure_karst_highland_wall: 0.54,
       gokirmak_kastamonu_bowl: 0.08,
+      uzunyazi_ilgaz_foothill_plateau: 0.07,
       ilgaz_north_alpine_ski: 0.06
     },
     kure_karst_highland_wall: {
       kure_black_sea_littoral: 0.54,
       kure_karst_highland_wall: 1.0,
       gokirmak_kastamonu_bowl: 0.42,
+      uzunyazi_ilgaz_foothill_plateau: 0.34,
       ilgaz_north_alpine_ski: 0.28
     },
     gokirmak_kastamonu_bowl: {
       kure_black_sea_littoral: 0.08,
       kure_karst_highland_wall: 0.42,
       gokirmak_kastamonu_bowl: 1.0,
+      uzunyazi_ilgaz_foothill_plateau: 0.36,
       ilgaz_north_alpine_ski: 0.36
+    },
+    uzunyazi_ilgaz_foothill_plateau: {
+      kure_black_sea_littoral: 0.07,
+      kure_karst_highland_wall: 0.34,
+      gokirmak_kastamonu_bowl: 0.36,
+      uzunyazi_ilgaz_foothill_plateau: 1.0,
+      ilgaz_north_alpine_ski: 0.52
     },
     ilgaz_north_alpine_ski: {
       kure_black_sea_littoral: 0.06,
       kure_karst_highland_wall: 0.28,
       gokirmak_kastamonu_bowl: 0.36,
+      uzunyazi_ilgaz_foothill_plateau: 0.52,
       ilgaz_north_alpine_ski: 1.0
     }
   },
   stationOverrides: {
     "17074": {
       stationId: 17074,
-      nameTr: "Kastamonu Merkez (WMO 17074)",
+      nameTr: "Kastamonu Merkez (WMO 17074 · Karaçomak/Gökırmak Vadi Merkezi 800 m)",
       lat: 41.371,
       lon: 33.7756,
       demElevationM: 800,
@@ -159,13 +182,13 @@ const SPEC_TR_37: ProvinceSpec = {
     },
     LTAL: {
       stationId: "LTAL",
-      nameTr: "Kastamonu Uzunyazı Havalimanı (LTAL · Plato)",
+      nameTr: "Kastamonu Uzunyazı Havalimanı (LTAL · 1073m Açık Plato Sırtı)",
       lat: 41.3142,
       lon: 33.7958,
       demElevationM: 1073,
-      subBasinId: "gokirmak_kastamonu_bowl",
-      urbanFraction: 0.16,
-      coldPoolSusceptibility: 0.48,
+      subBasinId: "uzunyazi_ilgaz_foothill_plateau",
+      urbanFraction: 0.14,
+      coldPoolSusceptibility: 0.52,
       verticalStratumRole: "mid_slope",
       excludeFromCenterHeadline: true
     },
@@ -349,7 +372,7 @@ const SPEC_TR_37: ProvinceSpec = {
       labelTr: "Batı-Orta Karadeniz (İnebolu – Abana – Cide Açıkları)",
       kind: "open_sea",
       mgmMarineStationIds: [17024, 17604, 19221],
-      sampleCoord: { lat: 42.08, lon: 33.76 },
+      sampleCoord: { lat: 42.05, lon: 33.58 },
       useOpenMeteoMarineApi: true,
       surfaceElevationM: 0,
       freezingPointC: -1.0,
@@ -359,8 +382,9 @@ const SPEC_TR_37: ProvinceSpec = {
       subBasinInfluenceWeights: {
         kure_black_sea_littoral: 0.96,
         kure_karst_highland_wall: 0.58,
-        gokirmak_kastamonu_bowl: 0.04,
-        ilgaz_north_alpine_ski: 0.18
+        gokirmak_kastamonu_bowl: 0.01,
+        uzunyazi_ilgaz_foothill_plateau: 0.02,
+        ilgaz_north_alpine_ski: 0.02
       },
       onshoreWindSectorDeg: { fromDeg: 290, toDeg: 55 },
       effectiveFetchKm: 480,
@@ -406,7 +430,7 @@ const SPEC_TR_37: ProvinceSpec = {
       labelTr: "Küre Dağları İç Gökırmak / Kastamonu Çanağı Kuzeyli Yağış Gölgesi",
       effectiveBarrierHeightM: 1850,
       crestPressureHpa: 800,
-      applicableSubBasins: ["gokirmak_kastamonu_bowl"],
+      applicableSubBasins: ["gokirmak_kastamonu_bowl", "uzunyazi_ilgaz_foothill_plateau"],
       foehnSpec: {
         enabled: true,
         windFromSectorDeg: { fromDeg: 175, toDeg: 225 },
@@ -585,8 +609,13 @@ const SPEC_TR_37: ProvinceSpec = {
     minPlausibleMslpHpa: 976,
     maxPlausibleMslpHpa: 1048,
     kalmanTempBiasCapC: 4.5
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.2,
+    referenceUrbanFraction: 0.6,
+    coldBasinAirportIcaos: Object.freeze(["LTAL"] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_37: ProvinceSpec = Object.freeze(SPEC_TR_37);
+export const PROVINCE_SPEC_TR_37: ProvinceSpec = SPEC_TR_37;
 export default PROVINCE_SPEC_TR_37;

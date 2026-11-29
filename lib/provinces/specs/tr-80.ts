@@ -17,6 +17,7 @@ export const TR_80_CONVECTIVE_FUNNEL_CONTRACT = Object.freeze({
   upslopePrecipMultiplier: 1.48,
   onshoreFunnelSectorDeg: Object.freeze({ fromDeg: 200, toDeg: 250 }),
   allowedMetarIcaos: Object.freeze([] as const),
+  coldBasinAirportIcaos: Object.freeze([] as const),
   calibrationMode: "TIER_B_DONOR_ALARO" as const
 });
 
@@ -29,7 +30,7 @@ const specTr80: ProvinceSpec = {
   climateRegion: "AKDENIZ",
   calibrationTier: "TIER_B_DONOR_KALMAN",
   donorCluster: "MEDITERRANEAN_COASTAL_OROG",
-  icaoWhitelist: [],
+  icaoWhitelist: Object.freeze([]),
   domainBounds: {
     minLat: 36.93,
     maxLat: 37.7497,
@@ -161,8 +162,9 @@ const specTr80: ProvinceSpec = {
       demElevationM: 62,
       subBasinId: "osmaniye_east_cukurova_funnel",
       urbanFraction: 0.42,
-      coldPoolSusceptibility: 0.22,
-      verticalStratumRole: "coastal_or_gap"
+      coldPoolSusceptibility: 0.34,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     },
     "17907": {
       stationId: 17907,
@@ -172,19 +174,21 @@ const specTr80: ProvinceSpec = {
       demElevationM: 86,
       subBasinId: "osmaniye_east_cukurova_funnel",
       urbanFraction: 0.56,
-      coldPoolSusceptibility: 0.34,
-      verticalStratumRole: "basin_floor"
+      coldPoolSusceptibility: 0.38,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "19184": {
       stationId: 19184,
       nameTr: "Osmaniye Sumbas (DEM Onarımlı 78m)",
-      lat: 37.3575,
-      lon: 36.0907,
+      lat: 37.4547,
+      lon: 36.0314,
       demElevationM: 78,
       subBasinId: "osmaniye_east_cukurova_funnel",
       urbanFraction: 0.28,
-      coldPoolSusceptibility: 0.36,
-      verticalStratumRole: "basin_floor"
+      coldPoolSusceptibility: 0.42,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "18064": {
       stationId: 18064,
@@ -389,8 +393,14 @@ const specTr80: ProvinceSpec = {
     minPlausibleMslpHpa: 984,
     maxPlausibleMslpHpa: 1044,
     kalmanTempBiasCapC: 5.8
-  }
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.0,
+    referenceUrbanFraction: 0.72,
+    coldBasinAirportIcaos: Object.freeze([] as const)
+  })
 };
 
-export const PROVINCE_SPEC_TR_80: ProvinceSpec = Object.freeze(specTr80);
+export const SPEC_TR_80: ProvinceSpec = Object.freeze(specTr80);
+export const PROVINCE_SPEC_TR_80: ProvinceSpec = SPEC_TR_80;
 export default PROVINCE_SPEC_TR_80;

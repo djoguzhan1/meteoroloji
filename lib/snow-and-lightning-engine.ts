@@ -1,3 +1,7 @@
+import {
+  isCanonicalBursaWmoOrigin,
+  resolveBursaDistrictProfile
+} from "./provinces/bursa-district-engine";
 import { resolveProvinceCode } from "./provinces/geo-adm1-resolver";
 import { resolveProvinceElevationBandSpecs } from "./provinces/hypsometric-bands-tr81";
 import {
@@ -29,7 +33,9 @@ import {
  *
  * Physical standards implemented:
  *  1. Bourgouin (2000) / Ramer (1993) Positive Wet-Bulb Melting Energy Integral (`ME` in J/kg)
- *     + Kain et al. (2000) heavy-rate latent melting cooling + sub-cloud sublimative cooling snow line.
+ *     + Subterranean Shuell Isobar Filter (`z < z_sfc - 20 m` or `P > P_sfc + 3 hPa`)
+ *     + Analytical Quadratic Melting Solver (`A^+(z) <= 13.2 J/kg`) & Bounded Sub-Station Valley
+ *       Cold-Pool Extrapolation (`Gamma_sub in [4.5, 6.0] K/km`, `0 <= z_snow <= z_Tw0 <= z_T0`).
  *  2. Dynamic Kuchera + Cobb-Waldstreicher (-12..-18°C Dendritic Growth Zone) Snow-to-Liquid Ratio (SLR)
  *     with surface wet-bulb riming, graupel habit detection, and mechanical wind fragmentation.
  *  3. Coupled 2-Surface Energy-Balance Snow Budget (In-Air Snowfall vs. Grass/Soil vs. Asphalt/Road):
@@ -38,8 +44,10 @@ import {
  *     extraction (`L_f = 3.34e5 J/kg`) chilling warm pavement during heavy bursts, compaction, and melt.
  *  4. Reference-Relative Orographic Profile `W_oro(z)` & Unclamped Strictly-Monotonic 4-Tier
  *     Topographic Snow Cross-Section (`Kıyı / Merkez / Yamaç / Zirve`) with `0.0 cm / 0%` identity
- *     for the selected reference elevation band (`isReferenceBand === true`).
- *  5. DEK (Sea-Effect Snow: `SST - T850 >= 13°C` + onshore fetch), Black Ice (`T_road <= 0°C` + wet film),
+ *     for the selected reference elevation band (`isReferenceBand === true`), including full 19-profile
+ *     Bursa sub-basin & district resolution while preserving bit-identical `[15, 100, 550, 1850]` at WMO 17116.
+ *  5. Barrier, Coastal-Reach (`<= 60 km`), Sub-Basin (`weight >= 0.22`), and High-Altitude 700 hPa
+ *     Gated Sea/Lake-Effect Snow (`evaluateSeaEffectSnow` & `resolveUpper700TempC`), Black Ice,
  *     and Li-Pomeroy (1997) Blowing Snow / Blizzard diagnostics.
  *  6. Takahashi-Saunders Mixed-Phase (-10..-20°C) Graupel Ice-Flux Lightning Threat Index + DWD ICON LPI,
  *     non-circular cold-top glaciation gate (`T_EL <= -8.5°C`), cold-season Thundersnow detection,
@@ -50,12 +58,73 @@ import {
  */
 
 const G0 = 9.80665; // m/s^2
+const CP_DRY_AIR_J_KG_K = 1004.0;
+const RD_DRY_AIR_J_KG_K = 287.05;
+const BOURGOUIN_SKEWT_COEFF = (CP_DRY_AIR_J_KG_K * G0) / (RD_DRY_AIR_J_KG_K * 273.15); // ~0.12557 J/(kg·K·m)
 const LATENT_HEAT_FUSION_J_KG = 3.34e5; // J/kg (1 mm SWE = 1 kg/m^2 -> 3.34e5 J/m^2 = 92.78 W·h/m^2)
 const MELT_ENERGY_PER_MM_WH = LATENT_HEAT_FUSION_J_KG / 3600; // ~92.78 W·h / (m^2 · mm SWE)
+const EARTH_RADIUS_KM = 6371.0;
 
 function clamp(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) return lo;
   return Math.max(lo, Math.min(hi, v));
+}
+
+function haversineDistanceKm(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const rLat1 = (lat1 * Math.PI) / 180;
+  const rLat2 = (lat2 * Math.PI) / 180;
+  const a =
+    Math.sin(dLat * 0.5) * Math.sin(dLat * 0.5) +
+    Math.cos(rLat1) * Math.cos(rLat2) * Math.sin(dLon * 0.5) * Math.sin(dLon * 0.5);
+  return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(Math.max(0, a))));
+}
+
+/**
+ * Estimates ICAO/WMO standard barometric station pressure (`hPa`) at `elevationM` (`m MSL`)
+ * to purge subterranean Shuell-extrapolated isobaric levels (`1000 / 925 / 850 / 800 hPa`).
+ */
+function estimateStandardStationPressureHpa(elevationM: number): number {
+  const safeZ = Number.isFinite(elevationM) ? clamp(elevationM, 0, 9000) : 0;
+  return 1013.25 * Math.pow(Math.max(0.1, 1 - safeZ / 44330), 5.255);
+}
+
+/**
+ * Purges subterranean Shuell-extrapolated sounding levels (`altitudeM < stationElevM - 20`
+ * or `pressure > pSfcEstHpa + 3` or `isSubterranean === true`) while preserving real
+ * free-atmosphere levels (`800 hPa ~1950 m`, `700 hPa ~3010 m`, `500 hPa ~5560 m`, etc.).
+ */
+function filterAboveSurfaceSoundingLevels(
+  levels: readonly SoundingLevel[] | undefined,
+  stationElevM: number
+): SoundingLevel[] {
+  if (!levels || levels.length === 0) return [];
+  const safeElev = Number.isFinite(stationElevM) ? Math.max(0, stationElevM) : 0;
+  const pSfcEstHpa = estimateStandardStationPressureHpa(safeElev);
+
+  return levels
+    .filter((lv) => {
+      const ext = lv as SoundingLevel & {
+        isSubterranean?: boolean;
+        isSurface?: boolean;
+      };
+      if (ext.isSubterranean) return false;
+      if (!Number.isFinite(lv.altitudeM) || !Number.isFinite(lv.temperature)) {
+        return false;
+      }
+      if (lv.altitudeM < safeElev - 20) return false;
+      if (Number.isFinite(lv.pressure) && lv.pressure > pSfcEstHpa + 3) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => a.altitudeM - b.altitudeM);
 }
 
 const COMPASS_8_TR = ["K", "KD", "D", "GD", "G", "GB", "B", "KB"] as const;
@@ -101,15 +170,18 @@ export interface BourgouinSnowLineInput {
   precipMmHr: number;
   freezingLevelM: number | null;
   temp850hPa: number | null;
+  temp700hPa?: number | null;
   levels?: SoundingLevel[];
   lapseRateCPerKm?: number;
 }
 
 export interface BourgouinSnowLineResult {
-  /** Altitude (m MSL) where >=50% ice hydrometeor mass survives (`ME <= 7.5 J/kg`) */
+  /** Altitude (m MSL) where ice hydrometeors survive without complete melting (`A^+(z) <= 13.2 J/kg`) */
   snowLineElevationM: number;
   /** Wet-bulb 0°C altitude (`Tw = 0°C`, m MSL) */
   wetBulbZeroM: number;
+  /** Resolved dry-bulb 0°C altitude (`T = 0°C`, m MSL), purged of subterranean Shuell artifacts */
+  freezingLevelM?: number;
   /** Positive melting energy integrated down to `elevationM` (`J/kg`) */
   meltingEnergyJkg: number;
   /** Negative sub-freezing cold-wedge refreezing energy (`J/kg`, <= 0) */
@@ -127,21 +199,101 @@ type ColumnNode = {
   twC: number;
 };
 
+type WarmMeltingSegment = {
+  zTop: number;
+  zBot: number;
+  twTop: number;
+  twBot: number;
+  meAtTop: number;
+  meAtBot: number;
+};
+
+/**
+ * Analytically solves the exact quadratic height `z in [seg.zBot, seg.zTop]` at which
+ * top-down integrated positive melting energy `A^+(z)` reaches `targetMeJkg`.
+ */
+function solveAnalyticalWarmLayerHeight(
+  warmSegments: readonly WarmMeltingSegment[],
+  targetMeJkg: number,
+  fallbackFloorM: number,
+  fallbackCeilM: number
+): number {
+  if (warmSegments.length === 0) {
+    return clamp(fallbackFloorM, 0, Math.max(0, fallbackCeilM));
+  }
+  if (targetMeJkg <= 0) {
+    return warmSegments[0].zTop;
+  }
+
+  for (const seg of warmSegments) {
+    if (seg.meAtBot + 1e-9 < targetMeJkg) {
+      continue;
+    }
+    const spanM = Math.max(0, seg.zTop - seg.zBot);
+    if (spanM <= 1e-6) {
+      return seg.zBot;
+    }
+    const deltaE = Math.max(0, targetMeJkg - seg.meAtTop);
+    const kIntegral = (deltaE * 273.15) / G0; // K·m
+    const gammaDown = (seg.twBot - seg.twTop) / spanM; // K/m moving downward
+
+    let descendM: number;
+    if (Math.abs(gammaDown) < 1e-7) {
+      descendM = seg.twTop > 1e-6 ? clamp(kIntegral / seg.twTop, 0, spanM) : spanM;
+    } else {
+      const disc = Math.max(0, seg.twTop * seg.twTop + 2 * gammaDown * kIntegral);
+      descendM = clamp((-seg.twTop + Math.sqrt(disc)) / gammaDown, 0, spanM);
+    }
+    return seg.zTop - descendM;
+  }
+
+  return warmSegments[warmSegments.length - 1].zBot;
+}
+
+/**
+ * Solves `Tw(z) = targetTwC` along the ascending `nodes` profile inside `[elevM, maxZ]`.
+ */
+function solveWetBulbHeightInColumn(
+  nodes: readonly ColumnNode[],
+  targetTwC: number,
+  elevM: number,
+  maxZ: number
+): number {
+  for (let i = nodes.length - 2; i >= 0; i--) {
+    const lo = nodes[i];
+    const hi = nodes[i + 1];
+    if (
+      (lo.twC >= targetTwC && hi.twC <= targetTwC) ||
+      (lo.twC <= targetTwC && hi.twC >= targetTwC)
+    ) {
+      const denom = lo.twC - hi.twC;
+      if (Math.abs(denom) < 1e-6) {
+        return clamp(0.5 * (lo.zM + hi.zM), elevM, maxZ);
+      }
+      const frac = clamp((lo.twC - targetTwC) / denom, 0, 1);
+      return clamp(lo.zM + frac * (hi.zM - lo.zM), elevM, maxZ);
+    }
+  }
+  return clamp(elevM, 0, Math.max(0, maxZ));
+}
+
 export function solveBourgouinSnowLine(
   input: BourgouinSnowLineInput
 ): BourgouinSnowLineResult {
   const elevM = Math.max(0, input.elevationM);
   const rhSfc = clamp(input.surfaceRhPct, 5, 100);
   const twSfc = wetBulbStullC(input.surfaceTempC, rhSfc);
-  const lapsePerM = clamp((input.lapseRateCPerKm ?? 6.2) / 1000, 0.0038, 0.0092);
 
   // Heavy precipitation latent melting cools isothermal 0°C layers (Kain et al. 2000; Lackmann 2002)
   const heavyDiabaticDropM =
     input.precipMmHr > 0.6
       ? Math.min(340, 58 * Math.pow(input.precipMmHr - 0.6, 0.75))
       : 0;
+  const diabaticCreditJkg = heavyDiabaticDropM * 0.034;
 
-  // Build ordered vertical column from surface up through pressure levels
+  // 1a. Purge subterranean Shuell isobars (`lv.altitudeM < elevM - 20` or `lv.pressure > pSfcEstHpa + 3`)
+  const validAboveGroundLevels = filterAboveSurfaceSoundingLevels(input.levels, elevM);
+
   const nodes: ColumnNode[] = [
     {
       zM: elevM,
@@ -151,171 +303,250 @@ export function solveBourgouinSnowLine(
     }
   ];
 
-  if (input.levels && input.levels.length >= 2) {
-    const sorted = [...input.levels]
-      .filter(
-        (lv) =>
-          Number.isFinite(lv.altitudeM) &&
-          Number.isFinite(lv.temperature) &&
-          lv.altitudeM > elevM + 25
-      )
-      .sort((a, b) => a.altitudeM - b.altitudeM);
+  for (const lv of validAboveGroundLevels) {
+    const ext = lv as SoundingLevel & { isSurface?: boolean };
+    if (ext.isSurface) continue;
+    if (lv.altitudeM <= nodes[nodes.length - 1].zM + 15) continue;
+    if (lv.altitudeM > 6500 && nodes.length >= 3) break;
+    const rh = clamp(lv.humidity, 5, 100);
+    nodes.push({
+      zM: lv.altitudeM,
+      tempC: lv.temperature,
+      rhPct: rh,
+      twC: wetBulbStullC(lv.temperature, rh)
+    });
+  }
 
-    for (const lv of sorted) {
-      const rh = clamp(lv.humidity, 5, 100);
+  const hasMultiLayerSounding = nodes.length >= 2;
+
+  // Resolve free-atmosphere column lapse rate (`K/km`, positive = normal cooling aloft, negative = inversion)
+  let rawColLapseCPerKm: number;
+  let hasShallowSurfaceInversion = false;
+  if (typeof input.lapseRateCPerKm === "number" && Number.isFinite(input.lapseRateCPerKm)) {
+    rawColLapseCPerKm = input.lapseRateCPerKm;
+    hasShallowSurfaceInversion = rawColLapseCPerKm <= 1.5;
+  } else if (hasMultiLayerSounding) {
+    const firstUpper = nodes[1];
+    const deepNode =
+      nodes.find((n) => n.zM - elevM >= 350 && n.zM - elevM <= 2800) ??
+      nodes[nodes.length - 1];
+    if (
+      nodes.length >= 3 &&
+      firstUpper.zM - elevM <= 350 &&
+      firstUpper.tempC > input.surfaceTempC &&
+      deepNode.zM > firstUpper.zM + 200
+    ) {
+      hasShallowSurfaceInversion = true;
+      rawColLapseCPerKm =
+        ((firstUpper.tempC - deepNode.tempC) / (deepNode.zM - firstUpper.zM)) * 1000;
+    } else {
+      rawColLapseCPerKm =
+        ((input.surfaceTempC - deepNode.tempC) / Math.max(50, deepNode.zM - elevM)) * 1000;
+      hasShallowSurfaceInversion = rawColLapseCPerKm <= 1.5;
+    }
+  } else if (
+    elevM < 1350 &&
+    input.temp850hPa !== null &&
+    Number.isFinite(input.temp850hPa) &&
+    1480 - elevM >= 220
+  ) {
+    rawColLapseCPerKm = ((input.surfaceTempC - input.temp850hPa) / (1480 - elevM)) * 1000;
+    hasShallowSurfaceInversion = rawColLapseCPerKm <= 1.5;
+  } else if (
+    elevM >= 1350 &&
+    typeof input.temp700hPa === "number" &&
+    Number.isFinite(input.temp700hPa) &&
+    3010 - elevM >= 220
+  ) {
+    rawColLapseCPerKm = ((input.surfaceTempC - input.temp700hPa) / (3010 - elevM)) * 1000;
+    hasShallowSurfaceInversion = rawColLapseCPerKm <= 1.5;
+  } else {
+    rawColLapseCPerKm = 5.8;
+  }
+
+  const aboveLapsePerM = clamp(
+    (rawColLapseCPerKm > 2.0 ? rawColLapseCPerKm : 6.0) / 1000,
+    0.004,
+    0.009
+  );
+  // Bounded moist-adiabatic / valley cold-pool lapse rate for sub-station extrapolation (`4.5..6.0 K/km`)
+  const gammaSubCPerKm = clamp(rawColLapseCPerKm, 4.5, 6.0);
+  const gammaSubPerM = gammaSubCPerKm / 1000;
+
+  // Synthesize clean above-surface nodes when pressure-level soundings are unavailable (`>168h` or surface-only call)
+  if (nodes.length < 2) {
+    let baseAnchorZ = elevM;
+    let baseAnchorTempC = input.surfaceTempC;
+    let baseAnchorRh = rhSfc;
+
+    if (hasShallowSurfaceInversion) {
+      const zInvTop = elevM + 250;
+      const invLapsePerM = clamp(rawColLapseCPerKm / 1000, -0.006, 0.0015);
+      const tInvTop = input.surfaceTempC - 250 * invLapsePerM;
+      const rhInvTop = clamp(rhSfc - 4, 25, 100);
       nodes.push({
-        zM: lv.altitudeM,
-        tempC: lv.temperature,
-        rhPct: rh,
-        twC: wetBulbStullC(lv.temperature, rh)
+        zM: zInvTop,
+        tempC: tInvTop,
+        rhPct: rhInvTop,
+        twC: wetBulbStullC(tInvTop, rhInvTop)
+      });
+      baseAnchorZ = zInvTop;
+      baseAnchorTempC = tInvTop;
+      baseAnchorRh = rhInvTop;
+    }
+
+    if (baseAnchorTempC > 0) {
+      let zFrzSynth: number;
+      if (
+        input.freezingLevelM !== null &&
+        Number.isFinite(input.freezingLevelM) &&
+        input.freezingLevelM > baseAnchorZ + 15
+      ) {
+        zFrzSynth = input.freezingLevelM;
+      } else if (
+        elevM < 1350 &&
+        input.temp850hPa !== null &&
+        Number.isFinite(input.temp850hPa) &&
+        input.temp850hPa < baseAnchorTempC - 0.4 &&
+        1480 - baseAnchorZ >= 150
+      ) {
+        const slope850 = clamp(
+          (baseAnchorTempC - input.temp850hPa) / Math.max(150, 1480 - baseAnchorZ),
+          0.0038,
+          0.0092
+        );
+        zFrzSynth = baseAnchorZ + baseAnchorTempC / slope850;
+      } else if (
+        elevM >= 1350 &&
+        typeof input.temp700hPa === "number" &&
+        Number.isFinite(input.temp700hPa) &&
+        input.temp700hPa < baseAnchorTempC - 0.4 &&
+        3010 - baseAnchorZ >= 200
+      ) {
+        const slope700 = clamp(
+          (baseAnchorTempC - input.temp700hPa) / Math.max(200, 3010 - baseAnchorZ),
+          0.0038,
+          0.0092
+        );
+        zFrzSynth = baseAnchorZ + baseAnchorTempC / slope700;
+      } else {
+        zFrzSynth = baseAnchorZ + baseAnchorTempC / aboveLapsePerM;
+      }
+      zFrzSynth = Math.max(baseAnchorZ + 20, zFrzSynth);
+      const rhAtFrz = clamp(baseAnchorRh + Math.min(14, (zFrzSynth - baseAnchorZ) * 0.012), 5, 100);
+      nodes.push({
+        zM: zFrzSynth,
+        tempC: 0,
+        rhPct: rhAtFrz,
+        twC: wetBulbStullC(0, rhAtFrz)
+      });
+      const zMid = Math.max(zFrzSynth + 1500, elevM + 2400);
+      const tMid = -Math.max(6.0, (zMid - zFrzSynth) * aboveLapsePerM);
+      nodes.push({
+        zM: zMid,
+        tempC: tMid,
+        rhPct: clamp(rhAtFrz, 55, 95),
+        twC: wetBulbStullC(tMid, clamp(rhAtFrz, 55, 95))
+      });
+    } else {
+      const zMid = baseAnchorZ + 1800;
+      const tMid = baseAnchorTempC - 1800 * aboveLapsePerM;
+      nodes.push({
+        zM: zMid,
+        tempC: tMid,
+        rhPct: clamp(baseAnchorRh, 45, 95),
+        twC: wetBulbStullC(tMid, clamp(baseAnchorRh, 45, 95))
       });
     }
   }
 
-  // Fallback synthetic moist-hydrostatic column when pressure-level soundings aren't available (e.g. >168h)
-  if (nodes.length < 3) {
-    let zFrz: number;
-    if (input.freezingLevelM !== null && Number.isFinite(input.freezingLevelM)) {
-      zFrz = input.freezingLevelM;
-      if (input.surfaceTempC > 0.15 && zFrz <= elevM) {
-        zFrz = elevM + input.surfaceTempC / lapsePerM;
-      }
-    } else if (elevM < 1420 && input.temp850hPa !== null && Number.isFinite(input.temp850hPa)) {
-      zFrz = 1460 + input.temp850hPa / lapsePerM;
-      if (input.surfaceTempC > 0.15 && zFrz <= elevM) {
-        zFrz = elevM + input.surfaceTempC / lapsePerM;
-      }
-    } else {
-      zFrz = elevM + input.surfaceTempC / lapsePerM;
-    }
-
-    const dryTwDepressionM = Math.max(0, (input.surfaceTempC - twSfc) / lapsePerM);
-    const wetBulbZeroRaw = Math.max(0, zFrz - dryTwDepressionM - heavyDiabaticDropM * 0.45);
-
-    let meJkg = 0;
-    if (wetBulbZeroRaw > elevM && twSfc > 0) {
-      const dzWarm = wetBulbZeroRaw - elevM;
-      meJkg = (G0 * (0.5 * twSfc) * dzWarm) / 273.15;
-    }
-    const diabaticMeCredit = heavyDiabaticDropM * 0.032;
-    meJkg = Math.max(0, meJkg - diabaticMeCredit);
-
-    const lapseTw = clamp(lapsePerM * 0.86, 0.0042, 0.0078);
-    const survivalDropM =
-      Math.sqrt((7.5 * 273.15 * 2) / (G0 * lapseTw)) + heavyDiabaticDropM * 0.55;
-    let snowLineM = Math.max(0, Math.round(wetBulbZeroRaw - survivalDropM));
-
-    let columnPhase: BourgouinSnowLineResult["columnPhase"];
-    let iceFrac: number;
-    if (meJkg <= 5.6 && twSfc <= 1.25) {
-      columnPhase = "snow";
-      iceFrac = twSfc <= -0.15 ? 1 : clamp(1 - meJkg / 18, 0.76, 1);
-    } else if (meJkg <= 13.8 && twSfc <= 1.75) {
-      columnPhase = "sleet";
-      iceFrac = clamp(1 - (meJkg - 4.2) / 10.5, 0.14, 0.75);
-    } else {
-      columnPhase = "rain";
-      iceFrac = 0;
-    }
-
-    // Faz <-> Kar Sınırı Rakımı Fiziksel Kilit Sözleşmesi
-    if (columnPhase === "rain") {
-      const rainFloorM = Math.max(
-        elevM + 60,
-        Math.min(
-          Math.max(elevM + 60, Math.round(wetBulbZeroRaw)),
-          elevM + Math.max(60, Math.round(Math.max(0, twSfc - 1.35) * 140))
-        )
-      );
-      snowLineM = Math.max(snowLineM, rainFloorM);
-    } else if (columnPhase === "sleet") {
-      snowLineM = Math.max(snowLineM, Math.round(elevM));
-    } else if (columnPhase === "snow") {
-      snowLineM = Math.min(snowLineM, Math.round(elevM));
-    }
-
-    return {
-      snowLineElevationM: Math.max(0, Math.round(snowLineM)),
-      wetBulbZeroM: Math.max(0, Math.round(wetBulbZeroRaw)),
-      meltingEnergyJkg: Number(meJkg.toFixed(1)),
-      refreezeEnergyJkg: 0,
-      iceSurvivalFraction: Number(iceFrac.toFixed(3)),
-      columnPhase
-    };
-  }
-
-  // Full multi-layer sounding integration from top of troposphere (`~5500 m`) down to surface!
-  const topZ = Math.min(6000, nodes[nodes.length - 1].zM);
-  const stepM = 25;
-  const gridAsc: Array<{ zM: number; twC: number }> = [];
-
-  let segIdx = 0;
-  for (let z = elevM; z <= topZ; z += stepM) {
-    while (segIdx < nodes.length - 2 && nodes[segIdx + 1].zM < z) {
-      segIdx++;
-    }
-    const n0 = nodes[segIdx];
-    const n1 = nodes[Math.min(nodes.length - 1, segIdx + 1)];
-    const span = Math.max(1, n1.zM - n0.zM);
-    const frac = clamp((z - n0.zM) / span, 0, 1);
-    const twInterp = n0.twC + (n1.twC - n0.twC) * frac;
-    gridAsc.push({ zM: z, twC: twInterp });
-  }
-
+  // Exact analytical piecewise-linear top-down integration of A^+ (melting) and A^- (refreezing)
   let positiveMeJkg = 0;
   let negativeRefreezeJkg = 0;
-  let wetBulbZeroM = gridAsc[gridAsc.length - 1].twC <= 0 ? 0 : topZ;
-  let foundWb0 = false;
-  let snowLineM = 0;
-  let foundSnowLine = false;
+  let foundT0Above = false;
+  let zFrzAbove = nodes[nodes.length - 1].tempC > 0
+    ? nodes[nodes.length - 1].zM + nodes[nodes.length - 1].tempC / 0.006
+    : elevM;
+  let foundWb0Above = false;
+  let zWb0Above = nodes[nodes.length - 1].twC > 0
+    ? nodes[nodes.length - 1].zM + nodes[nodes.length - 1].twC / 0.0055
+    : elevM;
 
-  const diabaticCreditJkg = heavyDiabaticDropM * 0.034;
+  const warmSegments: WarmMeltingSegment[] = [];
 
-  for (let k = gridAsc.length - 1; k >= 1; k--) {
-    const hi = gridAsc[k];
-    const lo = gridAsc[k - 1];
+  for (let i = nodes.length - 2; i >= 0; i--) {
+    const lo = nodes[i];
+    const hi = nodes[i + 1];
     const dz = hi.zM - lo.zM;
-    const meanTw = 0.5 * (hi.twC + lo.twC);
+    if (dz <= 0) continue;
 
-    if (!foundWb0 && hi.twC <= 0 && lo.twC > 0) {
-      const frac0 = (0 - lo.twC) / (hi.twC - lo.twC);
-      wetBulbZeroM = lo.zM + frac0 * dz;
-      foundWb0 = true;
+    if (!foundT0Above && hi.tempC <= 0 && lo.tempC > 0) {
+      const fracT0 = lo.tempC / (lo.tempC - hi.tempC);
+      zFrzAbove = lo.zM + fracT0 * dz;
+      foundT0Above = true;
     }
 
-    if (meanTw > 0) {
-      positiveMeJkg += (G0 * meanTw * dz) / 273.15;
-    } else if (positiveMeJkg > 2.0 && meanTw < 0) {
-      negativeRefreezeJkg += (G0 * meanTw * dz) / 273.15;
+    if (!foundWb0Above && hi.twC <= 0 && lo.twC > 0) {
+      const fracWb0 = lo.twC / (lo.twC - hi.twC);
+      zWb0Above = lo.zM + fracWb0 * dz;
+      foundWb0Above = true;
     }
 
-    const effMeAtLo = Math.max(0, positiveMeJkg - diabaticCreditJkg);
-    if (!foundSnowLine && effMeAtLo >= 7.5) {
-      snowLineM = lo.zM;
-      foundSnowLine = true;
+    if (hi.twC >= 0 && lo.twC >= 0 && hi.twC + lo.twC > 0) {
+      const dMe = (G0 * 0.5 * (hi.twC + lo.twC) * dz) / 273.15;
+      warmSegments.push({
+        zTop: hi.zM,
+        zBot: lo.zM,
+        twTop: hi.twC,
+        twBot: lo.twC,
+        meAtTop: positiveMeJkg,
+        meAtBot: positiveMeJkg + dMe
+      });
+      positiveMeJkg += dMe;
+    } else if (hi.twC < 0 && lo.twC > 0) {
+      const zCross = lo.zM + dz * (lo.twC / (lo.twC - hi.twC));
+      const dzCold = Math.max(0, hi.zM - zCross);
+      const dzWarm = Math.max(0, zCross - lo.zM);
+      if (positiveMeJkg > 2.0 && dzCold > 0) {
+        negativeRefreezeJkg += (G0 * 0.5 * hi.twC * dzCold) / 273.15;
+      }
+      if (dzWarm > 0) {
+        const dMe = (G0 * 0.5 * lo.twC * dzWarm) / 273.15;
+        warmSegments.push({
+          zTop: zCross,
+          zBot: lo.zM,
+          twTop: 0,
+          twBot: lo.twC,
+          meAtTop: positiveMeJkg,
+          meAtBot: positiveMeJkg + dMe
+        });
+        positiveMeJkg += dMe;
+      }
+    } else if (hi.twC > 0 && lo.twC <= 0) {
+      const zCross = lo.zM + dz * (-lo.twC / (hi.twC - lo.twC));
+      const dzWarm = Math.max(0, hi.zM - zCross);
+      const dzCold = Math.max(0, zCross - lo.zM);
+      if (dzWarm > 0) {
+        const dMe = (G0 * 0.5 * hi.twC * dzWarm) / 273.15;
+        warmSegments.push({
+          zTop: hi.zM,
+          zBot: zCross,
+          twTop: hi.twC,
+          twBot: 0,
+          meAtTop: positiveMeJkg,
+          meAtBot: positiveMeJkg + dMe
+        });
+        positiveMeJkg += dMe;
+      }
+      if (positiveMeJkg > 2.0 && lo.twC < 0 && dzCold > 0) {
+        negativeRefreezeJkg += (G0 * 0.5 * lo.twC * dzCold) / 273.15;
+      }
+    } else if (positiveMeJkg > 2.0 && hi.twC + lo.twC < 0) {
+      negativeRefreezeJkg += (G0 * 0.5 * (hi.twC + lo.twC) * dz) / 273.15;
     }
   }
 
-  if (!foundWb0) {
-    wetBulbZeroM =
-      gridAsc[0].twC <= 0
-        ? Math.max(0, elevM - Math.abs(gridAsc[0].twC) / 0.0055)
-        : topZ;
-  }
   const finalMeJkg = Math.max(0, positiveMeJkg - diabaticCreditJkg);
-  if (!foundSnowLine) {
-    if (twSfc <= 0) {
-      const extraMarginM = Math.max(
-        0,
-        ((7.5 - finalMeJkg) * 273.15) / (G0 * 1.1) + Math.abs(twSfc) * 145
-      );
-      snowLineM = Math.max(0, elevM - extraMarginM);
-    } else {
-      const remJ = Math.max(0, 7.5 - finalMeJkg);
-      const dropBelowSurfaceM = Math.sqrt((remJ * 273.15 * 2) / (G0 * 0.0055));
-      snowLineM = Math.max(0, elevM - dropBelowSurfaceM);
-    }
-  }
 
   let columnPhase: BourgouinSnowLineResult["columnPhase"] = "snow";
   let iceSurvival = 1;
@@ -328,7 +559,8 @@ export function solveBourgouinSnowLine(
     iceSurvival = 0.35;
   } else if (finalMeJkg <= 5.6 && twSfc <= 1.25) {
     columnPhase = "snow";
-    iceSurvival = clamp(1 - finalMeJkg / 18, 0.76, 1);
+    iceSurvival =
+      twSfc <= -0.15 && finalMeJkg === 0 ? 1 : clamp(1 - finalMeJkg / 18, 0.76, 1);
   } else if (finalMeJkg <= 13.8 && twSfc <= 1.75) {
     columnPhase = "sleet";
     iceSurvival = clamp(1 - (finalMeJkg - 4.2) / 10.5, 0.12, 0.75);
@@ -337,27 +569,163 @@ export function solveBourgouinSnowLine(
     iceSurvival = 0;
   }
 
-  // Faz <-> Kar Sınırı Rakımı Fiziksel Kilit Sözleşmesi:
-  // İstasyon rakımında (elevM) saf yağmur varken saf kar sınırı istasyonun altında olamaz;
-  // istasyon rakımında saf kar varken kar sınırı istasyonun üstünde olamaz.
-  if (columnPhase === "rain") {
-    const rainFloorM = Math.max(
-      elevM + 60,
-      Math.min(
-        Math.max(elevM + 60, Math.round(wetBulbZeroM)),
-        elevM + Math.max(60, Math.round(Math.max(0, twSfc - 1.35) * 140))
-      )
+  let resolvedFrzFloatM: number;
+  let resolvedWb0FloatM: number;
+  let resolvedSnowFloatM: number;
+
+  if (twSfc > 0) {
+    // 1b. Surface Tw > 0: solve exact analytical quadratic A^+(z) <= 13.2 J/kg inside [stationElevM, z_{Tw=0}]
+    const rawZFrz = foundT0Above
+      ? zFrzAbove
+      : input.freezingLevelM !== null &&
+          Number.isFinite(input.freezingLevelM) &&
+          input.freezingLevelM > elevM + 10
+        ? input.freezingLevelM
+        : elevM + input.surfaceTempC / aboveLapsePerM;
+
+    resolvedFrzFloatM = Math.max(elevM, rawZFrz);
+
+    const rawWb0 = foundWb0Above ? zWb0Above : resolvedFrzFloatM;
+    const minRainWb0Floor =
+      columnPhase === "rain"
+        ? Math.min(resolvedFrzFloatM, elevM + Math.min(60, Math.max(15, resolvedFrzFloatM - elevM)))
+        : elevM;
+    resolvedWb0FloatM = clamp(
+      rawWb0 - heavyDiabaticDropM * 0.45,
+      minRainWb0Floor,
+      resolvedFrzFloatM
     );
-    snowLineM = Math.max(snowLineM, rainFloorM);
-  } else if (columnPhase === "sleet") {
-    snowLineM = Math.max(snowLineM, elevM);
-  } else if (columnPhase === "snow") {
-    snowLineM = Math.min(snowLineM, elevM);
+
+    if (positiveMeJkg >= 13.2 + diabaticCreditJkg) {
+      const zAnalytic = solveAnalyticalWarmLayerHeight(
+        warmSegments,
+        13.2 + diabaticCreditJkg,
+        elevM,
+        resolvedWb0FloatM
+      );
+      resolvedSnowFloatM = zAnalytic - heavyDiabaticDropM * 0.42;
+    } else if (columnPhase === "snow") {
+      resolvedSnowFloatM = elevM;
+    } else if (columnPhase === "sleet") {
+      // `A^+(stationElevM) < 13.2 J/kg` inside sleet transition: A^+(z) <= 13.2 J/kg holds down to stationElevM
+      resolvedSnowFloatM =
+        twSfc > 1.45
+          ? solveWetBulbHeightInColumn(nodes, 1.35, elevM, resolvedWb0FloatM)
+          : elevM;
+    } else {
+      // Shallow warm rain layer (`twSfc > 1.75` while `finalMeJkg < 13.2`): transition where Tw(z) <= 1.25°C
+      const zAtTw125 = solveWetBulbHeightInColumn(nodes, 1.25, elevM, resolvedWb0FloatM);
+      resolvedSnowFloatM = Math.max(minRainWb0Floor, zAtTw125);
+    }
+
+    if (columnPhase === "rain") {
+      const rainFloorM = Math.min(
+        resolvedWb0FloatM,
+        Math.max(
+          minRainWb0Floor,
+          elevM + Math.min(60, Math.round(Math.max(15, (twSfc - 1.35) * 110)))
+        )
+      );
+      resolvedSnowFloatM = clamp(Math.max(resolvedSnowFloatM, rainFloorM), elevM, resolvedWb0FloatM);
+    } else if (columnPhase === "sleet") {
+      resolvedSnowFloatM = clamp(resolvedSnowFloatM, elevM, resolvedWb0FloatM);
+    } else {
+      resolvedSnowFloatM = elevM;
+    }
+  } else if (positiveMeJkg > 2.0 && foundWb0Above) {
+    // Elevated warm nose above a sub-freezing surface cold wedge (FZRA / ice pellets)
+    const rawZFrz = foundT0Above ? zFrzAbove : zWb0Above;
+    resolvedFrzFloatM =
+      input.freezingLevelM !== null &&
+      Number.isFinite(input.freezingLevelM) &&
+      input.freezingLevelM >= elevM
+        ? Math.min(rawZFrz, Math.max(elevM, input.freezingLevelM))
+        : Math.max(elevM, rawZFrz);
+
+    resolvedWb0FloatM = clamp(
+      zWb0Above - heavyDiabaticDropM * 0.35,
+      elevM,
+      resolvedFrzFloatM
+    );
+    const targetNoseMe =
+      finalMeJkg >= 13.2
+        ? 13.2 + diabaticCreditJkg
+        : Math.min(positiveMeJkg, 5.6 + diabaticCreditJkg);
+    const zNoseSnow = solveAnalyticalWarmLayerHeight(
+      warmSegments,
+      targetNoseMe,
+      0,
+      resolvedWb0FloatM
+    );
+    resolvedSnowFloatM = clamp(zNoseSnow - heavyDiabaticDropM * 0.35, 0, resolvedWb0FloatM);
+  } else {
+    // 1c. Surface Tw <= 0 with sub-freezing column: extrapolate into sub-station valley using
+    // bounded valley / cold-pool gradient Gamma_sub = clamp(Gamma_col, 4.5, 6.0) K/km
+    // and analytic Bourgouin 13.2 J/kg Skew-T melting thickness (180..260 m below z_{Tw=0}).
+    const effTempForSub =
+      hasShallowSurfaceInversion && nodes.length >= 2 && nodes[1].zM - elevM <= 350
+        ? Math.min(0, 0.55 * input.surfaceTempC + 0.45 * Math.min(0, nodes[1].tempC))
+        : input.surfaceTempC;
+    const effTwForSub =
+      hasShallowSurfaceInversion && nodes.length >= 2 && nodes[1].zM - elevM <= 350
+        ? Math.min(effTempForSub, 0.55 * twSfc + 0.45 * Math.min(0, nodes[1].twC))
+        : twSfc;
+
+    if (input.surfaceTempC > 0) {
+      // Evaporative dry snow (`T_sfc > 0` while `Tw_sfc <= 0`)
+      const rawAboveFrz = foundT0Above
+        ? zFrzAbove
+        : input.freezingLevelM !== null &&
+            Number.isFinite(input.freezingLevelM) &&
+            input.freezingLevelM >= elevM
+          ? input.freezingLevelM
+          : elevM + input.surfaceTempC / aboveLapsePerM;
+      resolvedFrzFloatM = Math.max(elevM, rawAboveFrz);
+    } else {
+      const zFrzSub = Math.max(0, elevM + effTempForSub / gammaSubPerM);
+      if (
+        input.freezingLevelM !== null &&
+        Number.isFinite(input.freezingLevelM) &&
+        input.freezingLevelM > 0 &&
+        input.freezingLevelM <= elevM &&
+        Math.abs(input.freezingLevelM - zFrzSub) <= 180
+      ) {
+        resolvedFrzFloatM = input.freezingLevelM;
+      } else {
+        resolvedFrzFloatM = zFrzSub;
+      }
+    }
+
+    const zWb0Sub = Math.max(
+      0,
+      elevM + effTwForSub / gammaSubPerM - heavyDiabaticDropM * 0.35
+    );
+    resolvedWb0FloatM = clamp(zWb0Sub, 0, Math.min(elevM, resolvedFrzFloatM));
+
+    const analyticMeltThicknessM = Math.sqrt(
+      (2 * 13.2) / (BOURGOUIN_SKEWT_COEFF * gammaSubPerM)
+    );
+    const inversionMeltDamp = hasShallowSurfaceInversion ? 0.9 : 1.0;
+    const deltaZMeltM =
+      clamp(analyticMeltThicknessM * inversionMeltDamp, 180, 260) +
+      heavyDiabaticDropM * 0.45;
+
+    resolvedSnowFloatM = clamp(
+      Math.max(0, resolvedWb0FloatM - deltaZMeltM),
+      0,
+      Math.min(elevM, resolvedWb0FloatM)
+    );
   }
 
+  // Enforce strict thermodynamic ordering: 0 <= snowLineElevationM <= wetBulbZeroM <= freezingLevelM
+  const outFreezingLevelM = Math.max(0, Math.round(resolvedFrzFloatM));
+  const outWetBulbZeroM = clamp(Math.round(resolvedWb0FloatM), 0, outFreezingLevelM);
+  const outSnowLineM = clamp(Math.round(resolvedSnowFloatM), 0, outWetBulbZeroM);
+
   return {
-    snowLineElevationM: Math.max(0, Math.round(snowLineM)),
-    wetBulbZeroM: Math.max(0, Math.round(wetBulbZeroM)),
+    snowLineElevationM: outSnowLineM,
+    wetBulbZeroM: outWetBulbZeroM,
+    freezingLevelM: outFreezingLevelM,
     meltingEnergyJkg: Number(finalMeJkg.toFixed(1)),
     refreezeEnergyJkg: Number(negativeRefreezeJkg.toFixed(1)),
     iceSurvivalFraction: Number(iceSurvival.toFixed(3)),
@@ -415,8 +783,13 @@ export function computeDynamicSnowLiquidRatio(
   let dgzRhIceMax = 0;
   let hasSoundingDgz = false;
 
-  if (input.levels && input.levels.length >= 2) {
-    for (const lv of input.levels) {
+  const filteredLevels = filterAboveSurfaceSoundingLevels(
+    input.levels,
+    input.elevationM ?? 0
+  );
+
+  if (filteredLevels.length >= 2) {
+    for (const lv of filteredLevels) {
       if (lv.pressure >= 500 && Number.isFinite(lv.temperature)) {
         tMaxColC = Math.max(tMaxColC, lv.temperature);
       }
@@ -459,8 +832,13 @@ export function computeDynamicSnowLiquidRatio(
   const dgzBoostActive =
     dgzRhIceMax >= 96 ||
     (!hasSoundingDgz &&
+      (input.elevationM ?? 0) < 1420 &&
       (input.temp850hPa ?? 5) <= -7.5 &&
-      input.surfaceTempC <= -0.5);
+      input.surfaceTempC <= -0.5) ||
+    (!hasSoundingDgz &&
+      (input.elevationM ?? 0) >= 1420 &&
+      (input.temp700hPa ?? 5) <= -12.0 &&
+      input.surfaceTempC <= -1.0);
   if (dgzBoostActive && input.surfaceWetBulbC <= 0.2) {
     const dgzMult = dgzRhIceMax >= 108 ? 1.26 : 1.15;
     slr *= dgzMult;
@@ -567,11 +945,24 @@ function makeDefaultWaterBody(
   };
 }
 
+function withLocalSampleCoord(
+  base: WaterBodySpec,
+  lat: number,
+  lon: number,
+  idSuffix?: string
+): WaterBodySpec {
+  return {
+    ...base,
+    id: idSuffix ? `${base.id}_${idSuffix}` : base.id,
+    sampleCoord: { lat, lon }
+  };
+}
+
 const WB_WEST_BLACK_SEA = makeDefaultWaterBody({
   id: "WEST_BLACK_SEA",
   labelTr: "Batı ve Orta Karadeniz",
   kind: "open_sea",
-  sampleCoord: { lat: 41.85, lon: 31.8 },
+  sampleCoord: { lat: 41.52, lon: 31.78 },
   surfaceElevationM: 0,
   freezingPointC: -1.0,
   monthlyWaterTempNormalsC: [8.8, 7.9, 8.4, 11.2, 15.8, 21.0, 24.4, 25.2, 22.4, 18.2, 14.1, 10.8],
@@ -586,7 +977,7 @@ const WB_THRACE_BLACK_SEA = makeDefaultWaterBody({
   id: "THRACE_BLACK_SEA",
   labelTr: "Trakya Karadeniz Kıyısı (İğneada)",
   kind: "open_sea",
-  sampleCoord: { lat: 41.88, lon: 28.15 },
+  sampleCoord: { lat: 41.88, lon: 28.05 },
   surfaceElevationM: 0,
   freezingPointC: -1.0,
   monthlyWaterTempNormalsC: [8.6, 7.8, 8.3, 11.0, 15.6, 20.8, 24.2, 25.0, 22.0, 17.8, 13.8, 10.5],
@@ -601,7 +992,7 @@ const WB_EAST_BLACK_SEA = makeDefaultWaterBody({
   id: "EAST_BLACK_SEA",
   labelTr: "Doğu Karadeniz Havzası",
   kind: "open_sea",
-  sampleCoord: { lat: 41.55, lon: 39.6 },
+  sampleCoord: { lat: 41.12, lon: 39.72 },
   surfaceElevationM: 0,
   freezingPointC: -1.0,
   monthlyWaterTempNormalsC: [9.8, 8.9, 9.3, 11.8, 16.2, 21.4, 25.0, 26.1, 23.4, 19.4, 15.2, 11.8],
@@ -619,7 +1010,7 @@ const WB_SOUTH_EAST_MARMARA = makeDefaultWaterBody({
   sampleCoord: { lat: 40.62, lon: 28.85 },
   surfaceElevationM: 0,
   freezingPointC: -1.2,
-  monthlyWaterTempNormalsC: [9.6, 8.8, 9.4, 12.2, 16.8, 21.6, 24.4, 24.8, 21.8, 17.8, 14.0, 11.2],
+  monthlyWaterTempNormalsC: [9.6, 8.8, 9.4, 12.2, 16.8, 21.6, 24.4, 24.8, 21.8, 17.8, 13.8, 11.2],
   onshoreWindSectorDeg: { fromDeg: 285, toDeg: 65 },
   effectiveFetchKm: 75,
   convectiveInstabilityUpperHpa: 850,
@@ -631,7 +1022,7 @@ const WB_NORTH_MARMARA_TEKIRDAG = makeDefaultWaterBody({
   id: "NORTH_MARMARA",
   labelTr: "Kuzey Marmara & Karadeniz Koridoru",
   kind: "inland_sea",
-  sampleCoord: { lat: 40.88, lon: 27.65 },
+  sampleCoord: { lat: 40.92, lon: 27.55 },
   surfaceElevationM: 0,
   freezingPointC: -1.2,
   monthlyWaterTempNormalsC: [9.4, 8.6, 9.2, 12.0, 16.6, 21.4, 24.2, 24.6, 21.6, 17.6, 13.8, 11.0],
@@ -646,7 +1037,7 @@ const WB_NORTH_AEGEAN = makeDefaultWaterBody({
   id: "NORTH_AEGEAN",
   labelTr: "Kuzey Ege & Çanakkale Boğazı",
   kind: "open_sea",
-  sampleCoord: { lat: 39.85, lon: 25.85 },
+  sampleCoord: { lat: 40.05, lon: 26.2 },
   surfaceElevationM: 0,
   freezingPointC: -1.9,
   monthlyWaterTempNormalsC: [12.2, 11.6, 12.1, 14.2, 17.8, 21.8, 24.2, 24.6, 22.2, 18.8, 15.6, 13.4],
@@ -661,7 +1052,7 @@ const WB_LAKE_VAN_EAST = makeDefaultWaterBody({
   id: "LAKE_VAN_EAST",
   labelTr: "Van Gölü (1648 m Sodalı Su Kütlesi)",
   kind: "alkaline_lake",
-  sampleCoord: { lat: 38.62, lon: 42.9 },
+  sampleCoord: { lat: 38.56, lon: 43.22 },
   surfaceElevationM: 1648,
   freezingPointC: -1.2,
   monthlyWaterTempNormalsC: [3.8, 3.4, 4.6, 7.8, 12.6, 17.5, 21.4, 22.3, 19.2, 14.8, 9.9, 5.8],
@@ -676,7 +1067,7 @@ const WB_LAKE_VAN_WEST = makeDefaultWaterBody({
   id: "LAKE_VAN_WEST",
   labelTr: "Van Gölü Batı Havzası (Tatvan – Ahlat)",
   kind: "alkaline_lake",
-  sampleCoord: { lat: 38.62, lon: 42.9 },
+  sampleCoord: { lat: 38.56, lon: 42.45 },
   surfaceElevationM: 1648,
   freezingPointC: -1.2,
   monthlyWaterTempNormalsC: [3.8, 3.4, 4.6, 7.8, 12.6, 17.5, 21.4, 22.3, 19.2, 14.8, 9.9, 5.8],
@@ -690,25 +1081,31 @@ const WB_LAKE_VAN_WEST = makeDefaultWaterBody({
 export const DEFAULT_PROVINCE_WATER_BODIES: Readonly<
   Partial<Record<TrProvinceCode, readonly WaterBodySpec[]>>
 > = Object.freeze({
-  "TR-34": [WB_WEST_BLACK_SEA],
-  "TR-41": [WB_WEST_BLACK_SEA],
-  "TR-54": [WB_WEST_BLACK_SEA],
-  "TR-81": [WB_WEST_BLACK_SEA],
-  "TR-67": [WB_WEST_BLACK_SEA],
-  "TR-74": [WB_WEST_BLACK_SEA],
-  "TR-37": [WB_WEST_BLACK_SEA],
-  "TR-57": [WB_WEST_BLACK_SEA],
-  "TR-55": [WB_EAST_BLACK_SEA],
-  "TR-52": [WB_EAST_BLACK_SEA],
-  "TR-28": [WB_EAST_BLACK_SEA],
-  "TR-61": [WB_EAST_BLACK_SEA],
-  "TR-53": [WB_EAST_BLACK_SEA],
-  "TR-08": [WB_EAST_BLACK_SEA],
+  "TR-34": [withLocalSampleCoord(WB_WEST_BLACK_SEA, 41.24, 29.02, "34")],
+  "TR-41": [withLocalSampleCoord(WB_WEST_BLACK_SEA, 41.15, 30.15, "41")],
+  "TR-54": [withLocalSampleCoord(WB_WEST_BLACK_SEA, 41.12, 30.65, "54")],
+  "TR-81": [withLocalSampleCoord(WB_WEST_BLACK_SEA, 41.1, 31.12, "81")],
+  "TR-67": [withLocalSampleCoord(WB_WEST_BLACK_SEA, 41.52, 31.78, "67")],
+  "TR-74": [withLocalSampleCoord(WB_WEST_BLACK_SEA, 41.76, 32.38, "74")],
+  "TR-37": [withLocalSampleCoord(WB_WEST_BLACK_SEA, 42.02, 33.76, "37")],
+  "TR-57": [withLocalSampleCoord(WB_WEST_BLACK_SEA, 42.06, 35.15, "57")],
+  "TR-55": [withLocalSampleCoord(WB_EAST_BLACK_SEA, 41.36, 36.36, "55")],
+  "TR-52": [withLocalSampleCoord(WB_EAST_BLACK_SEA, 41.04, 37.88, "52")],
+  "TR-28": [withLocalSampleCoord(WB_EAST_BLACK_SEA, 40.98, 38.39, "28")],
+  "TR-61": [withLocalSampleCoord(WB_EAST_BLACK_SEA, 41.08, 39.75, "61")],
+  "TR-53": [withLocalSampleCoord(WB_EAST_BLACK_SEA, 41.12, 40.53, "53")],
+  "TR-08": [withLocalSampleCoord(WB_EAST_BLACK_SEA, 41.42, 41.38, "08")],
   "TR-39": [WB_THRACE_BLACK_SEA],
   "TR-59": [WB_NORTH_MARMARA_TEKIRDAG],
-  "TR-10": [WB_SOUTH_EAST_MARMARA, WB_NORTH_AEGEAN],
-  "TR-77": [WB_SOUTH_EAST_MARMARA],
-  "TR-17": [WB_NORTH_AEGEAN, WB_SOUTH_EAST_MARMARA],
+  "TR-10": [
+    withLocalSampleCoord(WB_SOUTH_EAST_MARMARA, 40.42, 27.95, "10M"),
+    withLocalSampleCoord(WB_NORTH_AEGEAN, 39.56, 26.9, "10A")
+  ],
+  "TR-77": [withLocalSampleCoord(WB_SOUTH_EAST_MARMARA, 40.68, 29.27, "77")],
+  "TR-17": [
+    WB_NORTH_AEGEAN,
+    withLocalSampleCoord(WB_SOUTH_EAST_MARMARA, 40.42, 27.1, "17M")
+  ],
   "TR-65": [WB_LAKE_VAN_EAST],
   "TR-13": [WB_LAKE_VAN_WEST]
 });
@@ -727,25 +1124,47 @@ export interface EvaluateSeaEffectSnowInput {
   liveWaterTempC?: number | null;
   /** Backward-compatible alias for Marmara / live sea-surface temperature (°C) */
   marmaraSstC?: number | null;
-  /** Upper-level 700 hPa temperature (°C) for high-elevation lakes (`surfaceElevationM >= 1200`, e.g. Lake Van 1648 m) */
+  /** Upper-level 700 hPa temperature (°C) for high-elevation lakes/plateaus (`>= 1200..1300 m`, e.g. Lake Van 1648 m) */
   temp700hPa?: number | null;
   soundingLevels?: SoundingLevel[];
   elevationM?: number;
   lapseRateCPerKm?: number;
   month?: number;
+  /** Optional target sub-basin ID for `subBasinInfluenceWeights` barrier gating (`< 0.22` -> passive) */
+  subBasinId?: string | null;
+  /** Optional precomputed coastal/shoreline distance (km) */
+  coastalDistanceKm?: number | null;
+  /** Maximum inland DEK penetration reach (km); defaults to `60 km` */
+  maxDekReachKm?: number | null;
+  locationName?: string | null;
+  districtName?: string | null;
+  locationId?: string | null;
 }
 
-function resolveUpper700TempC(
-  params: EvaluateSeaEffectSnowInput,
-  lakeElevationM: number
+/**
+ * Resolves free-atmosphere `700 hPa` (~3010 m) temperature (°C) for high-altitude (`>= 1200..1300 m`)
+ * convective instability (`LST/SST - T700`), filtering out subterranean Shuell levels.
+ */
+export function resolveUpper700TempC(
+  params: Pick<
+    EvaluateSeaEffectSnowInput,
+    "temp700hPa" | "soundingLevels" | "elevationM" | "lapseRateCPerKm" | "surfaceTempC"
+  >,
+  lakeElevationM = 1648
 ): number {
   if (typeof params.temp700hPa === "number" && Number.isFinite(params.temp700hPa)) {
     return params.temp700hPa;
   }
-  if (params.soundingLevels && params.soundingLevels.length > 0) {
+  const refElevM =
+    typeof params.elevationM === "number" && Number.isFinite(params.elevationM)
+      ? Math.max(0, params.elevationM)
+      : Math.max(0, lakeElevationM);
+
+  const aboveLevels = filterAboveSurfaceSoundingLevels(params.soundingLevels, refElevM);
+  if (aboveLevels.length > 0) {
     let bestLv: SoundingLevel | null = null;
     let bestDiff = Infinity;
-    for (const lv of params.soundingLevels) {
+    for (const lv of aboveLevels) {
       const diff = Math.abs(lv.pressure - 700);
       if (diff <= 35 && Number.isFinite(lv.temperature) && diff < bestDiff) {
         bestDiff = diff;
@@ -756,14 +1175,14 @@ function resolveUpper700TempC(
       return bestLv.temperature;
     }
   }
-  const refElevM =
-    typeof params.elevationM === "number" && Number.isFinite(params.elevationM)
-      ? params.elevationM
-      : lakeElevationM;
+
   const lapsePerKm = clamp(params.lapseRateCPerKm ?? 6.4, 4.5, 9.5);
-  const dzTo700Km = Math.max(0.8, (3010 - refElevM) / 1000);
+  const dzTo700Km = Math.max(0.4, (3010 - refElevM) / 1000);
   return params.surfaceTempC - lapsePerKm * dzTo700Km;
 }
+
+const DEFAULT_MAX_DEK_REACH_KM = 60;
+const MIN_SUB_BASIN_DEK_WEIGHT = 0.22;
 
 export function evaluateSeaEffectSnow(
   params: EvaluateSeaEffectSnowInput
@@ -778,25 +1197,111 @@ export function evaluateSeaEffectSnow(
     windDirDeg
   } = params;
 
+  // 1. Explicit empty waterBodies (`[]`) strictly disables DEK across all provinces (including interior TR-16 districts)
+  if (params.waterBodies !== undefined && params.waterBodies.length === 0) {
+    return { status: "none", deltaTSst850C: null };
+  }
+
+  const reachLimitKm =
+    typeof params.maxDekReachKm === "number" &&
+    Number.isFinite(params.maxDekReachKm) &&
+    params.maxDekReachKm > 0
+      ? params.maxDekReachKm
+      : DEFAULT_MAX_DEK_REACH_KM;
+
   const resolvedProvince = resolveEffectiveSnowProvince(lat, lon, params.provinceCode);
   const rawLiveWaterTemp =
-    params.liveWaterTempC !== undefined && params.liveWaterTempC !== null && Number.isFinite(params.liveWaterTempC)
+    params.liveWaterTempC !== undefined &&
+    params.liveWaterTempC !== null &&
+    Number.isFinite(params.liveWaterTempC)
       ? params.liveWaterTempC
-      : seaSurfaceTempC !== undefined && seaSurfaceTempC !== null && Number.isFinite(seaSurfaceTempC)
+      : seaSurfaceTempC !== undefined &&
+          seaSurfaceTempC !== null &&
+          Number.isFinite(seaSurfaceTempC)
         ? seaSurfaceTempC
-        : params.marmaraSstC !== undefined && params.marmaraSstC !== null && Number.isFinite(params.marmaraSstC)
+        : params.marmaraSstC !== undefined &&
+            params.marmaraSstC !== null &&
+            Number.isFinite(params.marmaraSstC)
           ? params.marmaraSstC
           : null;
 
-  // Sealed bit-identical TR-16 Bursa Marmara SST / DEK path
+  // 2. TR-16 Bursa Marmara SST / DEK path:
+  //    - Canonical WMO 17116 (40.2308, 29.0133, 100 m) & Marmara-coupled inner districts stay 100% bit-identical.
+  //    - Barrier-behind Bursa districts (Orhaneli, İnegöl, Yenişehir, Keles, Büyükorhan, Harmancık, İznik)
+  //      or points beyond `maxDekReachKm` return `none` with zero fake Marmara DEK leakage.
   if (resolvedProvince === "TR-16" && params.waterBodies === undefined) {
+    const isCanon17116 = isCanonicalBursaWmoOrigin({
+      id: params.locationId ?? undefined,
+      name: params.locationName ?? undefined,
+      district: params.districtName ?? undefined,
+      lat,
+      lon,
+      elevation: params.elevationM
+    });
+
+    if (!isCanon17116) {
+      const bursaProfile = resolveBursaDistrictProfile({
+        id: params.locationId ?? undefined,
+        name: params.locationName ?? undefined,
+        district: params.districtName ?? undefined,
+        lat,
+        lon,
+        elevation: params.elevationM
+      });
+      if (!bursaProfile.waterBodies.includes("MARMARA_SEA")) {
+        return { status: "none", deltaTSst850C: null };
+      }
+      const marmaraDistKm =
+        typeof params.coastalDistanceKm === "number" &&
+        Number.isFinite(params.coastalDistanceKm) &&
+        params.coastalDistanceKm >= 0
+          ? params.coastalDistanceKm
+          : Math.min(
+              haversineDistanceKm(lat, lon, 40.42, 28.98),
+              haversineDistanceKm(lat, lon, 40.39, 28.42)
+            );
+      if (marmaraDistKm > reachLimitKm) {
+        return { status: "none", deltaTSst850C: null };
+      }
+    } else if (
+      typeof params.coastalDistanceKm === "number" &&
+      Number.isFinite(params.coastalDistanceKm) &&
+      params.coastalDistanceKm > reachLimitKm
+    ) {
+      return { status: "none", deltaTSst850C: null };
+    }
+
+    const targetElevTr16 =
+      typeof params.elevationM === "number" && Number.isFinite(params.elevationM)
+        ? params.elevationM
+        : 100;
+    const effSst = rawLiveWaterTemp !== null ? rawLiveWaterTemp : 10.5;
+    const normDir = ((windDirDeg % 360) + 360) % 360;
+    const isNortherlyFetch = normDir >= 305 || normDir <= 70;
+
+    if (targetElevTr16 >= 1300) {
+      const t700 = resolveUpper700TempC(params, 0);
+      const deltaT700 = Number((effSst - t700).toFixed(1));
+      if (!isNortherlyFetch || surfaceTempC > 4.5 || windSpeedKmh < 9 || deltaT700 < 18.0) {
+        return { status: "none", deltaTSst850C: deltaT700 };
+      }
+      if (
+        deltaT700 >= 22.5 &&
+        surfaceTempC <= 2.5 &&
+        (params.precipMmHr >= 0.25 || windSpeedKmh >= 18)
+      ) {
+        return { status: "heavy_dek", deltaTSst850C: deltaT700 };
+      }
+      if (deltaT700 >= 19.5 && surfaceTempC <= 3.5) {
+        return { status: "moderate_dek", deltaTSst850C: deltaT700 };
+      }
+      return { status: "watch", deltaTSst850C: deltaT700 };
+    }
+
     if (temp850hPa === null || !Number.isFinite(temp850hPa)) {
       return { status: "none", deltaTSst850C: null };
     }
-    const effSst = rawLiveWaterTemp !== null ? rawLiveWaterTemp : 10.5;
     const deltaT = Number((effSst - temp850hPa).toFixed(1));
-    const normDir = ((windDirDeg % 360) + 360) % 360;
-    const isNortherlyFetch = normDir >= 305 || normDir <= 70;
 
     if (!isNortherlyFetch || surfaceTempC > 4.5 || windSpeedKmh < 9 || deltaT < 11.5) {
       return { status: "none", deltaTSst850C: deltaT };
@@ -814,7 +1319,8 @@ export function evaluateSeaEffectSnow(
     return { status: "watch", deltaTSst850C: deltaT };
   }
 
-  // Other 80 provinces & GLOBAL: strictly gated on real waterBodies (`fetchKm >= 25` + onshore sector)
+  // 3. Other 80 provinces & GLOBAL: gated on real waterBodies, sub-basin barrier coupling,
+  //    coastal reach (`<= maxDekReachKm`), and high-elevation (`>= 1200 / 1300 m`) lake/700 hPa rules.
   const rawBodies: readonly WaterBodySpec[] =
     params.waterBodies !== undefined
       ? params.waterBodies
@@ -836,6 +1342,52 @@ export function evaluateSeaEffectSnow(
   let bestDeltaT: number | null = null;
 
   for (const wb of validBodies) {
+    // Gate A: Sub-basin barrier influence weight (`< 0.22` -> passive)
+    const weightEntries = Object.entries(wb.subBasinInfluenceWeights ?? {});
+    if (weightEntries.length > 0) {
+      if (params.subBasinId && params.subBasinId.trim().length > 0) {
+        const subW = wb.subBasinInfluenceWeights[params.subBasinId.trim()];
+        if (subW === undefined || subW < MIN_SUB_BASIN_DEK_WEIGHT) {
+          continue;
+        }
+      } else {
+        const maxPossibleWeight = weightEntries.reduce((m, [, w]) => Math.max(m, w), 0);
+        if (maxPossibleWeight < MIN_SUB_BASIN_DEK_WEIGHT) {
+          continue;
+        }
+      }
+    }
+
+    // Gate B: Coastal / sampleCoord reach (`> maxDekReachKm` -> passive)
+    const distToWaterKm =
+      typeof params.coastalDistanceKm === "number" &&
+      Number.isFinite(params.coastalDistanceKm) &&
+      params.coastalDistanceKm >= 0
+        ? params.coastalDistanceKm
+        : haversineDistanceKm(lat, lon, wb.sampleCoord.lat, wb.sampleCoord.lon);
+    if (distToWaterKm > reachLimitKm) {
+      continue;
+    }
+
+    // Gate C: High-elevation (`>= 1200 m`) lake & reservoir filter
+    const targetElevM =
+      typeof params.elevationM === "number" && Number.isFinite(params.elevationM)
+        ? params.elevationM
+        : wb.surfaceElevationM;
+    const isHighTerrainOrLake1200 =
+      wb.surfaceElevationM >= 1200 || targetElevM >= 1200;
+
+    if (isHighTerrainOrLake1200) {
+      // Never generate DEK over freshwater / dam reservoirs at `>= 1200 m`
+      if (wb.kind === "fresh_lake") {
+        continue;
+      }
+      // Only open_sea | inland_sea upslope or deep alkaline Lake Van (`fetch >= 80 km`) is allowed
+      if (wb.kind === "alkaline_lake" && wb.effectiveFetchKm < 80) {
+        continue;
+      }
+    }
+
     const effWaterTemp =
       rawLiveWaterTemp !== null
         ? rawLiveWaterTemp
@@ -844,6 +1396,10 @@ export function evaluateSeaEffectSnow(
     const isHighAltitudeLake =
       wb.surfaceElevationM >= 1200 ||
       (wb.surfaceElevationM >= 1000 && wb.convectiveInstabilityUpperHpa === 700);
+    const use700ForHighSeaSlope =
+      !isHighAltitudeLake &&
+      (wb.kind === "open_sea" || wb.kind === "inland_sea") &&
+      targetElevM >= 1300;
 
     let upperTempC: number;
     let watchThr: number;
@@ -851,11 +1407,20 @@ export function evaluateSeaEffectSnow(
     let heavyThr: number;
 
     if (isHighAltitudeLake) {
-      // High-altitude lake rule (e.g. Lake Van 1648 m where 850 hPa is underground): use LST - T700 >= 12°C
+      // High-altitude lake rule (e.g. Lake Van 1648 m where 850 hPa is underground): use 700 hPa instability
       upperTempC = resolveUpper700TempC(params, wb.surfaceElevationM);
-      watchThr = wb.kind === "alkaline_lake" ? Math.min(wb.dekWatchDeltaTC, 10.5) : wb.dekWatchDeltaTC;
-      modThr = Math.max(12.0, watchThr + 1.5);
+      watchThr =
+        wb.kind === "alkaline_lake"
+          ? Math.min(wb.dekWatchDeltaTC, 12.0)
+          : Math.max(18.0, wb.dekWatchDeltaTC);
+      modThr = Math.max(12.0, watchThr + 1.4);
       heavyThr = wb.dekHeavyDeltaTC;
+    } else if (use700ForHighSeaSlope) {
+      // High-elevation (`>= 1300 m`) coastal mountain slope above sea level: use 700 hPa (`SST - T700 >= 18°C`)
+      upperTempC = resolveUpper700TempC(params, wb.surfaceElevationM);
+      watchThr = Math.max(18.0, wb.dekWatchDeltaTC + 6.5);
+      modThr = Math.max(19.5, watchThr + 1.5);
+      heavyThr = Math.max(22.0, wb.dekHeavyDeltaTC + 6.0);
     } else {
       if (temp850hPa === null || !Number.isFinite(temp850hPa)) {
         continue;
@@ -987,6 +1552,10 @@ export interface SnowSimulationHourInput {
   lapseRateCPerKm?: number;
   /** Optional ensemble temperature members at this hour for exact snow probability */
   ensembleTempMembersC?: number[] | null;
+  /** Optional target sub-basin ID & coastal distance for DEK barrier gating */
+  subBasinId?: string | null;
+  coastalDistanceKm?: number | null;
+  maxDekReachKm?: number | null;
 }
 
 export interface SimulateSnowTimelineInput {
@@ -995,6 +1564,12 @@ export interface SimulateSnowTimelineInput {
   initialSnowpackCm?: number;
   provinceCode?: ProvinceCode | null;
   locationName?: string;
+  districtName?: string;
+  locationId?: string;
+  customBands?: readonly ElevationBandSpec[];
+  subBasinId?: string | null;
+  coastalDistanceKm?: number | null;
+  maxDekReachKm?: number | null;
   waterBodies?: readonly WaterBodySpec[];
   liveWaterTempC?: number | null;
   marmaraSstC?: number | null;
@@ -1003,6 +1578,7 @@ export interface SimulateSnowTimelineInput {
 export interface SimulatedSnowHourOutput {
   snowLineElevationM: number;
   wetBulbZeroM: number;
+  freezingLevelM?: number;
   meltingEnergyJkg: number;
   /** Refined active hydrometeor phase (`"none"` whenever `precipMmHr < 0.05`) */
   refinedPhase: PrecipPhase;
@@ -1329,12 +1905,88 @@ export interface ElevationBandSpec {
   isReferenceBand: boolean;
 }
 
+export interface BuildElevationBandOptions {
+  districtName?: string | null;
+  locationId?: string | null;
+  customBands?: readonly ElevationBandSpec[] | null;
+}
+
+const BURSA_HONEST_DISTRICT_REF_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  osmangazi: "Osmangazi (Etek · Ova)",
+  yildirim: "Yıldırım (Uludağ Etek)",
+  nilufer: "Nilüfer (Batı Ova)",
+  gursu: "Gürsu (Doğu Ova)",
+  kestel: "Kestel (Doğu Etek)",
+  cekirge: "Çekirge – İnkaya Yamaç",
+  mudanya: "Mudanya / Kıyı",
+  gemlik: "Gemlik Körfezi / Kıyı",
+  karacabey: "Karacabey Boğazı / Kıyı",
+  mustafakemalpasa: "Mustafakemalpaşa (Uluabat Ovası)",
+  iznik: "İznik Gölü Grabeni",
+  orhangazi: "Orhangazi (İznik Grabeni)",
+  yenisehir: "Yenişehir Havzası",
+  inegol: "İnegöl Havza Tabanı",
+  orhaneli: "Orhaneli (Güney Dağ Etek)",
+  keles: "Keles Yaylası",
+  buyukorhan: "Büyükorhan Platosu",
+  harmancik: "Harmancık Havzası",
+  uludag: "Uludağ Oteller / Zirve"
+});
+
+function sanitizeCustomBands(
+  customBands: readonly ElevationBandSpec[],
+  refElev: number,
+  relBoost: (zBand: number, isRef: boolean) => number
+): ElevationBandSpec[] {
+  const sorted = [...customBands].slice(0, 4).map((b) => ({
+    ...b,
+    elevationM: Math.max(0, Math.round(b.elevationM))
+  }));
+  let refIdx = sorted.findIndex((b) => b.isReferenceBand);
+  if (refIdx < 0) {
+    let bestDist = Infinity;
+    refIdx = 1;
+    for (let i = 0; i < sorted.length; i++) {
+      const d = Math.abs(sorted[i].elevationM - refElev);
+      if (d < bestDist) {
+        bestDist = d;
+        refIdx = i;
+      }
+    }
+  }
+  sorted[refIdx].elevationM = refElev;
+
+  for (let i = refIdx - 1; i >= 0; i--) {
+    const maxAllowed = Math.max(i, sorted[i + 1].elevationM - 1);
+    sorted[i].elevationM = clamp(sorted[i].elevationM, i, maxAllowed);
+  }
+  for (let i = refIdx + 1; i < sorted.length; i++) {
+    sorted[i].elevationM = Math.max(sorted[i - 1].elevationM + 1, sorted[i].elevationM);
+  }
+
+  return sorted.map((b, idx) => {
+    const isRef = idx === refIdx;
+    return {
+      id: b.id,
+      labelTr: b.labelTr,
+      elevationM: b.elevationM,
+      orographicBoost: isRef
+        ? 1.0
+        : Number.isFinite(b.orographicBoost) && b.orographicBoost > 0
+          ? Number(b.orographicBoost.toFixed(4))
+          : relBoost(b.elevationM, false),
+      isReferenceBand: isRef
+    };
+  });
+}
+
 export function buildElevationBandSpecs(
   lat: number,
   lon: number,
   cityElevationM: number,
   provinceCode?: ProvinceCode | null,
-  locationName?: string
+  locationName?: string,
+  options?: BuildElevationBandOptions
 ): ElevationBandSpec[] {
   const refElev = Number.isFinite(cityElevationM)
     ? Math.max(0, Math.round(cityElevationM))
@@ -1345,73 +1997,168 @@ export function buildElevationBandSpecs(
       ? 1.0
       : Number(clamp(computeOrographicWeight(zBand) / wRef, 0.55, 1.75).toFixed(4));
 
+  if (options?.customBands && options.customBands.length === 4) {
+    return sanitizeCustomBands(options.customBands, refElev, relBoost);
+  }
+
   const resolvedProvince = resolveEffectiveSnowProvince(lat, lon, provinceCode);
   if (resolvedProvince === "TR-16") {
-    const refSlot: "coast" | "center" | "foothill" | "summit" =
-      refElev < 55
-        ? "coast"
-        : refElev <= 360
-          ? "center"
-          : refElev <= 1150
-            ? "foothill"
-            : "summit";
+    const hasExplicitDistrictHint = Boolean(
+      (options?.districtName && options.districtName.trim().length > 0) ||
+        (options?.locationId &&
+          options.locationId.trim().length > 0 &&
+          options.locationId.trim().toLowerCase() !== "bursa-tr") ||
+        (locationName &&
+          locationName.trim().length > 0 &&
+          locationName.trim().toLocaleLowerCase("tr-TR") !== "bursa")
+    );
+    const isNearWmo17116Pin =
+      haversineDistanceKm(lat, lon, 40.2308, 29.0133) <= 3.5;
 
-    const coastElev = refSlot === "coast" ? refElev : 15;
-    const centerElev = refSlot === "center" ? refElev : 100;
-    const foothillElev = refSlot === "foothill" ? refElev : 550;
-    const summitElev = refSlot === "summit" ? refElev : 1850;
+    // 1. Canonical (40.2308, 29.0133, 100 m) & bare WMO-17116 pin queries: 100% bit-identical legacy contract
+    if (isNearWmo17116Pin && !hasExplicitDistrictHint) {
+      const refSlot: "coast" | "center" | "foothill" | "summit" =
+        refElev < 55
+          ? "coast"
+          : refElev <= 360
+            ? "center"
+            : refElev <= 1150
+              ? "foothill"
+              : "summit";
 
-    return [
-      {
-        id: "coast",
-        labelTr:
-          refSlot === "coast" && Math.abs(refElev - 15) > 20
-            ? "Seçili Kıyı Noktası"
-            : "Mudanya / Kıyı",
-        elevationM: coastElev,
-        orographicBoost: relBoost(coastElev, refSlot === "coast"),
-        isReferenceBand: refSlot === "coast"
-      },
-      {
-        id: "center",
-        labelTr:
-          refSlot === "center"
-            ? Math.abs(refElev - 100) <= 25
-              ? "Bursa Merkez (17116 · Ova)"
-              : "Seçili Bursa Noktası"
-            : "Bursa Merkez (17116 · Ova)",
-        elevationM: centerElev,
-        orographicBoost: relBoost(centerElev, refSlot === "center"),
-        isReferenceBand: refSlot === "center"
-      },
-      {
-        id: "foothill",
-        labelTr:
-          refSlot === "foothill" && Math.abs(refElev - 550) > 120
-            ? "Seçili Yamaç Noktası"
-            : "Çekirge – İnkaya Yamaç",
-        elevationM: foothillElev,
-        orographicBoost: relBoost(foothillElev, refSlot === "foothill"),
-        isReferenceBand: refSlot === "foothill"
-      },
-      {
-        id: "summit",
-        labelTr:
-          refSlot === "summit" && Math.abs(refElev - 1850) > 150
-            ? "Seçili Zirve Noktası"
-            : "Uludağ Oteller / Zirve",
-        elevationM: summitElev,
-        orographicBoost: relBoost(summitElev, refSlot === "summit"),
-        isReferenceBand: refSlot === "summit"
+      const coastElev = refSlot === "coast" ? refElev : 15;
+      const centerElev = refSlot === "center" ? refElev : 100;
+      const foothillElev = refSlot === "foothill" ? refElev : 550;
+      const summitElev = refSlot === "summit" ? refElev : 1850;
+
+      return [
+        {
+          id: "coast",
+          labelTr:
+            refSlot === "coast" && Math.abs(refElev - 15) > 20
+              ? "Seçili Kıyı Noktası"
+              : "Mudanya / Kıyı",
+          elevationM: coastElev,
+          orographicBoost: relBoost(coastElev, refSlot === "coast"),
+          isReferenceBand: refSlot === "coast"
+        },
+        {
+          id: "center",
+          labelTr:
+            refSlot === "center"
+              ? Math.abs(refElev - 100) <= 25
+                ? "Bursa Merkez (17116 · Ova)"
+                : "Seçili Bursa Noktası"
+              : "Bursa Merkez (17116 · Ova)",
+          elevationM: centerElev,
+          orographicBoost: relBoost(centerElev, refSlot === "center"),
+          isReferenceBand: refSlot === "center"
+        },
+        {
+          id: "foothill",
+          labelTr:
+            refSlot === "foothill" && Math.abs(refElev - 550) > 120
+              ? "Seçili Yamaç Noktası"
+              : "Çekirge – İnkaya Yamaç",
+          elevationM: foothillElev,
+          orographicBoost: relBoost(foothillElev, refSlot === "foothill"),
+          isReferenceBand: refSlot === "foothill"
+        },
+        {
+          id: "summit",
+          labelTr:
+            refSlot === "summit" && Math.abs(refElev - 1850) > 150
+              ? "Seçili Zirve Noktası"
+              : "Uludağ Oteller / Zirve",
+          elevationM: summitElev,
+          orographicBoost: relBoost(summitElev, refSlot === "summit"),
+          isReferenceBand: refSlot === "summit"
+        }
+      ];
+    }
+
+    // 2. Other 18 Bursa districts + Çekirge + Uludağ: sub-basin-accurate 4-band profile via `resolveBursaDistrictProfile`
+    const districtProfile = resolveBursaDistrictProfile({
+      id: options?.locationId ?? undefined,
+      name: locationName ?? undefined,
+      district: options?.districtName ?? undefined,
+      lat,
+      lon,
+      elevation: refElev
+    });
+
+    if (districtProfile.isCanonicalWmoCenter && refElev === 100) {
+      return [
+        {
+          id: "coast",
+          labelTr: "Mudanya / Kıyı",
+          elevationM: 15,
+          orographicBoost: relBoost(15, false),
+          isReferenceBand: false
+        },
+        {
+          id: "center",
+          labelTr: "Bursa Merkez (17116 · Ova)",
+          elevationM: 100,
+          orographicBoost: 1.0,
+          isReferenceBand: true
+        },
+        {
+          id: "foothill",
+          labelTr: "Çekirge – İnkaya Yamaç",
+          elevationM: 550,
+          orographicBoost: relBoost(550, false),
+          isReferenceBand: false
+        },
+        {
+          id: "summit",
+          labelTr: "Uludağ Oteller / Zirve",
+          elevationM: 1850,
+          orographicBoost: relBoost(1850, false),
+          isReferenceBand: false
+        }
+      ];
+    }
+
+    const explicitDisplayName =
+      options?.districtName?.trim() ||
+      (locationName &&
+      locationName.trim().length > 0 &&
+      locationName.trim().toLocaleLowerCase("tr-TR") !== "bursa"
+        ? locationName.trim()
+        : "");
+
+    return districtProfile.hypsoBands.map((b) => {
+      let labelTr = b.labelTr;
+      if (b.isReferenceBand) {
+        const mappedHonestLabel =
+          BURSA_HONEST_DISTRICT_REF_LABELS[districtProfile.districtKey];
+        if (mappedHonestLabel) {
+          labelTr =
+            Math.abs(b.elevationM - districtProfile.referenceElevationM) > 45 &&
+            explicitDisplayName.length > 0
+              ? `${explicitDisplayName} (${b.elevationM} m)`
+              : mappedHonestLabel;
+        } else if (explicitDisplayName.length > 0) {
+          labelTr = `${explicitDisplayName} (${b.elevationM} m)`;
+        }
       }
-    ];
+      return {
+        id: b.id,
+        labelTr,
+        elevationM: b.elevationM,
+        orographicBoost: b.isReferenceBand ? 1.0 : b.orographicBoost,
+        isReferenceBand: b.isReferenceBand
+      };
+    });
   }
 
   if (isTrProvinceCode(resolvedProvince)) {
     return resolveProvinceElevationBandSpecs({
       provinceCode: resolvedProvince,
       referenceElevationM: refElev,
-      locationName
+      locationName,
+      districtName: options?.districtName ?? undefined
     });
   }
 
@@ -1491,14 +2238,15 @@ export function buildElevationBandSpecs(
 /**
  * Computes falling snow liquid-water equivalent (`SWE_mm`), snow probability (`%`), active `refinedPhase`,
  * and thermodynamic `potentialPhase`. Enforces `PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM` (`0.05 mm`)
- * so `0.00 mm` dry hours NEVER produce phantom snow regardless of `rawModelSnowfallCm`.
+ * so `0.00 mm` dry hours NEVER produce phantom snow regardless of `rawModelSnowfallCm`, and zeroes out
+ * `airSnowProbPct` during dry clear frost hours (`precipMmHr < 0.05` AND `(precipProbPct ?? 0) < 15`).
  */
 export function diagnoseFallingSnowAtPoint(params: {
   tempC: number;
   rhPct: number;
   wetBulbC: number;
   precipMmHr: number;
-  precipProbPct: number;
+  precipProbPct?: number | null;
   rawModelSnowfallCm: number;
   bourgouin: BourgouinSnowLineResult;
   basePhase: PrecipPhase;
@@ -1528,6 +2276,11 @@ export function diagnoseFallingSnowAtPoint(params: {
     slr
   } = params;
 
+  const safePopPct =
+    precipProbPct !== undefined && precipProbPct !== null && Number.isFinite(precipProbPct)
+      ? clamp(precipProbPct, 0, 100)
+      : 0;
+
   let thermalSnowProb = 0;
   if (ensembleTempMembersC && ensembleTempMembersC.length >= 6) {
     const dewSpread = Math.max(0, tempC - wetBulbC);
@@ -1551,7 +2304,7 @@ export function diagnoseFallingSnowAtPoint(params: {
   }
 
   const airSnowProbPct = Math.round(
-    clamp((precipProbPct / 100) * thermalSnowProb * 100, 0, 99)
+    clamp((safePopPct / 100) * thermalSnowProb * 100, 0, 99)
   );
 
   // Diagnose thermodynamic potential phase of the column independent of wetness
@@ -1582,19 +2335,27 @@ export function diagnoseFallingSnowAtPoint(params: {
     potentialPhase = "rain";
   }
 
-  // PHANTOM SNOW BAN: strictly gate active snow/phase on PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM (0.05 mm)
+  // PHANTOM SNOW & DRY FROST SHIELD:
+  // 1) `precipMmHr < 0.05` strictly forces `refinedPhase = "none"` and `airSnowCm = 0`.
+  // 2) If `(precipProbPct ?? 0) < 15` as well (true dry clear/frost hour), `airSnowProbPct` MUST be `0`!
   if (
     !Number.isFinite(precipMmHr) ||
     precipMmHr < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM
   ) {
+    const dryAirSnowProbPct =
+      safePopPct < 15
+        ? 0
+        : potentialPhase === "hail"
+          ? Math.min(12, airSnowProbPct)
+          : airSnowProbPct;
+
     return {
       refinedPhase: "none",
       potentialPhase,
       airSnowSweMm: 0,
       airSnowCm: 0,
       liquidRainMm: 0,
-      airSnowProbPct:
-        potentialPhase === "hail" ? Math.min(12, airSnowProbPct) : airSnowProbPct
+      airSnowProbPct: dryAirSnowProbPct
     };
   }
 
@@ -1645,7 +2406,7 @@ export function diagnoseFallingSnowAtPoint(params: {
     airSnowProbPct: Math.max(
       airSnowProbPct,
       airSnowSweMm >= 0.08
-        ? Math.min(96, Math.round(precipProbPct * Math.max(0.55, snowFraction)))
+        ? Math.min(96, Math.round(safePopPct * Math.max(0.55, snowFraction)))
         : 0
     )
   };
@@ -1719,7 +2480,12 @@ export function simulateCoupledSnowTimeline(
     first.lon,
     first.elevationM,
     resolvedTimelineProvince,
-    params.locationName
+    params.locationName,
+    {
+      districtName: params.districtName,
+      locationId: params.locationId,
+      customBands: params.customBands
+    }
   );
 
   let initSoilT = clamp(first.temp2mC * 0.85 + 1.0, -6, 28);
@@ -1747,14 +2513,24 @@ export function simulateCoupledSnowTimeline(
     roadWetFilmMm: recentWetAntecedent ? 0.45 : 0
   };
 
+  const rawFirstLapseCPerKm =
+    typeof first.lapseRateCPerKm === "number" && Number.isFinite(first.lapseRateCPerKm)
+      ? first.lapseRateCPerKm
+      : 6.2;
   const lapseInitPerM = clamp(
-    (first.lapseRateCPerKm ?? 6.2) / 1000,
+    (rawFirstLapseCPerKm > 2.0 ? rawFirstLapseCPerKm : 6.2) / 1000,
     0.0045,
     0.0082
   );
+  const initPoolLapsePerM =
+    rawFirstLapseCPerKm <= 1.5
+      ? clamp(rawFirstLapseCPerKm / 1000, -0.005, 0.0015)
+      : lapseInitPerM;
   const bandStates: SurfaceThermalState[] = bandSpecs.map((b) => {
     const dz = b.elevationM - first.elevationM;
-    const dTemp = -dz * lapseInitPerM;
+    const dzPool = clamp(dz, -380, 380);
+    const dzFree = dz - dzPool;
+    const dTemp = -(dzPool * initPoolLapsePerM + dzFree * lapseInitPerM);
     return {
       soilTempC: clamp(initSoilT + dTemp * 0.9, -14, 30),
       roadTempC: clamp(initRoadT + dTemp * 0.9, -13, 34),
@@ -1862,11 +2638,19 @@ export function simulateCoupledSnowTimeline(
 
   for (let idx = 0; idx < hours.length; idx++) {
     const h = hours[idx];
-    const lapsePerM = clamp(
-      (h.lapseRateCPerKm ?? 6.2) / 1000,
+    const rawHourLapseCPerKm =
+      typeof h.lapseRateCPerKm === "number" && Number.isFinite(h.lapseRateCPerKm)
+        ? h.lapseRateCPerKm
+        : 6.2;
+    const freeAtmLapsePerM = clamp(
+      (rawHourLapseCPerKm > 2.0 ? rawHourLapseCPerKm : 6.0) / 1000,
       0.0042,
       0.0085
     );
+    const shallowPoolLapsePerM =
+      rawHourLapseCPerKm <= 1.5
+        ? clamp(rawHourLapseCPerKm / 1000, -0.005, 0.0015)
+        : freeAtmLapsePerM;
 
     const bourgouin = solveBourgouinSnowLine({
       elevationM: h.elevationM,
@@ -1875,6 +2659,7 @@ export function simulateCoupledSnowTimeline(
       precipMmHr: h.precipMmHr,
       freezingLevelM: h.freezingLevelM,
       temp850hPa: h.temp850hPa,
+      temp700hPa: h.temp700hPa,
       levels: h.soundingLevels,
       lapseRateCPerKm: h.lapseRateCPerKm
     });
@@ -1883,7 +2668,10 @@ export function simulateCoupledSnowTimeline(
       ? resolveEffectiveSnowProvince(h.lat, h.lon, h.provinceCode)
       : resolvedTimelineProvince;
     const parsedMonth = Number(h.dateYmd.slice(5, 7));
-    const hourMonth = Number.isFinite(parsedMonth) && parsedMonth >= 1 && parsedMonth <= 12 ? parsedMonth : 1;
+    const hourMonth =
+      Number.isFinite(parsedMonth) && parsedMonth >= 1 && parsedMonth <= 12
+        ? parsedMonth
+        : 1;
 
     const dekEval = evaluateSeaEffectSnow({
       lat: h.lat,
@@ -1902,7 +2690,13 @@ export function simulateCoupledSnowTimeline(
       surfaceTempC: h.temp2mC,
       windSpeedKmh: h.windSpeedKmh,
       windDirDeg: h.windDirDeg,
-      precipMmHr: h.precipMmHr
+      precipMmHr: h.precipMmHr,
+      subBasinId: h.subBasinId ?? params.subBasinId,
+      coastalDistanceKm: h.coastalDistanceKm ?? params.coastalDistanceKm,
+      maxDekReachKm: h.maxDekReachKm ?? params.maxDekReachKm,
+      locationName: params.locationName,
+      districtName: params.districtName,
+      locationId: params.locationId
     });
 
     const snowDiag = diagnoseFallingSnowAtPoint({
@@ -1995,6 +2789,11 @@ export function simulateCoupledSnowTimeline(
     const outSnowpackDepthCm = Number(mainState.soilDepthCm.toFixed(1));
     const outRoadSnowDepthCm = Number(mainState.roadDepthCm.toFixed(1));
 
+    const cleanStationLevels = filterAboveSurfaceSoundingLevels(
+      h.soundingLevels,
+      h.elevationM
+    );
+
     // Step all 4 elevation bands: `isReferenceBand` copies `mainState` outputs with 0.0 cm / 0% drift!
     const hourElevationBands: ElevationSnowBand[] = bandSpecs.map(
       (spec, bIdx) => {
@@ -2017,7 +2816,9 @@ export function simulateCoupledSnowTimeline(
         }
 
         const dz = spec.elevationM - h.elevationM;
-        const tempShiftC = -dz * lapsePerM;
+        const dzPool = clamp(dz, -380, 380);
+        const dzFree = dz - dzPool;
+        const tempShiftC = -(dzPool * shallowPoolLapsePerM + dzFree * freeAtmLapsePerM);
         const bTemp = Number((h.temp2mC + tempShiftC).toFixed(1));
         const bRh = clamp(
           Math.round(
@@ -2033,10 +2834,10 @@ export function simulateCoupledSnowTimeline(
             : Number((h.precipMmHr * spec.orographicBoost).toFixed(3));
 
         const bandLevels: SoundingLevel[] | undefined =
-          h.elevationM > spec.elevationM + 100 && h.soundingLevels && h.soundingLevels.length > 0
+          h.elevationM > spec.elevationM + 100 && cleanStationLevels.length > 0
             ? [
                 {
-                  pressure: Math.round(1013.25 * Math.pow(1 - h.elevationM / 44330, 5.255)),
+                  pressure: Math.round(estimateStandardStationPressureHpa(h.elevationM)),
                   altitudeM: h.elevationM,
                   temperature: h.temp2mC,
                   dewPoint: h.temp2mC - Math.max(0, (100 - h.rh2mPct) * 0.2),
@@ -2044,13 +2845,15 @@ export function simulateCoupledSnowTimeline(
                   windSpeedKt: h.windSpeedKmh / 1.852,
                   windDirection: h.windDirDeg
                 },
-                ...h.soundingLevels
+                ...cleanStationLevels
               ]
-            : h.soundingLevels;
+            : cleanStationLevels.length > 0
+              ? cleanStationLevels
+              : undefined;
 
         const bandFreezingLevelM =
           bTemp > 0.15 && (h.freezingLevelM === null || h.freezingLevelM <= spec.elevationM)
-            ? Math.round(spec.elevationM + bTemp / lapsePerM)
+            ? Math.round(spec.elevationM + bTemp / freeAtmLapsePerM)
             : h.freezingLevelM;
 
         const bBourgouin = solveBourgouinSnowLine({
@@ -2060,6 +2863,7 @@ export function simulateCoupledSnowTimeline(
           precipMmHr: bPrecip,
           freezingLevelM: bandFreezingLevelM,
           temp850hPa: h.temp850hPa,
+          temp700hPa: h.temp700hPa,
           levels: bandLevels,
           lapseRateCPerKm: h.lapseRateCPerKm
         });
@@ -2079,16 +2883,18 @@ export function simulateCoupledSnowTimeline(
           ? h.ensembleTempMembersC.map((tM) => tM + tempShiftC)
           : h.ensembleTempMembersC;
 
+        const rawHourPop = h.precipProbPct ?? 0;
+        const bandPopPct =
+          bPrecip < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM && rawHourPop < 15
+            ? rawHourPop
+            : clamp(Math.round(rawHourPop * (dz > 250 ? 1.12 : 1)), 0, 99);
+
         const bDiag = diagnoseFallingSnowAtPoint({
           tempC: bTemp,
           rhPct: bRh,
           wetBulbC: bTw,
           precipMmHr: bPrecip,
-          precipProbPct: clamp(
-            Math.round(h.precipProbPct * (dz > 250 ? 1.12 : 1)),
-            0,
-            99
-          ),
+          precipProbPct: bandPopPct,
           rawModelSnowfallCm: 0,
           bourgouin: bBourgouin,
           basePhase: bBasePhase,
@@ -2110,7 +2916,7 @@ export function simulateCoupledSnowTimeline(
           isDekActive:
             dekEval.status === "moderate_dek" || dekEval.status === "heavy_dek",
           precipPhase: bDiag.refinedPhase,
-          levels: h.soundingLevels
+          levels: cleanStationLevels
         });
 
         const bEffSlr = bSlrEval.slr > 0 ? bSlrEval.slr : 10;
@@ -2168,6 +2974,7 @@ export function simulateCoupledSnowTimeline(
     outputs.push({
       snowLineElevationM: bourgouin.snowLineElevationM,
       wetBulbZeroM: bourgouin.wetBulbZeroM,
+      freezingLevelM: bourgouin.freezingLevelM,
       meltingEnergyJkg: bourgouin.meltingEnergyJkg,
       refinedPhase: snowDiag.refinedPhase,
       potentialPhase: snowDiag.potentialPhase,
@@ -2224,10 +3031,12 @@ export interface LightningHourPhysicsInput {
   wmoStormAgreeCount?: number;
   rawWmoCode?: number;
   temp850hPa: number | null;
+  temp700hPa?: number | null;
   dekStatus: DekSnowStatus;
   dekDeltaTC: number | null;
   windGustsKmh: number;
   soundingLevels?: SoundingLevel[];
+  elevationM?: number;
   liveMetarTs?: boolean;
 }
 
@@ -2246,8 +3055,13 @@ export function evaluateHourLightningPhysics(
   let mixedPhaseMoisture = 0.65;
   let midLevelLapseCPerKm = 6.3;
 
-  if (input.soundingLevels && input.soundingLevels.length >= 3) {
-    const moistCloudLevels = input.soundingLevels.filter(
+  const validSounding = filterAboveSurfaceSoundingLevels(
+    input.soundingLevels,
+    input.elevationM ?? 0
+  );
+
+  if (validSounding.length >= 2) {
+    const moistCloudLevels = validSounding.filter(
       (lv) => lv.humidity >= 68
     );
     if (moistCloudLevels.length > 0) {
@@ -2256,11 +3070,11 @@ export function evaluateHourLightningPhysics(
       );
     } else {
       coldestCloudTempC = Math.min(
-        ...input.soundingLevels.map((lv) => lv.temperature)
+        ...validSounding.map((lv) => lv.temperature)
       );
     }
 
-    const chargingLevels = input.soundingLevels.filter(
+    const chargingLevels = validSounding.filter(
       (lv) => lv.temperature <= -8 && lv.temperature >= -24
     );
     if (chargingLevels.length > 0) {
@@ -2269,14 +3083,36 @@ export function evaluateHourLightningPhysics(
         chargingLevels.length;
     }
 
-    const lv850 = input.soundingLevels.find((lv) => lv.pressure === 850);
-    const lv500 = input.soundingLevels.find((lv) => lv.pressure === 500);
-    if (lv850 && lv500 && lv500.altitudeM > lv850.altitudeM + 500) {
+    const elevM = Number.isFinite(input.elevationM) ? Math.max(0, input.elevationM!) : 0;
+    const lvLow =
+      (elevM < 1450 ? validSounding.find((lv) => lv.pressure === 850) : undefined) ??
+      validSounding.find((lv) => lv.pressure === 700) ??
+      validSounding[0];
+    const lv500 = validSounding.find((lv) => lv.pressure === 500);
+    if (lvLow && lv500 && lv500.altitudeM > lvLow.altitudeM + 500) {
       midLevelLapseCPerKm =
-        ((lv850.temperature - lv500.temperature) /
-          (lv500.altitudeM - lv850.altitudeM)) *
+        ((lvLow.temperature - lv500.temperature) /
+          (lv500.altitudeM - lvLow.altitudeM)) *
         1000;
     }
+  } else if (
+    (input.elevationM ?? 0) >= 1450 &&
+    typeof input.temp700hPa === "number" &&
+    Number.isFinite(input.temp700hPa)
+  ) {
+    // At >= 1450 m, 850 hPa (~1.46 km MSL) is subterranean; estimate cloud-top temperature from 700 hPa (~3.01 km MSL).
+    const elevKm = Math.max(1.45, (input.elevationM ?? 1450) / 1000);
+    const depthAboveSfcKm =
+      input.capeJkg >= 800
+        ? 7.5
+        : input.capeJkg >= 250
+          ? 5.5
+          : input.precipMmHr >= 2.0
+            ? 4.2
+            : 2.2;
+    const cloudTopMslKm = elevKm + depthAboveSfcKm;
+    coldestCloudTempC =
+      input.temp700hPa - Math.max(0.3, cloudTopMslKm - 3.01) * 6.4;
   } else if (input.temp850hPa !== null && Number.isFinite(input.temp850hPa)) {
     const depthKm =
       input.capeJkg >= 800
@@ -2287,6 +3123,19 @@ export function evaluateHourLightningPhysics(
             ? 5.2
             : 3.2;
     coldestCloudTempC = input.temp850hPa - (depthKm - 1.5) * 6.4;
+  } else if (
+    typeof input.temp700hPa === "number" &&
+    Number.isFinite(input.temp700hPa)
+  ) {
+    const depthKm =
+      input.capeJkg >= 800
+        ? 8.5
+        : input.capeJkg >= 250
+          ? 6.5
+          : input.precipMmHr >= 2.0
+            ? 5.2
+            : 3.2;
+    coldestCloudTempC = input.temp700hPa - Math.max(0.3, depthKm - 3.01) * 6.4;
   }
 
   const rawLpi =

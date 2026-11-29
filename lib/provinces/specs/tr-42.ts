@@ -1,5 +1,6 @@
 import { TR81_CLIMATOLOGY_1991_2020 } from "../climatology-1991-2020";
 import { TR81_HYPSOMETRIC_PROFILES } from "../hypsometric-bands-tr81";
+import { MGM_STATION_DEM_BY_ISTNO } from "../mgm-dem-repair";
 import type { ProvinceSpec } from "../types";
 
 const CLIM_TR_42 = TR81_CLIMATOLOGY_1991_2020["TR-42"];
@@ -15,13 +16,16 @@ export const TR_42_KONYA_BASIN_REGIME = Object.freeze({
 });
 
 /**
- * ATMOS v5.0 — Wave 3B (REG-14) Bespoke Microclimate Spec: TR-42 Konya
+ * ATMOS v5.0 — Wave 3B/3C (REG-14) Bespoke Microclimate Spec: TR-42 Konya
  *
  * Key Physical Mechanisms:
  *  1. Türkiye's Largest Closed Endorheic Basin (~1,011–1,031 m):
  *     Under stagnant winter anticyclones, traps dense radiatively cooled air in a multi-day
  *     freezing fog / low stratus lock (`persistentStratusLock: { enabled: true, daytimeSolarDampingFactor: 0.56 }`)
  *     amplified by snow-albedo feedback (`maxExtraRadiativeCoolingC: 5.4°C`).
+ *     Rural airport frost bowl `LTAN` & numeric twin `17244` (`1,031 m`) are quarantined via
+ *     `excludeFromCenterHeadline: true` and `urbanHeatIsland.coldBasinAirportIcaos: ["LTAN"]`
+ *     so Konya Bölge/Meram (`17245`) & Karatay (`18213`) urban canopy headlines stay uncontaminated.
  *  2. Sharp SW Taurus Orographic Snow/Rain Belt vs. Arid Central/Northern Steppe:
  *     Seydişehir–Beyşehir–Derebucak–Hadim–Taşkent–Alacabel receives heavy Mediterranean
  *     SW/S orographic precipitation (`maxPrecipMultiplierCap: 1.64`) while Konya Merkez and
@@ -29,10 +33,10 @@ export const TR_42_KONYA_BASIN_REGIME = Object.freeze({
  *  3. Spring/Summer Dust & Inverted-V Dry Microbursts across Cihanbeyli–Kulu & Karapınar:
  *     High Saharan/Syrian dust transport (`0.78`) and deep dry sub-cloud boundary layers (`0.82`).
  *  4. Beyşehir Lake (`1,123 m`):
- *     Modeled strictly as a shallow freshwater lake (`fresh_lake`, `useOpenMeteoMarineApi: false`),
- *     never triggering open-sea DEK snow bands.
+ *     Modeled strictly as a shallow freshwater lake (`fresh_lake`, `useOpenMeteoMarineApi: false`,
+ *     `convectiveInstabilityUpperHpa: 850`, `effectiveFetchKm: 20 <= 22`), never triggering DEK snow.
  */
-const SPEC_TR_42: ProvinceSpec = {
+const SPEC_TR_42 = Object.freeze<ProvinceSpec>({
   provinceCode: "TR-42",
   plateCode: 42,
   slug: "konya",
@@ -50,7 +54,7 @@ const SPEC_TR_42: ProvinceSpec = {
   },
   primaryCenter: {
     mgmMerkezId: 94201,
-    mgmIstNo: 17244,
+    mgmIstNo: 17245,
     mgmSaatlikIstNo: 17245,
     mgmGunlukIstNo: 94201,
     wmoId: "17244",
@@ -66,7 +70,7 @@ const SPEC_TR_42: ProvinceSpec = {
     {
       id: "tr-42-cihanbeyli-tuzgolu",
       name: "Cihanbeyli – Tuz Gölü Batı Bozkırı",
-      role: "coast",
+      role: "plain",
       lat: 38.6506,
       lon: 32.9219,
       elevationM: 973
@@ -194,7 +198,7 @@ const SPEC_TR_42: ProvinceSpec = {
       labelTr: "Beyşehir – Seydişehir – Derebucak – Hadim – Taşkent Toros Orografik Kar Kuşağı",
       polygonOrBbox: {
         minLat: 36.7515,
-        maxLat: 37.98,
+        maxLat: 38.05,
         minLon: 31.32,
         maxLon: 32.78
       },
@@ -246,11 +250,12 @@ const SPEC_TR_42: ProvinceSpec = {
       nameTr: "Konya Havalimanı / Selçuklu (WMO 17244)",
       lat: 37.9837,
       lon: 32.574,
-      demElevationM: 1031,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17244],
       subBasinId: "konya_central_closed_basin",
-      urbanFraction: 0.36,
-      coldPoolSusceptibility: 0.86,
-      verticalStratumRole: "basin_floor"
+      urbanFraction: 0.24,
+      coldPoolSusceptibility: 0.88,
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     LTAN: {
       stationId: "LTAN",
@@ -261,14 +266,15 @@ const SPEC_TR_42: ProvinceSpec = {
       subBasinId: "konya_central_closed_basin",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.88,
-      verticalStratumRole: "basin_floor"
+      verticalStratumRole: "basin_floor",
+      excludeFromCenterHeadline: true
     },
     "17245": {
       stationId: 17245,
       nameTr: "Konya Bölge / Meram",
       lat: 37.8687,
       lon: 32.4713,
-      demElevationM: 1029,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17245],
       subBasinId: "konya_central_closed_basin",
       urbanFraction: 0.76,
       coldPoolSusceptibility: 0.72,
@@ -279,7 +285,7 @@ const SPEC_TR_42: ProvinceSpec = {
       nameTr: "Karatay",
       lat: 37.8606,
       lon: 32.5839,
-      demElevationM: 1011,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18213],
       subBasinId: "konya_central_closed_basin",
       urbanFraction: 0.62,
       coldPoolSusceptibility: 0.9,
@@ -290,7 +296,7 @@ const SPEC_TR_42: ProvinceSpec = {
       nameTr: "Çumra",
       lat: 37.5658,
       lon: 32.79,
-      demElevationM: 1014,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17900],
       subBasinId: "konya_central_closed_basin",
       urbanFraction: 0.3,
       coldPoolSusceptibility: 0.9,
@@ -302,7 +308,7 @@ const SPEC_TR_42: ProvinceSpec = {
       nameTr: "Cihanbeyli",
       lat: 38.6506,
       lon: 32.9219,
-      demElevationM: 973,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17191],
       subBasinId: "cihanbeyli_kulu_tuzgolu_steppe",
       urbanFraction: 0.26,
       coldPoolSusceptibility: 0.8,
@@ -314,7 +320,7 @@ const SPEC_TR_42: ProvinceSpec = {
       nameTr: "Kulu",
       lat: 39.0788,
       lon: 33.0657,
-      demElevationM: 1005,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17754],
       subBasinId: "cihanbeyli_kulu_tuzgolu_steppe",
       urbanFraction: 0.28,
       coldPoolSusceptibility: 0.76,
@@ -326,7 +332,7 @@ const SPEC_TR_42: ProvinceSpec = {
       nameTr: "Karapınar",
       lat: 37.7147,
       lon: 33.5261,
-      demElevationM: 996,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17902],
       subBasinId: "karapinar_eregli_arid_basin",
       urbanFraction: 0.28,
       coldPoolSusceptibility: 0.86,
@@ -338,7 +344,7 @@ const SPEC_TR_42: ProvinceSpec = {
       nameTr: "Konya Ereğli",
       lat: 37.5255,
       lon: 34.0485,
-      demElevationM: 1046,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17248],
       subBasinId: "karapinar_eregli_arid_basin",
       urbanFraction: 0.48,
       coldPoolSusceptibility: 0.78,
@@ -350,7 +356,7 @@ const SPEC_TR_42: ProvinceSpec = {
       nameTr: "Akşehir",
       lat: 38.3688,
       lon: 31.4297,
-      demElevationM: 1002,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17239],
       subBasinId: "aksehir_ilgin_sultandag_trough",
       urbanFraction: 0.45,
       coldPoolSusceptibility: 0.58,
@@ -362,7 +368,7 @@ const SPEC_TR_42: ProvinceSpec = {
       nameTr: "Beyşehir",
       lat: 37.6777,
       lon: 31.7463,
-      demElevationM: 1141,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17242],
       subBasinId: "beysehir_seydisehir_hadim_taurus",
       urbanFraction: 0.38,
       coldPoolSusceptibility: 0.52,
@@ -374,7 +380,7 @@ const SPEC_TR_42: ProvinceSpec = {
       nameTr: "Seydişehir",
       lat: 37.4267,
       lon: 31.849,
-      demElevationM: 1129,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17972],
       subBasinId: "beysehir_seydisehir_hadim_taurus",
       urbanFraction: 0.4,
       coldPoolSusceptibility: 0.54,
@@ -386,7 +392,7 @@ const SPEC_TR_42: ProvinceSpec = {
       nameTr: "Hadim",
       lat: 36.9893,
       lon: 32.4557,
-      demElevationM: 1552,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[17928],
       subBasinId: "beysehir_seydisehir_hadim_taurus",
       urbanFraction: 0.2,
       coldPoolSusceptibility: 0.42,
@@ -398,7 +404,7 @@ const SPEC_TR_42: ProvinceSpec = {
       nameTr: "Taşkent",
       lat: 36.9093,
       lon: 32.4976,
-      demElevationM: 1679,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18498],
       subBasinId: "beysehir_seydisehir_hadim_taurus",
       urbanFraction: 0.16,
       coldPoolSusceptibility: 0.36,
@@ -410,7 +416,7 @@ const SPEC_TR_42: ProvinceSpec = {
       nameTr: "Alacabel Geçidi (Seydişehir – Toros Kar İstasyonu)",
       lat: 37.285,
       lon: 31.925,
-      demElevationM: 1825,
+      demElevationM: MGM_STATION_DEM_BY_ISTNO[18887],
       subBasinId: "beysehir_seydisehir_hadim_taurus",
       urbanFraction: 0.02,
       coldPoolSusceptibility: 0.24,
@@ -445,8 +451,8 @@ const SPEC_TR_42: ProvinceSpec = {
         karapinar_eregli_arid_basin: 0.0
       },
       onshoreWindSectorDeg: { fromDeg: 240, toDeg: 315 },
-      effectiveFetchKm: 26,
-      convectiveInstabilityUpperHpa: 700,
+      effectiveFetchKm: 20,
+      convectiveInstabilityUpperHpa: 850,
       dekWatchDeltaTC: 28.0,
       dekHeavyDeltaTC: 32.0,
       seaBreezeSpec: {
@@ -629,13 +635,18 @@ const SPEC_TR_42: ProvinceSpec = {
     }
   ],
   qcAndMosBounds: {
-    minPlausibleTempC: -30,
+    minPlausibleTempC: -33,
     maxPlausibleTempC: 43,
     minPlausibleMslpHpa: 984,
-    maxPlausibleMslpHpa: 1048,
+    maxPlausibleMslpHpa: 1056,
     kalmanTempBiasCapC: 5.8
-  }
-};
+  },
+  urbanHeatIsland: Object.freeze({
+    maxNocturnalUhiC: 2.6,
+    referenceUrbanFraction: 0.78,
+    coldBasinAirportIcaos: Object.freeze(["LTAN"] as const)
+  })
+});
 
-export const PROVINCE_SPEC_TR_42: ProvinceSpec = Object.freeze(SPEC_TR_42);
+export const PROVINCE_SPEC_TR_42: ProvinceSpec = SPEC_TR_42;
 export default PROVINCE_SPEC_TR_42;

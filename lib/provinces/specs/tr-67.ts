@@ -11,6 +11,7 @@ export const TR_67_CALIBRATION_ANCHOR_META = Object.freeze({
   wmoStationId: "17022",
   meteostatStationId: "17022",
   allowedMetarIcaos: Object.freeze(["LTAS"] as const),
+  coldBasinAirportIcaos: Object.freeze(["LTAS"] as const),
   disambiguatedDistrictLock: Object.freeze({
     eregliCatalogId: "tr-67-eregli",
     forbiddenCrossProvinceCollisionId: "tr-42-eregli"
@@ -18,14 +19,16 @@ export const TR_67_CALIBRATION_ANCHOR_META = Object.freeze({
 });
 
 /**
- * Wave 3A (REG-08) — `TR-67` Zonguldak Bespoke Physical & Microclimatic Specification:
+ * Wave 3A/3B (REG-08) — `TR-67` Zonguldak Bespoke Physical & Microclimatic Specification:
  *  - Steep Western Black Sea Coastal Cliff & Extreme DEK / Thundersnow Core (`300°–50°` onshore fetch `480 km`,
  *    orographic upslope multiplier `1.50` across Zonguldak Merkez, Kozlu, Kilimli, Kdz. Ereğli & Alaplı).
  *  - Intense Southerly Lodos Foehn (`155°–235°`): Air descending Küre / Bolu-Alaplı (`1500–1637 m`) ridges
  *    warms adiabatically up to `+4.8°C` (`maxWarmingCapC: 4.8`), lifting winter coastal temperatures above `22°C+`
  *    while drying relative humidity sharply.
- *  - Filyos / Çaycuma / Devrek Inner Valley Fog & Cold Pool: Sheltered valley floor (`13–100 m`) decouples
- *    at night (`coldBasinAirportIcaos: ["LTAS"]`, `excludeFromCenterHeadline: true` on `LTAS` / `19356`).
+ *  - Filyos / Çaycuma / Saltukova / Devrek Inner Valley Fog & Cold Pool: Sheltered valley floor (`LTAS`, `13 m`;
+ *    `17023`, `13 m`; `19356`, `26 m`) decouples at night from steep maritime Zonguldak Merkez (`17022`, `135 m`)
+ *    via `SPEC_TR_67.urbanHeatIsland.coldBasinAirportIcaos: ["LTAS"]` and `excludeFromCenterHeadline: true` inside
+ *    `TR67_FILYOS_DEVREK_VALLEY`.
  *  - Strict Ereğli Disambiguation: `tr-67-eregli` (Kdz. Ereğli, `19 m` Black Sea) never collides with Konya Ereğli.
  */
 const SPEC_TR_67_ENGINE = Object.freeze({
@@ -499,5 +502,6 @@ const SPEC_TR_67_ENGINE = Object.freeze({
   })
 } satisfies ProvinceEngineSpec);
 
-export const PROVINCE_SPEC_TR_67: ProvinceSpec = SPEC_TR_67_ENGINE;
+export const SPEC_TR_67: ProvinceSpec = SPEC_TR_67_ENGINE;
+export const PROVINCE_SPEC_TR_67: ProvinceSpec = SPEC_TR_67;
 export default PROVINCE_SPEC_TR_67;

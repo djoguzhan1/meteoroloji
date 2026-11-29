@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { isIcaoAllowedForProvince } from "../../lib/metar-verify";
-import { getTrCatalogByProvince } from "../../lib/provinces/catalog-1102";
+import {
+  getTrCatalogByProvince,
+  getTrProvinceCenterEntry,
+  searchTrNationalCatalog,
+  TR_NATIONAL_CATALOG
+} from "../../lib/provinces/catalog-1102";
 import { computeTrDailyClimatologyNormal } from "../../lib/provinces/climatology-1991-2020";
 import {
   PROVINCE_CALIBRATION_TR_21
@@ -14,36 +19,47 @@ import {
 import {
   applyDirectionalBarrierRules,
   applyVenturiCorridorRules,
+  computeProvinceSeaMaritimityIndex,
+  isTrueMarineWaterBody,
   resolveProvinceTargetMetadata,
   solveProvinceTopographicSurface
 } from "../../lib/provinces/engine/province-cressman";
 import { evaluateProvinceCalibratedHour } from "../../lib/provinces/engine/province-mos-engine";
 import {
   computeProvinceLiveVerticalProfile,
+  evaluateProvinceWaterBodyRegime,
   integrateProvinceVerticalDeltaC
 } from "../../lib/provinces/engine/province-vertical-profile";
 import { resolveProvinceCode } from "../../lib/provinces/geo-adm1-resolver";
-import { resolveProvinceElevationBandSpecs } from "../../lib/provinces/hypsometric-bands-tr81";
+import {
+  resolveProvinceElevationBandSpecs,
+  TR81_HYPSOMETRIC_PROFILES
+} from "../../lib/provinces/hypsometric-bands-tr81";
 import {
   MGM_DEM_ELEVATION_REPAIR_BY_ISTNO,
   MGM_DEM_ELEVATION_REPAIR_BY_MERKEZ_ID,
+  MGM_STATION_DEM_BY_ISTNO,
   STATIC_MGM_ISTNO_OWNER_PROVINCE
 } from "../../lib/provinces/mgm-dem-repair";
 import PROVINCE_SPEC_TR_21, {
   PROVINCE_SPEC_TR_21 as NAMED_TR_21,
+  SPEC_TR_21,
   TR_21_BASALT_CALDERA_BASIN_CONTRACT
 } from "../../lib/provinces/specs/tr-21";
 import PROVINCE_SPEC_TR_47, {
   PROVINCE_SPEC_TR_47 as NAMED_TR_47,
+  SPEC_TR_47,
   TR_47_ESCARPMENT_PLAIN_DICHOTOMY_CONTRACT
 } from "../../lib/provinces/specs/tr-47";
 import PROVINCE_SPEC_TR_72, {
   PROVINCE_SPEC_TR_72 as NAMED_TR_72,
+  SPEC_TR_72,
   TR_72_ILISU_STRATUS_MERETO_WALL_CONTRACT
 } from "../../lib/provinces/specs/tr-72";
 import type { ProvinceSpec } from "../../lib/provinces/types";
+import { evaluateSeaEffectSnow } from "../../lib/snow-and-lightning-engine";
 
-describe("Wave 3C — REG-22 (Dicle Havzası & Mardin Eşiği: TR-21 Diyarbakır, TR-47 Mardin, TR-72 Batman)", () => {
+describe("Wave 3C/3D — REG-22 (Dicle Havzası, Mardin Eşiği & Ilısu Kanyon Kuşağı: TR-21 Diyarbakır, TR-47 Mardin, TR-72 Batman)", () => {
   const ALL_SPECS: readonly ProvinceSpec[] = [
     PROVINCE_SPEC_TR_21,
     PROVINCE_SPEC_TR_47,
@@ -54,6 +70,9 @@ describe("Wave 3C — REG-22 (Dicle Havzası & Mardin Eşiği: TR-21 Diyarbakır
     expect(PROVINCE_SPEC_TR_21).toBe(NAMED_TR_21);
     expect(PROVINCE_SPEC_TR_47).toBe(NAMED_TR_47);
     expect(PROVINCE_SPEC_TR_72).toBe(NAMED_TR_72);
+    expect(SPEC_TR_21).toBe(PROVINCE_SPEC_TR_21);
+    expect(SPEC_TR_47).toBe(PROVINCE_SPEC_TR_47);
+    expect(SPEC_TR_72).toBe(PROVINCE_SPEC_TR_72);
 
     for (const spec of ALL_SPECS) {
       expect(Object.isFrozen(spec)).toBe(true);
@@ -133,6 +152,7 @@ describe("Wave 3C — REG-22 (Dicle Havzası & Mardin Eşiği: TR-21 Diyarbakır
       expect(centerRes.provinceCode).toBe(spec.provinceCode);
 
       for (const subLoc of spec.curatedSubLocations) {
+        expect(subLoc.role).not.toBe("coast");
         const subRes = resolveProvinceCode({
           lat: subLoc.lat,
           lon: subLoc.lon,
@@ -143,6 +163,7 @@ describe("Wave 3C — REG-22 (Dicle Havzası & Mardin Eşiği: TR-21 Diyarbakır
       }
 
       for (const stPt of spec.stencil9Points) {
+        expect(stPt.role).not.toBe("marine_upwind");
         const ptRes = resolveProvinceCode({
           lat: stPt.lat,
           lon: stPt.lon,
@@ -192,8 +213,9 @@ describe("Wave 3C — REG-22 (Dicle Havzası & Mardin Eşiği: TR-21 Diyarbakır
     expect(
       PROVINCE_SPEC_TR_21.aridAndSevereDrivers.invertedVDryMicroburstSusceptibility
     ).toBe(0.86);
-    expect(PROVINCE_SPEC_TR_21.qcAndMosBounds.maxPlausibleTempC).toBeGreaterThanOrEqual(48);
+    expect(PROVINCE_SPEC_TR_21.qcAndMosBounds.maxPlausibleTempC).toBeGreaterThanOrEqual(49);
     expect(PROVINCE_SPEC_TR_21.qcAndMosBounds.minPlausibleTempC).toBeLessThanOrEqual(-26);
+    expect(PROVINCE_SPEC_TR_21.qcAndMosBounds.maxPlausibleMslpHpa).toBe(1056.5);
 
     // Kış kar örtülü açık gecede (-18..-22°C bazalt çanağı vs -8°C Toros yamacı) STRONG_INVERSION & snowpackAmplified
     const winterSnowProfile = computeProvinceLiveVerticalProfile({
@@ -321,11 +343,15 @@ describe("Wave 3C — REG-22 (Dicle Havzası & Mardin Eşiği: TR-21 Diyarbakır
     expect(PROVINCE_SPEC_TR_47.stationOverrides["17948"]?.excludeFromCenterHeadline).toBe(true);
     expect(PROVINCE_SPEC_TR_47.stationOverrides["17275"]?.excludeFromCenterHeadline).toBeUndefined();
 
-    // Kuplaj yalıtımı: 1040m Mardin sırtı <-> 480m Kızıltepe Mezopotamya ovası <= 0.18
+    // Kuplaj yalıtımı: 1040m Mardin sırtı <-> 480m Kızıltepe Mezopotamya ovası <= 0.16 <= 0.58
     expect(
       PROVINCE_SPEC_TR_47.barrierCouplingMatrix.mardin_artuklu_escarpment_ridge
         .kiziltepe_nusaybin_mesopotamian_plain
-    ).toBeLessThanOrEqual(0.18);
+    ).toBe(0.16);
+    expect(
+      PROVINCE_SPEC_TR_47.barrierCouplingMatrix.mardin_artuklu_escarpment_ridge
+        .kiziltepe_nusaybin_mesopotamian_plain
+    ).toBeLessThanOrEqual(0.58);
 
     // Kış gecesi ikiliği simülasyonu:
     // Kızıltepe (480m: -1.8°C sis/ayaz) & LTCR (523m: -0.9°C sis) enverziyon havuzunda (Z_i = 800m),
@@ -489,7 +515,7 @@ describe("Wave 3C — REG-22 (Dicle Havzası & Mardin Eşiği: TR-21 Diyarbakır
       expect(isIcaoAllowedForProvince(blocked, "TR-72")).toBe(false);
     }
 
-    // Ilısu Baraj Gölü (fresh_lake, ~525m) + çok günlük yoğun radyasyonel sis kilidi (0.58)
+    // Ilısu Baraj Gölü (fresh_lake, ~525m, 850 hPa, fetch 18 km <= 22 km) + çok günlük yoğun radyasyonel sis kilidi (0.58)
     expect(PROVINCE_SPEC_TR_72.waterBodies).toHaveLength(1);
     const ilisuLake = PROVINCE_SPEC_TR_72.waterBodies[0];
     expect(ilisuLake.id).toBe("ilisu_tigris_reservoir");
@@ -497,6 +523,9 @@ describe("Wave 3C — REG-22 (Dicle Havzası & Mardin Eşiği: TR-21 Diyarbakır
     expect(ilisuLake.useOpenMeteoMarineApi).toBe(false);
     expect(ilisuLake.mgmMarineStationIds).toEqual([]);
     expect(ilisuLake.surfaceElevationM).toBe(525);
+    expect(ilisuLake.convectiveInstabilityUpperHpa).toBe(850);
+    expect(ilisuLake.effectiveFetchKm).toBe(18);
+    expect(ilisuLake.effectiveFetchKm).toBeLessThanOrEqual(22);
     expect(ilisuLake.subBasinInfluenceWeights.batman_tigris_ilisu_basin).toBeGreaterThan(0.5);
 
     expect(
@@ -506,12 +535,13 @@ describe("Wave 3C — REG-22 (Dicle Havzası & Mardin Eşiği: TR-21 Diyarbakır
       daytimeSolarDampingFactor: 0.58
     });
 
-    // Yaz +47°C ekstrem sıcak tavanı (Temmuz ort. Tmax 39.6°C, QC üst sınır >= 49°C)
+    // Yaz +47°C ekstrem sıcak tavanı (Temmuz ort. Tmax 39.6°C, QC üst sınır >= 50°C, MSLP 1056 hPa)
     expect(Math.max(...PROVINCE_SPEC_TR_72.primaryCenter.monthlyTmaxNormalsC)).toBeCloseTo(
       39.6,
       1
     );
-    expect(PROVINCE_SPEC_TR_72.qcAndMosBounds.maxPlausibleTempC).toBeGreaterThanOrEqual(49);
+    expect(PROVINCE_SPEC_TR_72.qcAndMosBounds.maxPlausibleTempC).toBeGreaterThanOrEqual(50);
+    expect(PROVINCE_SPEC_TR_72.qcAndMosBounds.maxPlausibleMslpHpa).toBe(1056);
 
     // Sason–Mereto Dağı (2973m) dik duvar yalıtımı: alt çanak <-> Sason/Mereto kuplajı <= 0.16!
     const basinToMereto =
@@ -680,5 +710,537 @@ describe("Wave 3C — REG-22 (Dicle Havzası & Mardin Eşiği: TR-21 Diyarbakır
       }
     });
     expect(batmanWinterFogNight.temperatureC).toBeLessThan(-4.5);
+  });
+
+  it("6. Dalga 3D (a) AUD02-DEF-00 & DEF-08 Kanıtı: Ilısu Barajı (fresh_lake, 850 hPa, fetch 18 km <= 22 km) dahil 3 kara içi ilde 360° tüm kış rüzgârlarında evaluateSeaEffectSnow === 'none' döner", () => {
+    const ilisu = SPEC_TR_72.waterBodies[0]!;
+    expect(ilisu.id).toBe("ilisu_tigris_reservoir");
+    expect(ilisu.kind).toBe("fresh_lake");
+    expect(ilisu.useOpenMeteoMarineApi).toBe(false);
+    expect(ilisu.convectiveInstabilityUpperHpa).toBe(850);
+    expect(ilisu.effectiveFetchKm).toBe(18);
+    expect(ilisu.effectiveFetchKm).toBeLessThanOrEqual(22);
+    expect(isTrueMarineWaterBody(ilisu)).toBe(false);
+
+    expect(SPEC_TR_21.waterBodies).toHaveLength(0);
+    expect(SPEC_TR_47.waterBodies).toHaveLength(0);
+
+    for (const spec of ALL_SPECS) {
+      expect(spec.aridAndSevereDrivers.coastalWaterspoutSusceptibility).toBe(0);
+      expect(
+        computeProvinceSeaMaritimityIndex(spec, {
+          lat: spec.primaryCenter.lat,
+          lon: spec.primaryCenter.lon,
+          elevationM: spec.primaryCenter.demVerifiedElevationM,
+          subBasinId: spec.primaryCenter.subBasinId
+        })
+      ).toBe(0);
+
+      // 360° kış soğuk hava dalgası taraması (il merkezi + tüm su kütlesi kıyıları dahil)
+      const checkPoints = [
+        {
+          label: `${spec.provinceCode} center`,
+          lat: spec.primaryCenter.lat,
+          lon: spec.primaryCenter.lon,
+          elevationM: spec.primaryCenter.demVerifiedElevationM,
+          subBasinId: spec.primaryCenter.subBasinId
+        },
+        ...(spec.provinceCode === "TR-72"
+          ? [
+              {
+                label: "TR-72 Hasankeyf Ilısu Kıyısı (540m)",
+                lat: 37.7128,
+                lon: 41.4136,
+                elevationM: 540,
+                subBasinId: "batman_tigris_ilisu_basin"
+              },
+              {
+                label: "TR-72 Sason Yüksek Vadi (912m)",
+                lat: 38.3319,
+                lon: 41.42,
+                elevationM: 912,
+                subBasinId: "sason_mereto_alpine_wall"
+              }
+            ]
+          : [])
+      ];
+
+      for (const pt of checkPoints) {
+        for (let dir = 0; dir < 360; dir += 10) {
+          const seaSnow = evaluateSeaEffectSnow({
+            lat: pt.lat,
+            lon: pt.lon,
+            elevationM: pt.elevationM,
+            subBasinId: pt.subBasinId,
+            provinceCode: spec.provinceCode,
+            waterBodies: spec.waterBodies,
+            liveWaterTempC: 8.6,
+            temp850hPa: -15.0,
+            temp700hPa: -24.0,
+            surfaceTempC: -1.5,
+            windSpeedKmh: 30,
+            windDirDeg: dir,
+            precipMmHr: 1.5,
+            month: 1
+          });
+          expect(
+            seaSnow.status,
+            `${pt.label} sahte DEK tetikledi (${seaSnow.status}) rüzgâr=${dir}°`
+          ).toBe("none");
+
+          const wbRegime = evaluateProvinceWaterBodyRegime({
+            spec,
+            subBasinId: pt.subBasinId,
+            month: 1,
+            windDirDeg: dir,
+            windSpeedKmh: 20,
+            surfaceTempC: 0.4,
+            relHumidityPct: 94,
+            temp850C: -15.0,
+            temp700C: -24.0,
+            precipMmHr: 1.2
+          });
+          expect(wbRegime.dekStatus).toBe("none");
+          expect(wbRegime.isTrueSeaBody).toBe(false);
+          expect(wbRegime.isControlledDeepLakeEffect).toBe(false);
+          expect(["none", "fog_stratus", "shallow_rime"]).toContain(wbRegime.regime);
+          expect(wbRegime.precipMultiplier).toBeLessThanOrEqual(1.06);
+        }
+      }
+    }
+  });
+
+  it("7. Dalga 3D (b) AUD02-DEF-05..07 Kanıtı: TR-21, TR-47, TR-72 doğrudan SPEC_TR_XX.urbanHeatIsland, LTCC/LTCR/LTCJ havalimanı karantinası ve Mardin 1040m vs Kızıltepe 488m izolasyonu", () => {
+    expect(SPEC_TR_21.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 2.7,
+      referenceUrbanFraction: 0.82,
+      coldBasinAirportIcaos: ["LTCC"]
+    });
+    expect(SPEC_TR_47.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 2.1,
+      referenceUrbanFraction: 0.72,
+      coldBasinAirportIcaos: ["LTCR"]
+    });
+    expect(SPEC_TR_72.urbanHeatIsland).toEqual({
+      maxNocturnalUhiC: 2.3,
+      referenceUrbanFraction: 0.74,
+      coldBasinAirportIcaos: ["LTCJ"]
+    });
+
+    for (const spec of ALL_SPECS) {
+      expect(Object.isFrozen(spec.urbanHeatIsland)).toBe(true);
+      expect(Object.isFrozen(spec.urbanHeatIsland!.coldBasinAirportIcaos)).toBe(true);
+      expect(spec.urbanHeatIsland!.referenceUrbanFraction).toBeCloseTo(
+        spec.primaryCenter.urbanFraction,
+        2
+      );
+      expect(spec.qcAndMosBounds.maxPlausibleMslpHpa).toBeGreaterThanOrEqual(1056);
+    }
+
+    // Simetrik meydan karantinası (kentsel merkez istasyonları hariç tutulmaz!)
+    expect(SPEC_TR_21.stationOverrides["17281"]?.excludeFromCenterHeadline).toBeUndefined();
+    expect(SPEC_TR_21.stationOverrides.LTCC?.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_21.stationOverrides["17280"]?.excludeFromCenterHeadline).toBe(true);
+
+    expect(SPEC_TR_47.stationOverrides["17275"]?.excludeFromCenterHeadline).toBeUndefined();
+    expect(SPEC_TR_47.stationOverrides.LTCR?.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_47.stationOverrides["17276"]?.excludeFromCenterHeadline).toBe(true);
+
+    expect(SPEC_TR_72.stationOverrides["17282"]?.excludeFromCenterHeadline).toBeUndefined();
+    expect(SPEC_TR_72.stationOverrides.LTCJ?.excludeFromCenterHeadline).toBe(true);
+    expect(SPEC_TR_72.stationOverrides["17284"]?.excludeFromCenterHeadline).toBe(true);
+
+    // 7A. AUD-02 birebir canlı kilit: Mardin Artuklu sırtı (1040 m, +6.5°C) vs Kızıltepe LTCR (523 m, -1.2°C) & Kızıltepe (488 m, -2.0°C)
+    const mardinCenterSolved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_47,
+      target: {
+        lat: SPEC_TR_47.primaryCenter.lat,
+        lon: SPEC_TR_47.primaryCenter.lon,
+        elevationM: SPEC_TR_47.primaryCenter.demVerifiedElevationM,
+        subBasinId: SPEC_TR_47.primaryCenter.subBasinId,
+        urbanFraction: SPEC_TR_47.primaryCenter.urbanFraction
+      },
+      drivers: {
+        localHour: 4,
+        month: 1,
+        isNight: true,
+        cloudCoverPct: 8,
+        wind10mSpeedKmh: 5,
+        wind10mDirDeg: 45
+      },
+      stations: [
+        {
+          stationId: 17275,
+          provinceCode: "TR-47",
+          lat: 37.3103,
+          lon: 40.7284,
+          elevationM: 1040,
+          tempC: 6.5,
+          pressureMslHpa: 1055.6,
+          subBasinId: "mardin_artuklu_escarpment_ridge",
+          urbanFraction: 0.72,
+          coldPoolSusceptibility: 0.08
+        },
+        {
+          stationId: 17276,
+          provinceCode: "TR-47",
+          icaoId: "LTCR",
+          lat: 37.2233,
+          lon: 40.6317,
+          elevationM: 523,
+          tempC: -1.2,
+          pressureMslHpa: 1055.8,
+          subBasinId: "kiziltepe_nusaybin_mesopotamian_plain",
+          urbanFraction: 0.24,
+          coldPoolSusceptibility: 0.84,
+          excludeFromCenterHeadline: true
+        },
+        {
+          stationId: 18332,
+          provinceCode: "TR-47",
+          lat: 37.2058,
+          lon: 40.5725,
+          elevationM: 480,
+          tempC: -2.0,
+          pressureMslHpa: 1055.9,
+          subBasinId: "kiziltepe_nusaybin_mesopotamian_plain",
+          urbanFraction: 0.56,
+          coldPoolSusceptibility: 0.82,
+          excludeFromCenterHeadline: true
+        },
+        {
+          stationId: 17280,
+          provinceCode: "TR-21",
+          icaoId: "LTCC",
+          lat: 37.8939,
+          lon: 40.201,
+          elevationM: 686,
+          tempC: -8.5
+        }
+      ]
+    })!;
+    expect(mardinCenterSolved.rejectedCrossBorderCount).toBe(1);
+    expect(mardinCenterSolved.tempC).toBeGreaterThan(5.5);
+    expect(mardinCenterSolved.pressureMslHpa).toBeCloseTo(1055.6, 1);
+
+    const kiziltepe488Solved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_47,
+      target: {
+        lat: 37.1939,
+        lon: 40.5861,
+        elevationM: 488
+      },
+      drivers: {
+        localHour: 4,
+        month: 1,
+        isNight: true,
+        cloudCoverPct: 8,
+        wind10mSpeedKmh: 4
+      },
+      stations: [
+        {
+          stationId: 17275,
+          provinceCode: "TR-47",
+          lat: 37.3103,
+          lon: 40.7284,
+          elevationM: 1040,
+          tempC: 6.5
+        },
+        {
+          stationId: 17276,
+          provinceCode: "TR-47",
+          icaoId: "LTCR",
+          lat: 37.2233,
+          lon: 40.6317,
+          elevationM: 523,
+          tempC: -1.2
+        },
+        {
+          stationId: 18332,
+          provinceCode: "TR-47",
+          lat: 37.2058,
+          lon: 40.5725,
+          elevationM: 480,
+          tempC: -2.0
+        }
+      ]
+    })!;
+    expect(kiziltepe488Solved.tempC).toBeLessThan(-0.8);
+    expect(mardinCenterSolved.tempC - kiziltepe488Solved.tempC).toBeGreaterThan(7.0);
+
+    // 7B. Diyarbakır Merkez (17281, 674 m, -6.2°C) vs LTCC/17280 (686 m ayaz pisti, -12.4°C) gece UHI karantinası
+    const diyarNightSolved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_21,
+      target: {
+        lat: SPEC_TR_21.primaryCenter.lat,
+        lon: SPEC_TR_21.primaryCenter.lon,
+        elevationM: SPEC_TR_21.primaryCenter.demVerifiedElevationM
+      },
+      drivers: {
+        localHour: 4,
+        month: 1,
+        isNight: true,
+        cloudCoverPct: 5,
+        wind10mSpeedKmh: 3,
+        hasSnowpack: true
+      },
+      stations: [
+        {
+          stationId: 17281,
+          provinceCode: "TR-21",
+          lat: 37.9094,
+          lon: 40.2133,
+          elevationM: 674,
+          tempC: -6.2,
+          pressureMslHpa: 1056.2
+        },
+        {
+          stationId: 17280,
+          provinceCode: "TR-21",
+          lat: 37.8939,
+          lon: 40.201,
+          elevationM: 686,
+          tempC: -12.4,
+          pressureMslHpa: 1056.3
+        },
+        {
+          stationId: "LTCC",
+          icaoId: "LTCC",
+          provinceCode: "TR-21",
+          lat: 37.8939,
+          lon: 40.201,
+          elevationM: 686,
+          tempC: -12.4,
+          pressureMslHpa: 1056.3
+        }
+      ]
+    })!;
+    expect(diyarNightSolved.tempC).toBeGreaterThan(-6.8);
+    expect(diyarNightSolved.pressureMslHpa).toBeGreaterThan(1056.0);
+    for (const id of ["LTCC", 17280]) {
+      const c = diyarNightSolved.contributions.find((n) => n.stationId === id);
+      expect(c).toBeDefined();
+      expect(c!.usedColdBasinUnbias).toBe(true);
+      expect(c!.normalizedWeight).toBeLessThan(0.05);
+    }
+
+    // 7C. Batman Merkez (17282, 563 m, -2.4°C) vs LTCJ/17284 (555 m Batman Çayı sis ovası, -7.8°C) karantinası
+    const batmanNightSolved = solveProvinceTopographicSurface({
+      spec: SPEC_TR_72,
+      target: {
+        lat: SPEC_TR_72.primaryCenter.lat,
+        lon: SPEC_TR_72.primaryCenter.lon,
+        elevationM: SPEC_TR_72.primaryCenter.demVerifiedElevationM
+      },
+      drivers: {
+        localHour: 5,
+        month: 1,
+        isNight: true,
+        cloudCoverPct: 10,
+        wind10mSpeedKmh: 3
+      },
+      stations: [
+        {
+          stationId: 17282,
+          provinceCode: "TR-72",
+          lat: 37.8636,
+          lon: 41.1562,
+          elevationM: 563,
+          tempC: -2.4,
+          pressureMslHpa: 1055.7
+        },
+        {
+          stationId: 17284,
+          provinceCode: "TR-72",
+          lat: 37.929,
+          lon: 41.1166,
+          elevationM: 555,
+          tempC: -7.8,
+          pressureMslHpa: 1055.8
+        },
+        {
+          stationId: "LTCJ",
+          icaoId: "LTCJ",
+          provinceCode: "TR-72",
+          lat: 37.929,
+          lon: 41.1166,
+          elevationM: 555,
+          tempC: -7.8,
+          pressureMslHpa: 1055.8
+        }
+      ]
+    })!;
+    expect(batmanNightSolved.tempC).toBeGreaterThan(-3.0);
+    for (const id of ["LTCJ", 17284]) {
+      const c = batmanNightSolved.contributions.find((n) => n.stationId === id);
+      expect(c).toBeDefined();
+      expect(c!.usedColdBasinUnbias).toBe(true);
+      expect(c!.normalizedWeight).toBeLessThan(0.05);
+    }
+  });
+
+  it("8. Dalga 3D (c) Katalog & DEM Paritesi: Yenişehir (TR-21), Kulp/Lice, Kızıltepe/Nusaybin, Midyat, Hasankeyf (540m), Kozluk ve Sason (Mereto 2973m) dahil 36 TR_NATIONAL_CATALOG kaydı ile MGM_STATION_DEM_BY_ISTNO %100 eşleşir", () => {
+    // 1. provinceHint ile sesteş ve kritik ilçe aramaları
+    const yenisehirTr21 = searchTrNationalCatalog("Yenişehir", {
+      provinceHint: "TR-21"
+    });
+    expect(yenisehirTr21[0]?.id).toBe("tr-21-yenisehir");
+    expect(yenisehirTr21[0]?.provinceCode).toBe("TR-21");
+    expect(yenisehirTr21[0]?.elevationM).toBe(691);
+    expect(yenisehirTr21[0]?.mgmSondurumIstNo).toBe(19916);
+    expect(MGM_STATION_DEM_BY_ISTNO[19916]).toBe(725);
+
+    const kulpHit = searchTrNationalCatalog("Kulp", { provinceHint: "TR-21" })[0]!;
+    const liceHit = searchTrNationalCatalog("Lice", { provinceHint: "TR-21" })[0]!;
+    expect(kulpHit.elevationM).toBe(1150);
+    expect(liceHit.elevationM).toBe(954);
+
+    const kiziltepeHit = searchTrNationalCatalog("Kızıltepe", {
+      provinceHint: "TR-47"
+    })[0]!;
+    const nusaybinHit = searchTrNationalCatalog("Nusaybin", {
+      provinceHint: "TR-47"
+    })[0]!;
+    const midyatHit = searchTrNationalCatalog("Midyat", {
+      provinceHint: "TR-47"
+    })[0]!;
+    expect(kiziltepeHit.elevationM).toBe(488);
+    expect(nusaybinHit.elevationM).toBe(488);
+    expect(midyatHit.elevationM).toBe(946);
+
+    const hasankeyfHit = searchTrNationalCatalog("Hasankeyf", {
+      provinceHint: "TR-72"
+    })[0]!;
+    const kozlukHit = searchTrNationalCatalog("Kozluk", {
+      provinceHint: "TR-72"
+    })[0]!;
+    const sasonHit = searchTrNationalCatalog("Sason", {
+      provinceHint: "TR-72"
+    })[0]!;
+    expect(hasankeyfHit.elevationM).toBe(540);
+    expect(kozlukHit.elevationM).toBe(875);
+    expect(sasonHit.elevationM).toBe(912);
+    expect(SPEC_TR_72.verticalProfileSpec.maxPhysicalPeakM).toBe(2973);
+
+    // 2. 36 ulusal katalog kaydının eksiksiz alt-havza haritası
+    const expectedSubBasinByProvinceAndSlug: Record<string, Record<string, string>> = {
+      "TR-21": {
+        diyarbakir: "diyarbakir_basalt_central_bowl",
+        baglar: "diyarbakir_basalt_central_bowl",
+        kayapinar: "diyarbakir_basalt_central_bowl",
+        sur: "diyarbakir_basalt_central_bowl",
+        yenisehir: "diyarbakir_basalt_central_bowl",
+        cinar: "diyarbakir_basalt_central_bowl",
+        bismil: "bismil_silvan_tigris_trough",
+        silvan: "bismil_silvan_tigris_trough",
+        ergani: "ergani_cermik_maden_foothill",
+        cermik: "ergani_cermik_maden_foothill",
+        egil: "ergani_cermik_maden_foothill",
+        cungus: "lice_kulp_cungus_taurus_wall",
+        dicle: "lice_kulp_cungus_taurus_wall",
+        hani: "lice_kulp_cungus_taurus_wall",
+        kocakoy: "lice_kulp_cungus_taurus_wall",
+        lice: "lice_kulp_cungus_taurus_wall",
+        hazro: "lice_kulp_cungus_taurus_wall",
+        kulp: "lice_kulp_cungus_taurus_wall"
+      },
+      "TR-47": {
+        mardin: "mardin_artuklu_escarpment_ridge",
+        artuklu: "mardin_artuklu_escarpment_ridge",
+        derik: "mardin_artuklu_escarpment_ridge",
+        yesilli: "mardin_artuklu_escarpment_ridge",
+        kiziltepe: "kiziltepe_nusaybin_mesopotamian_plain",
+        nusaybin: "kiziltepe_nusaybin_mesopotamian_plain",
+        mazidagi: "mazidagi_omerli_savur_high_plateau",
+        omerli: "mazidagi_omerli_savur_high_plateau",
+        savur: "mazidagi_omerli_savur_high_plateau",
+        midyat: "midyat_bagok_dargecit_turabdin",
+        dargecit: "midyat_bagok_dargecit_turabdin"
+      },
+      "TR-72": {
+        batman: "batman_tigris_ilisu_basin",
+        merkez: "batman_tigris_ilisu_basin",
+        besiri: "batman_tigris_ilisu_basin",
+        hasankeyf: "batman_tigris_ilisu_basin",
+        gercus: "gercus_midyat_limestone_ridge",
+        kozluk: "kozluk_sason_orographic_slope",
+        sason: "sason_mereto_alpine_wall"
+      }
+    };
+
+    const bursaIstNos = new Set<number>(
+      TR_NATIONAL_CATALOG.filter(
+        (e) => e.provinceCode === "TR-16" && e.mgmSondurumIstNo
+      ).map((e) => e.mgmSondurumIstNo!)
+    );
+
+    let totalCatalogChecked = 0;
+    for (const spec of ALL_SPECS) {
+      const hypso = TR81_HYPSOMETRIC_PROFILES[spec.provinceCode];
+      expect(spec.verticalProfileSpec.maxPhysicalPeakM).toBe(hypso.maxPhysicalPeakM);
+      expect(spec.verticalProfileSpec.snowElevationBands).toEqual(hypso.bands);
+      expect(spec.primaryCenter.demVerifiedElevationM).toBe(
+        MGM_STATION_DEM_BY_ISTNO[spec.primaryCenter.mgmIstNo]
+      );
+
+      const centerEntry = getTrProvinceCenterEntry(spec.provinceCode);
+      expect(centerEntry).toBeDefined();
+
+      const entries = getTrCatalogByProvince(spec.provinceCode);
+      for (const entry of entries) {
+        totalCatalogChecked++;
+        const geo = resolveProvinceCode({ lat: entry.lat, lon: entry.lon });
+        expect(geo.provinceCode, `${entry.id} poligon sapması`).toBe(spec.provinceCode);
+        expect(geo.method, `${entry.id} exact_polygon olmalı`).toBe("exact_polygon");
+
+        const meta = resolveProvinceTargetMetadata(spec, {
+          lat: entry.lat,
+          lon: entry.lon,
+          elevationM: entry.elevationM
+        });
+        expect(meta.targetSeaMaritimityIndex).toBe(0);
+
+        const expectedSubBasin =
+          expectedSubBasinByProvinceAndSlug[spec.provinceCode]?.[entry.slug];
+        expect(
+          expectedSubBasin,
+          `${spec.provinceCode}:${entry.slug} alt-havza eşleşmesi eksik`
+        ).toBeDefined();
+        expect(
+          meta.subBasinId,
+          `${entry.id} (${entry.elevationM}m) -> ${meta.subBasinId} !== ${expectedSubBasin}`
+        ).toBe(expectedSubBasin);
+
+        expect(entry.mgmSondurumIstNo).toBeDefined();
+        const ov = spec.stationOverrides[String(entry.mgmSondurumIstNo)];
+        expect(
+          ov,
+          `${entry.id} için stationOverrides[${entry.mgmSondurumIstNo}] eksik`
+        ).toBeDefined();
+        expect(ov.subBasinId).toBe(expectedSubBasin);
+      }
+
+      // 3. Tüm stationOverrides sayısal DEM değerleri MGM_STATION_DEM_BY_ISTNO ile %100 eşit olmalıdır
+      for (const [key, ov] of Object.entries(spec.stationOverrides)) {
+        expect(ov.lat).toBeDefined();
+        expect(ov.lon).toBeDefined();
+        const stGeo = resolveProvinceCode({ lat: ov.lat!, lon: ov.lon! });
+        expect(stGeo.provinceCode).toBe(spec.provinceCode);
+        expect(stGeo.method).toBe("exact_polygon");
+
+        const numId = Number(key);
+        if (Number.isFinite(numId) && numId > 0) {
+          expect(bursaIstNos.has(numId)).toBe(false);
+          expect(MGM_STATION_DEM_BY_ISTNO[numId]).toBeDefined();
+          expect(
+            ov.demElevationM,
+            `${spec.provinceCode} stationOverrides[${numId}] DEM uyumsuzluğu`
+          ).toBe(MGM_STATION_DEM_BY_ISTNO[numId]);
+          expect(STATIC_MGM_ISTNO_OWNER_PROVINCE[numId]).toBe(spec.provinceCode);
+        }
+      }
+    }
+
+    expect(totalCatalogChecked).toBe(36);
   });
 });

@@ -88,27 +88,27 @@ const SPEC_TR_55_ENGINE = Object.freeze({
   subBasins: Object.freeze([
     Object.freeze({
       id: "samsun_coastal_core",
-      labelTr: "Atakum – İlkadım – Canik – Yakakent Orta Karadeniz Kıyı Hattı",
+      labelTr: "Atakum – İlkadım – Canik – Ondokuzmayıs – Alaçam – Yakakent Orta Karadeniz Kıyı Hattı",
       polygonOrBbox: Object.freeze({
-        minLat: 41.22,
-        maxLat: 41.66,
-        minLon: 35.42,
+        minLat: 41.2,
+        maxLat: 41.53,
+        minLon: 35.86,
         maxLon: 36.44
       }),
-      elevationRangeM: Object.freeze([0, 180] as const),
+      elevationRangeM: Object.freeze([0, 50] as const),
       defaultZone: "coastal_marine",
       defaultUrbanFraction: 0.72
     }),
     Object.freeze({
       id: "bafra_carsamba_alluvial_deltas",
-      labelTr: "Bafra (Kızılırmak) & Çarşamba–Terme (Yeşilırmak) Alüvyal Sis/Delta Ovaları",
+      labelTr: "Bafra (Kızılırmak) & Çarşamba–Terme–Tekkeköy (Yeşilırmak) Alüvyal Sis/Delta Ovaları",
       polygonOrBbox: Object.freeze({
-        minLat: 41.12,
+        minLat: 40.96,
         maxLat: 41.75,
-        minLon: 35.78,
-        maxLon: 37.18
+        minLon: 35.915,
+        maxLon: 37.22
       }),
-      elevationRangeM: Object.freeze([0, 95] as const),
+      elevationRangeM: Object.freeze([0, 120] as const),
       defaultZone: "coastal_marine",
       defaultUrbanFraction: 0.28
     }),
@@ -188,6 +188,29 @@ const SPEC_TR_55_ENGINE = Object.freeze({
       coldPoolSusceptibility: 0.16,
       verticalStratumRole: "coastal_or_gap"
     }),
+    "19381": Object.freeze({
+      stationId: 19381,
+      nameTr: "Canik Kentsel Kıyı",
+      lat: 41.2658,
+      lon: 36.3545,
+      demElevationM: 29,
+      subBasinId: "samsun_coastal_core",
+      urbanFraction: 0.72,
+      coldPoolSusceptibility: 0.18,
+      verticalStratumRole: "coastal_or_gap"
+    }),
+    "19226": Object.freeze({
+      stationId: 19226,
+      nameTr: "Yakakent Batı Karadeniz Kıyısı",
+      lat: 41.6325,
+      lon: 35.5289,
+      demElevationM: 3,
+      subBasinId: "samsun_coastal_core",
+      urbanFraction: 0.36,
+      coldPoolSusceptibility: 0.16,
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
+    }),
     "17031": Object.freeze({
       stationId: 17031,
       nameTr: "Samsun Çarşamba Havalimanı (LTFH Delta Sis/Çiy)",
@@ -197,7 +220,8 @@ const SPEC_TR_55_ENGINE = Object.freeze({
       subBasinId: "bafra_carsamba_alluvial_deltas",
       urbanFraction: 0.18,
       coldPoolSusceptibility: 0.62,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     }),
     LTFH: Object.freeze({
       stationId: "LTFH",
@@ -208,7 +232,8 @@ const SPEC_TR_55_ENGINE = Object.freeze({
       subBasinId: "bafra_carsamba_alluvial_deltas",
       urbanFraction: 0.18,
       coldPoolSusceptibility: 0.62,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     }),
     "18133": Object.freeze({
       stationId: 18133,
@@ -219,7 +244,8 @@ const SPEC_TR_55_ENGINE = Object.freeze({
       subBasinId: "bafra_carsamba_alluvial_deltas",
       urbanFraction: 0.24,
       coldPoolSusceptibility: 0.54,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     }),
     "19340": Object.freeze({
       stationId: 19340,
@@ -230,7 +256,8 @@ const SPEC_TR_55_ENGINE = Object.freeze({
       subBasinId: "bafra_carsamba_alluvial_deltas",
       urbanFraction: 0.34,
       coldPoolSusceptibility: 0.48,
-      verticalStratumRole: "coastal_or_gap"
+      verticalStratumRole: "coastal_or_gap",
+      excludeFromCenterHeadline: true
     }),
     "18540": Object.freeze({
       stationId: 18540,
@@ -541,5 +568,6 @@ const SPEC_TR_55_ENGINE = Object.freeze({
   })
 } satisfies ProvinceEngineSpec);
 
-export const PROVINCE_SPEC_TR_55: ProvinceSpec = SPEC_TR_55_ENGINE;
+export const SPEC_TR_55: ProvinceSpec = SPEC_TR_55_ENGINE;
+export const PROVINCE_SPEC_TR_55: ProvinceSpec = SPEC_TR_55;
 export default PROVINCE_SPEC_TR_55;
