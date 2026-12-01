@@ -16,10 +16,8 @@ import {
   useWeatherStatus
 } from "@/context/WeatherContext";
 import {
-  describeFreshnessBannerTr,
   formatClockTr,
-  formatFreshnessAgeTr,
-  formatSourceTierTr
+  formatFreshnessAgeTr
 } from "@/lib/forecast-resilience";
 import { atmosUiSfx } from "@/lib/ui-sfx";
 
@@ -28,9 +26,7 @@ function ForecastFreshnessBannerBase() {
   const { bundle, activeLocation } = useWeatherData();
   const {
     error,
-    freshness,
     isStale,
-    isDegraded,
     isOffline,
     isRevalidating,
     loading,
@@ -41,14 +37,16 @@ function ForecastFreshnessBannerBase() {
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
+  const isHomeRoute = !pathname || pathname === "/";
   const hasHardFailure = !bundle && Boolean(error || isOffline);
+  const showHardFailureBanner = hasHardFailure && !isHomeRoute;
 
   const visible =
     pathname !== "/play" &&
     Boolean(
       justRecovered ||
-        hasHardFailure ||
-        (bundle && (isStale || isDegraded || isOffline))
+        showHardFailureBanner ||
+        (bundle && (isStale || isOffline))
     );
 
   useEffect(() => {
@@ -72,10 +70,10 @@ function ForecastFreshnessBannerBase() {
           <div className="flex items-center gap-2.5">
             <CheckCircle2 className="h-4 w-4 shrink-0 text-signal-emerald" />
             <span className="font-medium text-emerald-200">
-              Canlı model bağlantısı yeniden sağlandı
+              Bağlantı yeniden sağlandı
             </span>
             <span className="hidden text-ink-secondary sm:inline">
-              · Güncel tahmin verileri kesintisiz olarak ekrana aktarıldı.
+              · Hava durumu verileri güncellendi.
             </span>
           </div>
           {bundle && (
@@ -89,7 +87,7 @@ function ForecastFreshnessBannerBase() {
   }
 
   if (!bundle) {
-    if (!hasHardFailure) return null;
+    if (!showHardFailureBanner) return null;
 
     const hardBorderCls = isOffline
       ? "border-signal-amber/45 bg-[#161006]/95"
@@ -125,17 +123,12 @@ function ForecastFreshnessBannerBase() {
                   className={`font-display text-xs sm:text-sm font-semibold ${hardAccentTextCls}`}
                 >
                   {activeLocation.name} ·{" "}
-                  {isOffline ? "Çevrimdışı Mod" : "Canlı Model Servisi Kesintisi"}
-                </span>
-                <span
-                  className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] tabular ${hardBadgeCls}`}
-                >
-                  {isOffline ? "Önbellek Yok" : "Bağlantı Hatası"}
+                  {isOffline ? "Çevrimdışı Mod" : "Veriler şu an alınamıyor"}
                 </span>
               </div>
               <p className="text-[11px] sm:text-xs text-ink-secondary leading-relaxed">
                 {error ??
-                  "Çevrimdışı mod — önbellekte bu istasyon için kayıt bulunamadı."}
+                  "İnternet bağlantınızı kontrol edip yeniden deneyin."}
               </p>
             </div>
           </div>
@@ -147,7 +140,7 @@ function ForecastFreshnessBannerBase() {
               !loading &&
               !isRevalidating && (
                 <span className="rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-ink-secondary">
-                  Oto-kontrol: {retryCountdownSec} sn
+                  Yeniden deneme: {retryCountdownSec} sn
                 </span>
               )}
 
@@ -168,9 +161,7 @@ function ForecastFreshnessBannerBase() {
                 }`}
               />
               <span>
-                {loading || isRevalidating
-                  ? "Kontrol Ediliyor..."
-                  : "Şimdi Denetle"}
+                {loading || isRevalidating ? "Yükleniyor..." : "Yeniden Dene"}
               </span>
             </button>
           </div>
@@ -179,35 +170,15 @@ function ForecastFreshnessBannerBase() {
     );
   }
 
-  const effectiveFreshness = freshness ?? {
-    status: isOffline ? ("stale" as const) : ("live" as const),
-    sourceTier: "client-cache" as const,
-    fetchedAt: bundle.fetchedAt,
-    cachedAtMs: Date.parse(bundle.fetchedAt) || nowMs,
-    ageSeconds: Math.max(
-      0,
-      Math.round((nowMs - (Date.parse(bundle.fetchedAt) || nowMs)) / 1000)
-    )
-  };
-
-  const desc = describeFreshnessBannerTr({
-    freshness: effectiveFreshness,
-    isOffline,
-    timezone: bundle.timezone,
-    nowMs
-  });
   const ageText = formatFreshnessAgeTr(bundle.fetchedAt, nowMs);
   const clockText = formatClockTr(bundle.fetchedAt, bundle.timezone);
-  const tierLabel = formatSourceTierTr(effectiveFreshness.sourceTier);
 
-  const isAmber = isOffline || isStale;
-  const borderCls = isAmber
-    ? "border-signal-amber/40 bg-[#161006]/94"
-    : "border-signal-sky/35 bg-[#071322]/94";
-  const accentTextCls = isAmber ? "text-amber-200" : "text-sky-200";
-  const badgeCls = isAmber
-    ? "border-signal-amber/35 bg-signal-amber/15 text-amber-200"
-    : "border-signal-sky/35 bg-signal-sky/15 text-sky-200";
+  const headlineText = isOffline
+    ? "Çevrimdışı görünüm · Son kaydedilen veriler gösteriliyor"
+    : "Veriler güncelleniyor · Son kaydedilen tahmin gösteriliyor";
+  const detailText = isOffline
+    ? "İnternet bağlantısı sağlandığında hava durumu otomatik olarak güncellenecek."
+    : "Güncel veriler arka planda yenileniyor.";
 
   return (
     <div
@@ -215,13 +186,9 @@ function ForecastFreshnessBannerBase() {
       aria-live="polite"
       className="mx-auto mb-4 max-w-7xl px-4 sm:px-6 lg:px-8"
     >
-      <div
-        className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs shadow-[0_12px_34px_rgba(0,0,0,0.42)] ${borderCls}`}
-      >
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-signal-amber/40 bg-[#161006]/94 px-4 py-3 text-xs shadow-[0_12px_34px_rgba(0,0,0,0.42)]">
         <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
-          <div
-            className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border sm:mt-0 ${badgeCls}`}
-          >
+          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-signal-amber/35 bg-signal-amber/15 text-amber-200 sm:mt-0">
             {isOffline ? (
               <WifiOff className="h-4 w-4" />
             ) : (
@@ -231,23 +198,16 @@ function ForecastFreshnessBannerBase() {
 
           <div className="min-w-0 space-y-0.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`font-display text-xs sm:text-sm font-semibold ${accentTextCls}`}
-              >
-                {desc.headline}
-              </span>
-              <span
-                className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] tabular ${badgeCls}`}
-              >
-                {tierLabel}
+              <span className="font-display text-xs sm:text-sm font-semibold text-amber-200">
+                {headlineText}
               </span>
               <span className="inline-flex items-center gap-1 font-mono text-[11px] text-ink-secondary tabular">
                 <Clock className="h-3 w-3 opacity-75" />
-                Son veri: {clockText} ({ageText})
+                Son güncelleme: {clockText} ({ageText})
               </span>
             </div>
             <p className="text-[11px] sm:text-xs text-ink-secondary leading-relaxed">
-              {desc.detail}
+              {detailText}
             </p>
           </div>
         </div>
@@ -258,7 +218,7 @@ function ForecastFreshnessBannerBase() {
             retryCountdownSec > 0 &&
             !isRevalidating && (
               <span className="rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-ink-secondary">
-                Oto-kontrol: {retryCountdownSec} sn
+                Yeniden deneme: {retryCountdownSec} sn
               </span>
             )}
 
@@ -279,9 +239,7 @@ function ForecastFreshnessBannerBase() {
               }`}
             />
             <span>
-              {loading || isRevalidating
-                ? "Kontrol Ediliyor..."
-                : "Şimdi Denetle"}
+              {loading || isRevalidating ? "Yükleniyor..." : "Şimdi Güncelle"}
             </span>
           </button>
         </div>

@@ -754,25 +754,24 @@ export function resolveObservatoryDensityMode(
   summary: SnowAndLightningObservatorySummary,
   daily: DailyPoint[]
 ): ObservatoryDensityMode {
-  const isCalmMode0 =
-    !summary.hasAnySnow15d &&
-    summary.maxIcingRisk48h === "none" &&
-    summary.lightningRadar.safetyLevel === "safe" &&
-    summary.peak48hLightningProbPct <= 20;
-
-  if (isCalmMode0) {
-    return 0;
-  }
+  // Tek-konum kuralı: yalnızca seçili konumun kendi kar, buzlanma ve şimşek sinyali dikkate alınır;
+  // başka rakım/zirve bantlarındaki (`elevationSnowBands`) kar bu bileşeni uyandırmaz.
+  const hasOwnDailySnow = daily.some(
+    (d) =>
+      (d.airSnowSumCm ?? 0) >= 0.1 ||
+      sanitizeDaySnowProbPct(d) >= 30 ||
+      (d.maxSnowpackDepthCm ?? 0) >= 0.2
+  );
+  const hasOwnSummarySnow =
+    (summary.total15dAirSnowCm ?? 0) >= 0.1 ||
+    (summary.total15dGroundSnowCm ?? 0) >= 0.1 ||
+    (summary.peak15dSnowpackCm ?? 0) >= 0.2 ||
+    (daily.length === 0 && summary.hasAnySnow15d);
 
   const hasSnowSignal =
-    summary.hasAnySnow15d ||
-    summary.maxIcingRisk48h !== "none" ||
-    daily.some(
-      (d) =>
-        (d.airSnowSumCm ?? 0) >= 0.1 ||
-        sanitizeDaySnowProbPct(d) >= 30 ||
-        (d.elevationSnowBands?.some((b) => b.airSnowCm >= 0.5) ?? false)
-    );
+    hasOwnSummarySnow ||
+    hasOwnDailySnow ||
+    summary.maxIcingRisk48h !== "none";
 
   const hasLightningSignal =
     summary.lightningRadar.safetyLevel !== "safe" ||
@@ -887,7 +886,7 @@ function buildDailyFallbackRadar(
   if (ring15.status === "severe" || ring15.status === "active") {
     safetyLevel = "shelter_now";
     safetyTitleTr = isTsnow
-      ? "ACİL: Gökgürültülü Kar (Thundersnow) — Kapalı Alana Geçin"
+      ? "ACİL: Gök Gürültülü Kar — Kapalı Alana Geçin"
       : "30-30 KURALI AKTİF: 15 km İçinde Yıldırım Tehlikesi";
     safetyDetailTr = `${day.dayName} gününün zirve konvektif diliminde 0–15 km merkez halkada yüksek deşarj riski öngörülüyor.`;
   } else if (ring40.status === "severe" || ring40.status === "active") {
@@ -1770,17 +1769,7 @@ function SnowAndLightningObservatoryBase({
     const firstCitySnow = daily.find(
       (d) => (d.airSnowSumCm ?? 0) >= 0.1 || sanitizeDaySnowProbPct(d) >= 25
     );
-    if (firstCitySnow) return firstCitySnow.date;
-    const firstHighlandSnow = daily.find((d) => {
-      const isDayBoneDry =
-        (d.precipSum ?? 0) < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM &&
-        (d.precipProbabilityMax ?? 0) < 15 &&
-        (d.airSnowSumCm ?? 0) < 0.05;
-      return d.elevationSnowBands?.some(
-        (b) => b.airSnowCm >= 0.3 || (!isDayBoneDry && b.snowProbPct >= 30)
-      );
-    });
-    return firstHighlandSnow?.date ?? daily[0]?.date ?? "";
+    return firstCitySnow?.date ?? daily[0]?.date ?? "";
   }, [daily, summary]);
 
   const [userInspect, setUserInspect] = useState<UserInspectOverride | null>(null);
@@ -2009,36 +1998,7 @@ function SnowAndLightningObservatoryBase({
     [daily]
   );
 
-  const highBandOnlySnowDatesCount15d = useMemo(
-    () =>
-      daily.filter((d) => {
-        const hasRef =
-          (d.airSnowSumCm ?? 0) >= 0.1 || sanitizeDaySnowProbPct(d) >= 20;
-        if (hasRef) return false;
-        return (
-          d.elevationSnowBands?.some(
-            (b) => Math.abs(b.elevationM - refElevM) >= 250 && b.airSnowCm >= 0.5
-          ) ?? false
-        );
-      }).length,
-    [daily, refElevM]
-  );
 
-  const summit15dStats = useMemo(() => {
-    let totalAirCm = 0;
-    let summitElev: number | null = null;
-    for (const d of daily) {
-      const sb = d.elevationSnowBands?.[d.elevationSnowBands.length - 1];
-      if (sb && Math.abs(sb.elevationM - refElevM) >= 250) {
-        summitElev = sb.elevationM;
-        totalAirCm += sb.airSnowCm ?? 0;
-      }
-    }
-    return {
-      summitElevM: summitElev,
-      total15dSummitAirCm: Number(totalAirCm.toFixed(1))
-    };
-  }, [daily, refElevM]);
 
   const minTemp15dC = useMemo(
     () => daily.reduce((m, d) => Math.min(m, d.tempMin), Infinity),
@@ -2354,7 +2314,13 @@ function SnowAndLightningObservatoryBase({
     handleSelectHour(targetGlobalIdx);
   };
 
-  // Mode 0 Compact ~64px Status Strip
+  // Sakin Mod (mode === 0): Seçili konumun kendisinde aktif kar, buzlanma veya şimşek riski yoksa
+  // 64px kompakt şerit bile render edilmez — doğrudan null döner.
+  if (densityMode === 0 && !userExpanded && !scrubbedHourHasActiveHazard) {
+    return null;
+  }
+
+  // Aktif modda (mode 1/2/3) kullanıcı manuel olarak 'Kompakt Görünüm' seçtiyse tek satır özet göster
   if (showCompactMode0Bar) {
     const radarHorizonLabel = formatDistance(100, unit);
     const radarShortStatus =
@@ -2526,22 +2492,8 @@ function SnowAndLightningObservatoryBase({
     cityName
   );
 
-  const isInspectedWindowBoneDry = isHourView
-    ? cleanActiveHourSnow.isBoneDry
-    : (activeDay.precipSum ?? 0) < PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM &&
-      (activeDay.precipProbabilityMax ?? 0) < 15 &&
-      (activeDay.airSnowSumCm ?? 0) < 0.05;
-
   const inspectedAirTempC = isHourView ? activeHour.temperature : activeDay.tempMin;
   const isDryColdNoSnow = !showActiveSnowLine && inspectedAirTempC <= 4.0;
-  const activeSummitBand =
-    elevationBands.length > 0 ? elevationBands[elevationBands.length - 1] : undefined;
-  const hasOnlyHigherBandSnowActive =
-    airSnowValCm < 0.1 &&
-    snowProbPct < 20 &&
-    activeSummitBand !== undefined &&
-    Math.abs(activeSummitBand.elevationM - refElevM) >= 250 &&
-    activeSummitBand.airSnowCm >= 0.4;
 
   const activeReferenceBand = (() => {
     if (elevationBands.length === 0) return null;
@@ -2559,7 +2511,7 @@ function SnowAndLightningObservatoryBase({
     }
     return best;
   })();
-  const activeReferenceBandId = activeReferenceBand?.id ?? null;
+
 
   const resolvedLiveSnowpackCm: number | null = (() => {
     if (
@@ -2781,18 +2733,7 @@ function SnowAndLightningObservatoryBase({
                   {formatSnowDepth(summary.total15dRoadSnowCm, unit)}
                 </strong>
               </span>
-              {summit15dStats.summitElevM !== null &&
-                summit15dStats.total15dSummitAirCm >= 0.5 && (
-                  <>
-                    <span className="text-white/20">·</span>
-                    <span className="text-indigo-200">
-                      Zirve ({formatElevation(summit15dStats.summitElevM, unit)}):{" "}
-                      <strong>
-                        {formatSnowDepth(summit15dStats.total15dSummitAirCm, unit)}
-                      </strong>
-                    </span>
-                  </>
-                )}
+
             </div>
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
               {liveSnowpackBadgeText && (
@@ -2813,10 +2754,8 @@ function SnowAndLightningObservatoryBase({
               )}
               <span className="text-ink-muted">
                 {refSnowDatesCount15d > 0
-                  ? `${refSnowDatesCount15d} tarihte seçili rakımda kar sinyali`
-                  : highBandOnlySnowDatesCount15d > 0
-                    ? `Seçili rakımda 0 · ${highBandOnlySnowDatesCount15d} tarihte yalnızca zirvede kar`
-                    : "15 günde seçili rakımda kar sinyali yok"}
+                  ? `${refSnowDatesCount15d} günde kar sinyali`
+                  : "15 günde kar sinyali yok"}
               </span>
             </div>
           </div>
@@ -2825,7 +2764,7 @@ function SnowAndLightningObservatoryBase({
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink-muted">
               <span>
-                Tarih seçerek o günün 24 saatlik havada, çimde, asfaltta ve zirvede kar bütçesini inceleyin:
+                Tarih seçerek o günün 24 saatlik havada, çimde ve asfaltta kar durumunu inceleyin:
               </span>
               {firstHourIdxOfSelectedDate !== undefined && !isHourView && (
                 <button
@@ -2850,15 +2789,7 @@ function SnowAndLightningObservatoryBase({
                 const dAir = d.airSnowSumCm ?? 0;
                 const dGnd = d.groundSnowSumCm ?? 0;
                 const dProb = sanitizeDaySnowProbPct(d);
-                const summitBand =
-                  d.elevationSnowBands?.[d.elevationSnowBands.length - 1];
-                const summitAir = summitBand?.airSnowCm ?? 0;
-                const isSummitDistinct =
-                  summitBand !== undefined &&
-                  Math.abs(summitBand.elevationM - refElevM) >= 250;
                 const hasCenterSnow = dAir >= 0.1 || dProb >= 20;
-                const hasOnlySummitSnow =
-                  !hasCenterSnow && isSummitDistinct && summitAir >= 0.4;
 
                 return (
                   <button
@@ -2913,19 +2844,6 @@ function SnowAndLightningObservatoryBase({
                           <strong>{formatSnowDepth(dGnd, unit)}</strong>
                         </div>
                       </div>
-                    ) : hasOnlySummitSnow ? (
-                      <div className="rounded-lg border border-indigo-300/20 bg-indigo-400/10 px-2 py-1 font-mono text-[10px] text-indigo-200">
-                        <div className="flex items-center justify-between">
-                          <span>
-                            {refRoleShortTr === "Seçili İlçe" ? "İlçe:" : "Merkez:"}
-                          </span>
-                          <span>{formatSnowDepth(0, unit)}</span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span>Zirve:</span>
-                          <strong>{formatSnowDepth(summitAir, unit)}</strong>
-                        </div>
-                      </div>
                     ) : (
                       <div className="rounded-lg border border-white/[0.05] bg-white/[0.02] px-2 py-1 font-mono text-[10px] text-ink-muted">
                         <div>Hava: {formatSnowDepth(0, unit)}</div>
@@ -2938,23 +2856,7 @@ function SnowAndLightningObservatoryBase({
             </div>
           </div>
 
-          {/* Merkez/İlçe vs. Zirve Ayrım Şeridi: Seçili rakımda 0 kar olup yalnızca zirvede kar varsa açıkça bildir */}
-          {hasOnlyHigherBandSnowActive && activeSummitBand && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-400/30 bg-indigo-500/10 px-3.5 py-2 font-mono text-[11px] text-indigo-100 tabular">
-              <span>
-                {refRoleShortTr} ({formatElevation(refElevM, unit)}) için kar beklenmiyor (
-                <strong>{formatSnowDepth(0, unit)}</strong>); kar yağışı yüksek rakım/zirve kuşağında (
-                <strong>
-                  {activeSummitBand.labelTr} · {formatElevation(activeSummitBand.elevationM, unit)}
-                </strong>
-                ) etkili:{" "}
-                <strong className="text-sky-200">
-                  {formatSnowDepth(activeSummitBand.airSnowCm, unit, snowRatePerOpt)}
-                </strong>
-                .
-              </span>
-            </div>
-          )}
+
 
           {/* 3. Seçili Tarih (24s) veya Seçili Saat (1s) İçin 4 Ana Keskin Kar Bütçe Kartı */}
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 tabular">
@@ -3139,140 +3041,6 @@ function SnowAndLightningObservatoryBase({
             />
           )}
 
-          {/* 4. 4-Bant Rakım Kar Kesiti (Alt Havza / Merkez / Yamaç / Zirve) */}
-          {elevationBands.length > 0 && (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink-secondary">
-                <span className="flex items-center gap-1.5">
-                  <Mountain className="h-3.5 w-3.5 text-sky-300" />
-                  <span>
-                    4-Kademeli Rakım Kar Kesiti (
-                    {isHourView
-                      ? `${activeHour.dayLabel} ${activeHour.hourLabel}`
-                      : `${activeDay.dayName} · ${formatShortDateTr(activeDay.date)}`}
-                    )
-                  </span>
-                </span>
-                <span className="text-[10px] text-ink-muted">
-                  Havada vs. Zeminde Tutan
-                </span>
-              </div>
-
-              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 font-mono text-xs tabular">
-                {elevationBands.map((b) => {
-                  const bandAirCm =
-                    isInspectedWindowBoneDry && b.airSnowCm < 0.05 ? 0 : b.airSnowCm;
-                  const bandGroundCm =
-                    isInspectedWindowBoneDry && b.airSnowCm < 0.05
-                      ? 0
-                      : b.groundSnowCm;
-                  const bandRoadCm =
-                    isInspectedWindowBoneDry && b.airSnowCm < 0.05 ? 0 : b.roadSnowCm;
-                  const bandSnowProb =
-                    isInspectedWindowBoneDry && bandAirCm < 0.05
-                      ? 0
-                      : Math.max(0, Math.min(100, Math.round(b.snowProbPct)));
-                  const hasSnow = bandAirCm >= 0.1 || bandSnowProb >= 20;
-                  const isRefBand = activeReferenceBandId === b.id;
-                  return (
-                    <div
-                      key={b.id}
-                      className={`rounded-xl border p-3 space-y-1.5 ${
-                        isRefBand
-                          ? "border-sky-300/55 bg-sky-400/[0.11] shadow-[inset_0_1px_0_rgba(125,211,252,0.22)]"
-                          : hasSnow
-                            ? "border-sky-300/30 bg-[#091426]/85"
-                            : "border-white/[0.07] bg-obsidian-950/55"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-sans text-xs font-semibold text-ink-primary truncate">
-                          {b.labelTr}
-                        </span>
-                        <div className="flex shrink-0 items-center gap-1">
-                          {isRefBand && (
-                            <span className="rounded bg-sky-400/20 px-1.5 py-0.5 text-[9px] font-semibold text-sky-100">
-                              Aktif
-                            </span>
-                          )}
-                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-sky-200">
-                            {formatElevation(b.elevationM, unit)}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-1 text-[10px] text-ink-muted">
-                        <span>
-                          T{" "}
-                          {formatTemperature(b.tempMeanC, unit, {
-                            decimals: 1,
-                            showUnit: true
-                          })}{" "}
-                          (Tw{" "}
-                          {formatTemperature(b.wetBulbMeanC, unit, {
-                            decimals: 1,
-                            showUnit: true
-                          })}
-                          )
-                        </span>
-                        <span className="shrink-0 text-sky-300">
-                          ❄ %{bandSnowProb}
-                        </span>
-                      </div>
-
-                      <div className="space-y-0.5 pt-0.5 text-[11px]">
-                        <div className="flex items-center justify-between">
-                          <span className="text-ink-secondary">Havada:</span>
-                          <strong
-                            className={
-                              bandAirCm > 0 ? "text-sky-200" : "text-ink-muted"
-                            }
-                          >
-                            {formatSnowDepth(
-                              bandAirCm,
-                              unit,
-                              isHourView ? { per: "hour" } : undefined
-                            )}
-                          </strong>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="text-ink-secondary">Zeminde:</span>
-                          <strong
-                            className={
-                              bandGroundCm > 0 ? "text-white" : "text-ink-muted"
-                            }
-                          >
-                            {formatSnowDepth(
-                              bandGroundCm,
-                              unit,
-                              isHourView ? { per: "hour" } : undefined
-                            )}
-                          </strong>
-                        </div>
-                        <div className="flex items-center justify-between text-[10px] text-ink-muted">
-                          <span>Asfalt / Örtü:</span>
-                          <span>
-                            {formatSnowDepth(
-                              bandRoadCm,
-                              unit,
-                              isHourView ? { per: "hour" } : undefined
-                            )}{" "}
-                            / {formatSnowDepth(b.maxSnowpackCm, unit)}
-                          </span>
-                        </div>
-                      </div>
-
-                      {b.snowQualityTr !== "Yok" && bandAirCm > 0 && (
-                        <div className="truncate rounded bg-sky-400/10 px-1.5 py-0.5 text-[10px] text-sky-200">
-                          {b.snowQualityTr} ({b.slr}:1)
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </div>
       ) : (
         /* Mod 1 (Yaz Orajı Aktif, Kar Sakin): Tek Tıkla Açılır Kompakt Kar Çekmecesi */
@@ -3478,7 +3246,7 @@ function SnowAndLightningObservatoryBase({
                   }`}
                 >
                   {activeRadar.isThundersnowNow
-                    ? "Thundersnow!"
+                    ? "Gök Gürültülü Kar"
                     : summary.hasThundersnow168h
                       ? "Haftada Var"
                       : "Yok"}

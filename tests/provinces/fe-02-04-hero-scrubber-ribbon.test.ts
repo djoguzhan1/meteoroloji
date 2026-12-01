@@ -664,14 +664,22 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
         expect(heroCockpitOnlyHtml).not.toContain("Hafif Yağmurlu");
         expect(heroCockpitOnlyHtml).toContain("0.0 mm");
         expect(heroCockpitOnlyHtml).toContain("PoP %6");
-        expect(heroCockpitOnlyHtml).toContain("0°C Sınırı: 1054 m");
+        expect(heroCockpitOnlyHtml).toContain("Yağış Durumu");
+        expect(heroCockpitOnlyHtml).toContain("Yağış Yok");
+        expect(heroCockpitOnlyHtml).toContain("Don / Buzlanma Riski");
         expect(heroCockpitOnlyHtml).not.toContain("Kar Sınırı");
-        expect(hibritOnlyHtml).not.toContain("Kar Sınırı");
+        expect(hibritOnlyHtml).toBe("");
+        expect(heroHtml).not.toContain('id="hibrit"');
         expect(heroHtml).not.toContain("Kar Sınırı:");
 
         // Sıfır Bursa / Uludağ / Marmara / Lodos Föhnü / LTBR sızıntısı
         expect(heroHtml).not.toMatch(/Bursa|Uludağ|Marmara|Lodos F[öo]h?n|LTBR/i);
-        expect(heroHtml).toContain("Kayseri Radyasyonel Soğuk Havuz / Enversiyon");
+        expect(
+          resolveSafeRegimeLabel(
+            kayseriBundle.hybrid.engineMeta,
+            resolveHeroProvinceIdentity(kayseriBundle, kayseriBundle.location)
+          )
+        ).toBe("Kayseri Radyasyonel Soğuk Havuz / Enversiyon");
       }
 
       // Her 15dk dilimi < 0.05 mm iken RadarNowcastRibbon hayalet şerit render etmez
@@ -809,10 +817,11 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
     expect(tel.snowLineM).toBe(1420);
     expect(tel.freezingLevelM).toBe(2215);
 
-    // Kokpit ve #hibrit kartında seçili il/ilçe + zirve (2215 m) uyumu (asla 1093m sızmaz!)
-    expect(heroHtml).toContain("Erciyes · Melikgazi, Türkiye");
-    expect(heroHtml).toContain("TR-38 · Kayseri · Erciyes (Melikgazi) (MGM Erciyes Kayak) · 2215 m");
-    expect(heroHtml).toContain("Hedef Kalibrasyon: Kayseri / Erciyes (Melikgazi) · 2215 m");
+    // Yalın tek-konum başlığı: seçili yer + il + tek temiz rakım (2215 m) — asla 1093m veya Baz:/MGM sızmaz!
+    expect(heroHtml).toContain("Erciyes · Melikgazi, Kayseri");
+    expect(heroHtml).toContain("2215 m");
+    expect(heroHtml).not.toContain("Baz:");
+    expect(heroHtml).not.toContain('id="hibrit"');
     expect(heroHtml).not.toContain("1093m");
     expect(heroHtml).not.toMatch(/Bursa|Uludağ|Marmara|LTBR/i);
 
@@ -823,13 +832,16 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
     const expectedSnowLine = formatElevation(tel.snowLineM, "metric");
     const expectedFreeze = formatElevation(tel.freezingLevelM, "metric");
 
+    expect(heroHtml).toContain("Yağış Durumu");
+    expect(heroHtml).toContain(tel.precipIntensity.shortBadgeTr);
+    expect(heroHtml).toContain(`${tel.precipIntensity.rateLabelTr} · Olasılık %${tel.precipProbability}`);
     expect(heroHtml).toContain(`Hava ${expectedAirRate}`);
     expect(heroHtml).toContain(`Zemin ${expectedGroundRate}`);
     expect(heroHtml).toContain(`SWE ${expectedSwe}`);
     expect(heroHtml).toContain(`PoP %${tel.precipProbability}`);
     expect(heroHtml).toContain(`Kar İhtimali %${tel.airSnowProbPct}`);
     expect(heroHtml).toContain(`Kar Sınırı: ${expectedSnowLine}`);
-    expect(heroHtml).toContain(`0°C Sınırı: ${expectedFreeze}`);
+    expect(heroHtml).toContain(expectedFreeze);
 
     expect(scrubberHtml).toContain(tel.condition);
     expect(scrubberHtml).toContain(`Hava ${expectedAirRate}`);
@@ -996,13 +1008,13 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
     expect(heroCockpitOnlyHtml).toContain("39 m");
     expect(heroCockpitOnlyHtml).toContain("Doğu Karadeniz · ");
     expect(heroCockpitOnlyHtml).toContain("15.2°C");
-    expect(hibritOnlyHtml).toContain("Doğu Karadeniz · 15.2°C");
+    expect(heroCockpitOnlyHtml).toContain("Yağış Durumu");
+    expect(heroCockpitOnlyHtml).toContain("Orta Şiddette Yağmur");
+    expect(heroCockpitOnlyHtml).toContain("3.6 mm/sa · Olasılık %92");
     expect(heroCockpitOnlyHtml).toContain("3.6 mm");
     expect(heroCockpitOnlyHtml).toContain("PoP %92");
-    expect(heroCockpitOnlyHtml).toContain("0°C Sınırı: 3050 m");
-    expect(hibritOnlyHtml).toContain("LTCG");
     expect(heroCockpitOnlyHtml).not.toContain("Kar Sınırı");
-    expect(hibritOnlyHtml).not.toContain("Kar Sınırı");
+    expect(hibritOnlyHtml).toBe("");
     expect(heroHtml).not.toMatch(/Bursa|Uludağ|Marmara|Lodos F[öo]h?n|LTBR/i);
 
     expect(scrubberHtml).toContain("Orta Şiddette Yağmur");
@@ -1207,7 +1219,9 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
       "activeDateYmd={frameIndex > 0 ? dayContext.date : (focusedDate ?? dayContext.date)}"
     );
     expect(heroSrc).toContain('{temporalView.frameIndex > 0 ? " (Şimdi)" : ""}');
-    expect(heroSrc).toContain("aria-expanded");
+    expect(heroSrc).toContain("Yağış Durumu");
+    expect(heroSrc).toContain("text-5xl sm:text-7xl lg:text-[5.5rem] xl:text-[6.5rem]");
+    expect(heroSrc).not.toContain('id="hibrit"');
 
     expect(scrubberSrc).toContain('className="relative pt-6"');
     expect(scrubberSrc).not.toContain("-top-8");

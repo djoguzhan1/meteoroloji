@@ -509,7 +509,8 @@ describe("FE-07 — 81 İl Kar, Donma Sınırı, 4-İrtifa Hipso-Kesiti & Yıld�
     const bursaCenterHtml = renderObservatoryWithProvider(bursaMerkezBundle);
     expect(bursaCenterHtml).toContain("15 Gün Seçili Merkez (100 m) Havada:");
     expect(bursaCenterHtml).toContain("Marmara Deniz Etkisi (DEK)");
-    expect(bursaCenterHtml).toContain("Uludağ Oteller / Zirve");
+    // Tek-konum kar izolasyonu: Bursa Merkez (100 m) seçiliyken başka rakım/zirve kartı (Uludağ) görünmez
+    expect(bursaCenterHtml).not.toContain("Uludağ Oteller / Zirve");
 
     const uludagLocation: GeoLocation = {
       id: "bursa-uludag-tr",
@@ -662,8 +663,9 @@ describe("FE-07 — 81 İl Kar, Donma Sınırı, 4-İrtifa Hipso-Kesiti & Yıld�
     });
 
     expect(erciyesHtml).toContain("15 Gün Seçili Zirve (2215 m) Havada:");
-    expect(erciyesHtml).toContain("Erciyes Kayak Merkezi (Tekir Kapı)");
+    expect(erciyesHtml).toContain("Erciyes Kayak Merkezi (2215 m)");
     expect(erciyesHtml).toContain("MGM Canlı Kar (Erciyes Kayak Merkezi): 62 cm");
+    expect(erciyesHtml).not.toContain("Yeşilhisar – Sultan Sazlığı");
 
     // Zero Bursa / Marmara / Uludağ / 17676 leakage
     expect(erciyesHtml).not.toMatch(/Uludağ|Uludag|Marmara|Mudanya|Çekirge|17676|17116/i);
@@ -860,8 +862,9 @@ describe("FE-07 — 81 İl Kar, Donma Sınırı, 4-İrtifa Hipso-Kesiti & Yıld�
 
     const inegolHtml = renderObservatoryWithProvider(inegolBundle);
     expect(inegolHtml).toContain("15 Gün Seçili İlçe (295 m) Havada:");
-    expect(inegolHtml).toContain("İnegöl Havzası (295 m)");
-    expect(inegolHtml).toContain("Mezit Boğazı / Oylat Yamaç");
+    expect(inegolHtml).toContain("İnegöl (295 m)");
+    expect(inegolHtml).not.toContain("Mezit Boğazı / Oylat Yamaç");
+    expect(inegolHtml).not.toContain("Domaniç Dağları");
 
     const talasBands: ElevationSnowBand[] = [
       {
@@ -950,8 +953,8 @@ describe("FE-07 — 81 İl Kar, Donma Sınırı, 4-İrtifa Hipso-Kesiti & Yıld�
 
     const talasHtml = renderObservatoryWithProvider(talasBundle);
     expect(talasHtml).toContain("15 Gün Seçili İlçe (1120 m) Havada:");
-    expect(talasHtml).toContain("Talas");
-    expect(talasHtml).toContain("Erciyes Tekir / Hacılar Kapı");
+    expect(talasHtml).toContain("Talas (1120 m)");
+    expect(talasHtml).not.toContain("Erciyes Tekir / Hacılar Kapı");
     expect(talasHtml).not.toMatch(/Uludağ|Marmara|Mudanya|Çekirge|17676/i);
 
     const roleCheck = resolveObservatoryReferenceBandAndRole({

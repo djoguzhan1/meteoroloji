@@ -854,20 +854,29 @@ describe("FE-08-09 (Dalga 5C) — Canlı Doppler Radar Haritası & Dünya Gözle
         initialLocation: erciyesLoc }, React.createElement(WorldView))
     );
 
-    // Hava sekmesi ve Radar/Dünya sekmesi arasında birebir metin/sayı paritesi
-    for (const token of [
+    // Hava sekmesi (Faz 2 yalın kokpit + Yağış Durumu) ve Radar/Dünya sekmesi arasında SSOT paritesi
+    for (const sharedToken of [
       worldModel.temperatureLabel,
       `Hissedilen`,
       worldModel.apparentTemperatureLabel,
+      worldModel.snowLineLabel!,
+      worldModel.freezingLevelLabel
+    ]) {
+      expect(heroHtml).toContain(sharedToken);
+      expect(worldHtml).toContain(sharedToken);
+    }
+    expect(heroHtml).toContain("Yağış Durumu");
+    expect(heroHtml).toContain(ssot.telemetry.precipIntensity.shortBadgeTr);
+    expect(heroHtml).toContain(`Olasılık %${ssot.telemetry.precipProbability}`);
+
+    for (const worldToken of [
       worldModel.precipitationLabel,
       worldModel.precipProbabilityLabel,
       `Kar İhtimali %${ssot.telemetry.airSnowProbPct}`,
       `Kar Sınırı:`,
-      worldModel.snowLineLabel!,
       `0°C Sınırı: ${worldModel.freezingLevelLabel}`
     ]) {
-      expect(heroHtml).toContain(token);
-      expect(worldHtml).toContain(token);
+      expect(worldHtml).toContain(worldToken);
     }
 
     expect(worldHtml).toContain("Faz: Kar");

@@ -331,17 +331,8 @@ export function resolveDailySnowParityDiagnostics(params: {
         ? "snow"
         : "rain";
 
-  const refElev = baseElevationM !== undefined && Number.isFinite(baseElevationM) ? baseElevationM : 100;
-  const bands = day.elevationSnowBands ?? [];
-  const summitCandidate = bands.length > 0 ? bands[bands.length - 1] : null;
-  const distinctSummitSnowBand =
-    !isDryDay &&
-    !isSnowyDay &&
-    summitCandidate !== null &&
-    Math.abs(summitCandidate.elevationM - refElev) >= 250 &&
-    summitCandidate.airSnowCm >= 0.4
-      ? summitCandidate
-      : null;
+  // Tek-konum kar izolasyonu: seçili konum dışında başka rakım/zirve bandı kar rozeti üretmez
+  const distinctSummitSnowBand: ElevationSnowBand | null = null;
 
   return {
     isDryDay,
@@ -1013,8 +1004,7 @@ function ExtendedDailyForecastPanelBase({
                     {!snowDiag.isDryDay &&
                       (snowDiag.isSnowyDay ||
                         snowDiag.snowProbMaxPct >= 15 ||
-                        (d.lightningProbMaxPct ?? 0) >= 20 ||
-                        snowDiag.distinctSummitSnowBand !== null) && (
+                        (d.lightningProbMaxPct ?? 0) >= 20) && (
                         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 font-mono text-[11px] tabular">
                           <div className="rounded-lg border border-sky-400/20 bg-sky-400/[0.07] p-2">
                             <span className="text-[10px] text-sky-200">
@@ -1053,9 +1043,7 @@ function ExtendedDailyForecastPanelBase({
                               ·{" "}
                               {snowDiag.isSnowyDay && d.snowQualityTr && d.snowQualityTr !== "Yok"
                                 ? d.snowQualityTr
-                                : snowDiag.distinctSummitSnowBand
-                                  ? "Zirvede Kar"
-                                  : "Seçili Rakımda Yağmur"}
+                                : "Seçili Rakımda Yağmur"}
                             </p>
                           </div>
                           <div className="rounded-lg border border-white/10 bg-white/[0.03] p-2">
@@ -1069,27 +1057,6 @@ function ExtendedDailyForecastPanelBase({
                           </div>
                         </div>
                       )}
-
-                    {snowDiag.distinctSummitSnowBand && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-400/30 bg-indigo-500/10 px-3 py-2 font-mono text-[11px] text-indigo-100 tabular">
-                        <span>
-                          Seçili rakımda ({formatElevation(resolvedBaseElevationM ?? 100, unit)}) kar
-                          beklenmiyor ({formatSnowDepth(0, unit)}); yüksek irtifa bandında (
-                          <strong>
-                            {sanitizeExtendedLocationText(
-                              snowDiag.distinctSummitSnowBand.labelTr,
-                              locMeta
-                            )}{" "}
-                            · {formatElevation(snowDiag.distinctSummitSnowBand.elevationM, unit)}
-                          </strong>
-                          ) havada{" "}
-                          <strong className="text-sky-200">
-                            {formatSnowDepth(snowDiag.distinctSummitSnowBand.airSnowCm, unit)}
-                          </strong>{" "}
-                          kar sinyali var.
-                        </span>
-                      </div>
-                    )}
 
                     {d.bimodalSplit && (
                       <div className="flex items-center justify-between gap-2 rounded-lg border border-signal-amber/35 bg-signal-amber/10 px-3 py-2 font-mono text-[11px] text-amber-100">

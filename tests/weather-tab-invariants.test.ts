@@ -1450,9 +1450,9 @@ describe("ATMOS v5.0 — Hava Sekmesi 10/10 Değişmezlik & Hibrit Ekran Kalkan�
         })
       );
       expect(centerHtml).toContain("15 Gün Seçili Merkez (100 m) Havada:");
-      expect(centerHtml).toContain("Zirve (1850 m):");
-      expect(centerHtml).toContain("Seçili Merkez (100 m) için kar beklenmiyor");
-      expect(centerHtml).toContain("Uludağ Oteller / Zirve · 1850 m");
+      // Faz 2 tek-konum kar izolasyonu: Bursa Merkez (100 m) seçiliyken Uludağ / başka rakım karı gösterilmez
+      expect(centerHtml).not.toContain("Zirve (1850 m):");
+      expect(centerHtml).not.toContain("Uludağ Oteller / Zirve");
 
       // Uludağ (1850 m) seçildiğinde: asla "Merkez Havada" yazmaz; "Seçili Zirve (1850 m)" yazar
       // ve simülasyonda aşağıya projekte edilen 100 m Bursa Merkez bandı (+6.8°C) 0 cm kar (rain) alır!

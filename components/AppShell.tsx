@@ -568,7 +568,7 @@ export default function AppShell({ children }: { children?: ReactNode }) {
   const skipSkyBackdrop = pathname === "/world" || pathname === "/play";
   const suspendAmbientAudio = pathname === "/play";
   const showQuickSubLocationStrip =
-    pathname !== "/play" && quickStrip.chips.length > 0;
+    pathname !== "/" && pathname !== "/play" && quickStrip.chips.length > 0;
 
   const activeMobileIdx = Math.max(
     0,
@@ -686,49 +686,51 @@ export default function AppShell({ children }: { children?: ReactNode }) {
               })}
             </nav>
 
-            {/* Üst Konum, İlçe, Plaka (TR-XX) ve Rakım Rozeti — Taşmasız (min-w-0 / truncate) */}
-            <div
-              data-testid="shell-active-location-badge"
-              title={`${trPlateBadge ? `${trPlateBadge} · ` : ""}${activeLocation.name}${
-                distinctDistrictLabel ? ` · ${distinctDistrictLabel}` : ""
-              }${
-                verifiedElevationM !== undefined
-                  ? ` · ${formatElevation(verifiedElevationM, unit)}`
-                  : ""
-              }`}
-              className="flex min-w-0 items-center gap-1.5 rounded-xl border border-white/[0.09] bg-[#070d19]/70 px-2.5 py-1 text-xs text-ink-secondary"
-            >
-              {trPlateBadge ? (
-                <span className="shrink-0 rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-sky-200">
-                  {trPlateBadge}
-                </span>
-              ) : activeLocation.countryCode ? (
-                <span className="shrink-0 rounded border border-white/15 bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-slate-300">
-                  {activeLocation.countryCode.toUpperCase()}
-                </span>
-              ) : (
-                <MapPin
-                  className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]"
-                  aria-hidden="true"
-                />
-              )}
-
-              <span className="min-w-0 truncate font-medium text-ink-primary">
-                {activeLocation.name}
-                {distinctDistrictLabel ? (
-                  <span className="text-ink-secondary">
-                    {" "}
-                    · {distinctDistrictLabel}
+            {/* Üst Konum Rozeti — '/' ana ekranda gizli, diğer sekmelerde lg (1024–1279px) sıkışmasını önler */}
+            {pathname !== "/" && (
+              <div
+                data-testid="shell-active-location-badge"
+                title={`${trPlateBadge ? `${trPlateBadge} · ` : ""}${activeLocation.name}${
+                  distinctDistrictLabel ? ` · ${distinctDistrictLabel}` : ""
+                }${
+                  verifiedElevationM !== undefined
+                    ? ` · ${formatElevation(verifiedElevationM, unit)}`
+                    : ""
+                }`}
+                className="flex lg:hidden xl:flex min-w-0 items-center gap-1.5 rounded-xl border border-white/[0.09] bg-[#070d19]/70 px-2.5 py-1 text-xs text-ink-secondary"
+              >
+                {trPlateBadge ? (
+                  <span className="shrink-0 rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-sky-200">
+                    {trPlateBadge}
                   </span>
-                ) : null}
-              </span>
+                ) : activeLocation.countryCode ? (
+                  <span className="shrink-0 rounded border border-white/15 bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-slate-300">
+                    {activeLocation.countryCode.toUpperCase()}
+                  </span>
+                ) : (
+                  <MapPin
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]"
+                    aria-hidden="true"
+                  />
+                )}
 
-              {verifiedElevationM !== undefined && (
-                <span className="shrink-0 rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary tabular leading-none">
-                  {formatElevation(verifiedElevationM, unit)}
+                <span className="min-w-0 truncate font-medium text-ink-primary">
+                  {activeLocation.name}
+                  {distinctDistrictLabel ? (
+                    <span className="text-ink-secondary">
+                      {" "}
+                      · {distinctDistrictLabel}
+                    </span>
+                  ) : null}
                 </span>
-              )}
-            </div>
+
+                {verifiedElevationM !== undefined && (
+                  <span className="shrink-0 rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary tabular leading-none">
+                    {formatElevation(verifiedElevationM, unit)}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="hidden sm:flex shrink-0 items-center gap-1.5">

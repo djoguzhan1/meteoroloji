@@ -2176,7 +2176,10 @@ describe("ATMOS v5.0 Red-Team RED-04-05 — 5 Sekme 1-e-1 Sayısal SSOT Paritesi
       expect(tab1HeroFullHtml).toContain(roundedTempStr);
       expect(tab1HeroFullHtml).toContain(precipStr);
       expect(tab1HeroFullHtml).toContain(`PoP %${tel.precipProbability}`);
-      expect(tab1HeroFullHtml).toContain(`0°C Sınırı: ${freezingStr}`);
+      expect(tab1HeroFullHtml).toContain("Yağış Durumu");
+      expect(tab1HeroFullHtml).toContain(
+        tel.isWetActive ? tel.precipIntensity.shortBadgeTr : "Yağış Yok"
+      );
       expect(timeScrubberHtml).toContain(roundedTempStr);
       expect(timeScrubberHtml).toContain(`PoP %${tel.precipProbability}`);
       expect(hourlyStripSynopticHtml).toContain(roundedTempStr);

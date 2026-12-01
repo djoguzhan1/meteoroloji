@@ -332,6 +332,16 @@ describe("FE-01: AppShell 81 İl Hızlı Geçiş Şeridi, Konum Rozeti ve CitySe
       expect(quick.chips[i].loc.provinceCode).toBe("TR-16");
     }
 
+    // Faz 2 tek-konum kuralı: '/' rotasında alt-lokasyon şeridi gizlenir, diğer sekmelerde ('/world') korunur
+    const homeHtml = renderToStaticMarkup(
+      React.createElement(WeatherProvider, {
+        initialBundle: bursaBundle,
+        initialLocation: DEFAULT_LOCATION }, React.createElement(AppShell, null, React.createElement("div", null, "Bursa İçerik")))
+    );
+    expect(homeHtml).not.toContain('data-testid="province-sublocation-strip"');
+    expect(homeHtml).not.toContain('data-testid="shell-active-location-badge"');
+
+    mockedPathname = "/world";
     const html = renderToStaticMarkup(
       React.createElement(WeatherProvider, { 
         initialBundle: bursaBundle,
@@ -424,6 +434,7 @@ describe("FE-01: AppShell 81 İl Hızlı Geçiş Şeridi, Konum Rozeti ve CitySe
     };
     const kayseriBundle = createMinimalBundle(activeTekirLoc, KAYSERI_SUMMARY_MOCK);
 
+    mockedPathname = "/dashboard";
     const kayseriHtml = renderToStaticMarkup(
       React.createElement(WeatherProvider, { 
         initialBundle: kayseriBundle,
