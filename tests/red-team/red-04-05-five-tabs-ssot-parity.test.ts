@@ -2180,7 +2180,7 @@ describe("ATMOS v5.0 Red-Team RED-04-05 — 5 Sekme 1-e-1 Sayısal SSOT Paritesi
         expect(tab1HeroFullHtml).toContain(tel.precipIntensity.fullLabelTr);
         expect(tab1HeroFullHtml).toContain(tel.precipIntensity.shortBadgeTr);
         expect(tab1HeroFullHtml).toContain(tel.precipIntensity.rateLabelTr);
-        expect(tab1HeroFullHtml).toContain(`Olasılık %${tel.precipProbability}`);
+        expect(tab1HeroFullHtml).toContain(`· %${tel.precipProbability}`);
       } else {
         expect(tab1HeroFullHtml).toContain("Yağış Yok");
       }

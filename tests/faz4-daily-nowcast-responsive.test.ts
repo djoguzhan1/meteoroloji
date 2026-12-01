@@ -6,6 +6,9 @@ import { describe, expect, it } from "vitest";
 import ExtendedDailyForecastPanel from "../components/ExtendedDailyForecastPanel";
 import HeroSceneView from "../components/HeroSceneView";
 import RadarNowcastRibbon from "../components/RadarNowcastRibbon";
+import SnowAndLightningObservatory, {
+  resolveObservatoryDensityMode
+} from "../components/SnowAndLightningObservatory";
 import { WeatherProvider } from "../context/WeatherContext";
 import { verifyBursaImmutabilityManifest } from "../lib/provinces/bursa-vault-guard";
 import type {
@@ -482,7 +485,8 @@ describe("ATMOS v5 — FAZ 4: Günlük Tahmin, 15dk Yağış Takibi ve 360px–1
     // Yağışlı günlerde net Türkçe tip + şiddet rozetleri
     expect(html7d).toContain("Yoğun Kar");
     expect(html7d).toContain("Kuvvetli Yağmur");
-    expect(html7d).toContain("Şiddetli Sağanak");
+    expect(html7d).toContain("Şiddetli Gök Gürültülü Sağanak");
+    expect(html7d).toContain("Şiddetli · 38.0 mm");
     expect(html7d).toContain("Hafif Yağmur");
 
     // 15d görünümü + 8. gün ayırıcısı + Gün 0 (kar), Gün 1 (yağmur) ve Gün 8 (senaryo ayrışması + kuru) açılır çekmeceleri
@@ -765,13 +769,16 @@ describe("ATMOS v5 — FAZ 4: Günlük Tahmin, 15dk Yağış Takibi ve 360px–1
       "utf-8"
     );
 
-    // HeroSceneView: 360px dar ekranda mini pusula ve barometre kadranı hidden sm:block ile gizlenir; 6. Yağış Durumu kutusu line-clamp-2 ile kesilmeden sığar
+    // HeroSceneView: 360px–1279px (özellikle 1024px lg) aralığında mini pusula ve barometre kadranı hidden xl:block ile gizlenir; 6. Yağış Durumu kutusu line-clamp-2 ile kesilmeden sığar
     expect(heroSrc).toContain(
-      'className="hidden sm:block h-9 w-9 sm:h-10 sm:w-10 shrink-0"'
+      'className="hidden xl:block h-10 w-10 shrink-0"'
     );
     expect(heroSrc).toContain(
-      'className="hidden sm:block h-8 w-9 sm:h-9 sm:w-11 shrink-0"'
+      'className="hidden xl:block h-9 w-11 shrink-0"'
     );
+    expect(
+      (heroSrc.match(/<div className="hidden xl:block shrink-0">/g) ?? []).length
+    ).toBe(2);
     expect(heroSrc).toContain(
       "font-display text-sm sm:text-base font-semibold leading-snug line-clamp-2 break-words"
     );
@@ -949,5 +956,259 @@ describe("ATMOS v5 — FAZ 4: Günlük Tahmin, 15dk Yağış Takibi ve 360px–1
     expect(vaultCheck.ok).toBe(true);
     expect(vaultCheck.checkedCount).toBe(11);
     expect(vaultCheck.violations).toEqual([]);
+  });
+
+  it("4. FAZ 5 (Final Piksel Polish): 1024px Sıcaklık–Yağış rozeti çakışma kalkanı, 1024px Hero kokpit xl:block koruması ve Gözlemevi son jargon/4-rakım temizliği", () => {
+    const dailySrc = fs.readFileSync(
+      path.join(REPO_ROOT, "components/ExtendedDailyForecastPanel.tsx"),
+      "utf-8"
+    );
+    const heroSrc = fs.readFileSync(
+      path.join(REPO_ROOT, "components/HeroSceneView.tsx"),
+      "utf-8"
+    );
+    const obsSrc = fs.readFileSync(
+      path.join(REPO_ROOT, "components/SnowAndLightningObservatory.tsx"),
+      "utf-8"
+    );
+
+    // 1) DÜZELTME 1: ExtendedDailyForecastPanel sm..lg kompakt shortBadgeTr + xl:inline fullLabelTr + max-w sınırları + min-w-0 overflow-hidden + >=8px gap
+    expect(dailySrc).toContain(
+      "max-w-[140px] lg:max-w-[130px] xl:max-w-[230px]"
+    );
+    expect(dailySrc).toContain('className="truncate xl:hidden"');
+    expect(dailySrc).toContain('className="hidden xl:inline truncate"');
+    expect(dailySrc).toContain(
+      'className="flex items-center gap-1.5 xl:gap-2 min-w-0 overflow-hidden"'
+    );
+    expect(dailySrc).toContain("items-center gap-2 sm:gap-2.5");
+
+    const { daily, hourly, subseasonal } = makeFaz4DailyAndHourlyFixture();
+    // Orta şiddette yağmur günü (6.0 mm) eklenerek `Orta · 6.0 mm` (sm..lg) ve `Orta Şiddette Yağmur · 6.0 mm` (xl+) çift kademeli rozet doğrulanır
+    const modRainDay: DailyPoint = {
+      ...daily[1],
+      date: "2026-12-05",
+      dayName: "Cmt",
+      weatherCode: 61,
+      condition: "Orta Şiddette Yağmur",
+      tempMin: 7.4,
+      tempMax: 13.4,
+      precipSum: 6.0,
+      precipProbabilityMax: 84,
+      precipPhase: "rain"
+    };
+    const dailyWithModRain = [
+      daily[0],
+      daily[1],
+      daily[2],
+      daily[3],
+      modRainDay,
+      ...daily.slice(5)
+    ];
+    const dailyHtml = renderToStaticMarkup(
+      React.createElement(ExtendedDailyForecastPanel, {
+        daily: dailyWithModRain,
+        hourly,
+        subseasonal,
+        unit: "metric",
+        location: TEST_LOCATION,
+        baseElevationM: 2215,
+        defaultTab: "7d"
+      })
+    );
+    expect(dailyHtml).toContain("Orta · 6.0 mm");
+    expect(dailyHtml).toContain("Orta Şiddette Yağmur · 6.0 mm");
+    expect(dailyHtml).toContain("Kuvvetli · 22.4 mm");
+    expect(dailyHtml).toContain("Kuvvetli Yağmur · 22.4 mm");
+    expect(dailyHtml).toContain("Yoğun Kar · 15 cm");
+
+    // 2) DÜZELTME 2: HeroSceneView WindCompassMini/BarometerDialMini `hidden xl:block` + kompakt `0.9 mm/sa · %91` alt satırı
+    expect(heroSrc).not.toContain("hidden sm:block h-9 w-9");
+    expect(heroSrc).not.toContain("hidden sm:block h-8 w-9");
+    expect(heroSrc).not.toContain("· Olasılık %");
+    expect(heroSrc).toContain(
+      "${formatLocalizedPrecipRate(telemetry, unit)} · %${telemetry.precipProbability}"
+    );
+
+    // 3) DÜZELTME 3: SnowAndLightningObservatory densityMode === 1 iken kapalı kar şeridi hiç render edilmez; aktif modlarda tüm teknik jargon temizlenmiştir
+    for (const bannedObsToken of [
+      "4-Rakım Zemin Bütçesi",
+      "Kar Mikrofiziği",
+      "KAR MİKROFİZİĞİ",
+      "BUZ-GRAUPEL",
+      "Buz-Akısı LPI",
+      "Bulut-Yer (%CG)",
+      "1–30G Kar Modülünü Yan Yana Aç",
+      "7g Zirve:"
+    ]) {
+      expect(obsSrc).not.toContain(bannedObsToken);
+    }
+
+    const baseSafeRings = [
+      {
+        ringKm: 15 as const,
+        labelTr: "0–15 km · Acil Yakın Çember",
+        activeCellCount: 1,
+        maxDbz: 48,
+        estFlashesPerMin: 2.4,
+        probabilityPct: 62,
+        status: "active" as const
+      },
+      {
+        ringKm: 40 as const,
+        labelTr: "15–40 km · Yaklaşma Çemberi",
+        activeCellCount: 2,
+        maxDbz: 44,
+        estFlashesPerMin: 1.5,
+        probabilityPct: 48,
+        status: "watch" as const
+      },
+      {
+        ringKm: 100 as const,
+        labelTr: "40–100 km · Erken Uyarı Ufku",
+        activeCellCount: 0,
+        maxDbz: 0,
+        estFlashesPerMin: 0,
+        probabilityPct: 18,
+        status: "clear" as const
+      }
+    ] as [
+      {
+        ringKm: 15;
+        labelTr: string;
+        activeCellCount: number;
+        maxDbz: number;
+        estFlashesPerMin: number;
+        probabilityPct: number;
+        status: "active";
+      },
+      {
+        ringKm: 40;
+        labelTr: string;
+        activeCellCount: number;
+        maxDbz: number;
+        estFlashesPerMin: number;
+        probabilityPct: number;
+        status: "watch";
+      },
+      {
+        ringKm: 100;
+        labelTr: string;
+        activeCellCount: number;
+        maxDbz: number;
+        estFlashesPerMin: number;
+        probabilityPct: number;
+        status: "clear";
+      }
+    ];
+
+    // Mod 1 senaryosu: 15 günlük kar = 0 cm, buzlanma = "none", şimşek aktif
+    const warmNoSnowDaily = daily.slice(4, 11).map((d) => ({
+      ...d,
+      tempMin: 12.4,
+      tempMax: 22.8,
+      airSnowSumCm: 0,
+      groundSnowSumCm: 0,
+      roadSnowSumCm: 0,
+      maxSnowpackDepthCm: 0,
+      snowProbMaxPct: 0,
+      icingRiskMax: "none" as const
+    }));
+    const mode1Summary = {
+      referenceElevationM: 42,
+      soilTempNowC: 16.4,
+      roadTempNowC: 18.2,
+      hasAnySnow15d: false,
+      hasAnySnow30d: false,
+      nextSnowHourIso: null,
+      nextSnowDateYmd: null,
+      total15dAirSnowCm: 0,
+      total15dGroundSnowCm: 0,
+      total15dRoadSnowCm: 0,
+      peak15dSnowpackCm: 0,
+      lowest15dSnowLineM: null,
+      dekStatus15d: "none" as const,
+      dekDeltaTSst850C: null,
+      maxIcingRisk48h: "none" as const,
+      maxBlowingSnow48h: "none" as const,
+      lightningRadar: {
+        updatedAtIso: "2026-12-01T12:00",
+        radarBacked: true,
+        metarConfirmedTs: false,
+        safetyLevel: "caution_30_30" as const,
+        safetyTitleTr: "Yakın Çevrede Aktif Şimşek Hücresi",
+        safetyDetailTr: "0–15 km içinde yıldırım riski bulunuyor.",
+        nearestCellKm: 11,
+        nearestBearingTr: "GB",
+        approachingEtaMin: 14,
+        currentFlashesPerMin: 2.4,
+        currentLpiJkg: 6.8,
+        currentCgFractionPct: 34,
+        isThundersnowNow: false,
+        rings: baseSafeRings,
+        cells: []
+      },
+      peak48hLightningProbPct: 62,
+      peak168hLightningProbPct: 0,
+      peak168hFlashesPerMin: 0,
+      hasThundersnow168h: false,
+      nextLightningHourIso: "2026-12-01T12:00"
+    };
+
+    expect(resolveObservatoryDensityMode(mode1Summary, warmNoSnowDaily)).toBe(1);
+
+    const mode1Html = renderToStaticMarkup(
+      React.createElement(SnowAndLightningObservatory, {
+        cityName: "Antalya",
+        daily: warmNoSnowDaily,
+        hourly: hourly.slice(0, 24),
+        summary: mode1Summary,
+        selectedHourIndex: 0,
+        unit: "metric"
+      })
+    );
+    expect(mode1Html).toContain("ŞİMŞEK &amp; FIRTINA TAKİBİ");
+    expect(mode1Html).toContain("Fırtına Enerjisi");
+    expect(mode1Html).toContain("Yere Düşen Yıldırım Oranı");
+    expect(mode1Html).not.toContain("15g Kar:");
+    expect(mode1Html).not.toContain("4-Rakım Zemin Bütçesi");
+    expect(mode1Html).not.toContain("Kar Mikrofiziği");
+    expect(mode1Html).not.toContain("BUZ-GRAUPEL");
+    expect(mode1Html).not.toContain("Buz-Akısı LPI");
+    expect(mode1Html).not.toContain("Bulut-Yer (%CG)");
+    expect(mode1Html).not.toContain("7g Zirve: %0");
+
+    // Mod 3 senaryosu (hem kar hem şimşek aktif): "Kar & Buzlanma Takibi" başlığı görünür
+    const mode3Summary = {
+      ...mode1Summary,
+      referenceElevationM: 2215,
+      hasAnySnow15d: true,
+      total15dAirSnowCm: 14.8,
+      total15dGroundSnowCm: 12.2,
+      total15dRoadSnowCm: 9.4,
+      peak15dSnowpackCm: 12.2,
+      lowest15dSnowLineM: 1250,
+      maxIcingRisk48h: "high" as const,
+      peak168hLightningProbPct: 68
+    };
+    expect(resolveObservatoryDensityMode(mode3Summary, daily)).toBe(3);
+
+    const mode3Html = renderToStaticMarkup(
+      React.createElement(SnowAndLightningObservatory, {
+        cityName: "Erciyes",
+        daily,
+        hourly,
+        summary: mode3Summary,
+        selectedHourIndex: 0,
+        unit: "metric"
+      })
+    );
+    expect(mode3Html).toContain("Kar &amp; Buzlanma Takibi");
+    expect(mode3Html).toContain("ŞİMŞEK &amp; FIRTINA TAKİBİ");
+    expect(mode3Html).toContain("Fırtına Enerjisi");
+    expect(mode3Html).toContain("Yere Düşen Yıldırım Oranı");
+    expect(mode3Html).not.toContain("4-Rakım Zemin Bütçesi");
+    expect(mode3Html).not.toContain("Kar Mikrofiziği");
+    expect(mode3Html).not.toContain("BUZ-GRAUPEL");
   });
 });

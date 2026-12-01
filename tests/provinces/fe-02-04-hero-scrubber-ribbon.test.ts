@@ -837,7 +837,7 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
     expect(heroHtml).toContain("Saatlik Hava Durumu");
     expect(heroHtml).toContain(tel.precipIntensity.fullLabelTr);
     expect(heroHtml).toContain(tel.precipIntensity.shortBadgeTr);
-    expect(heroHtml).toContain(`${tel.precipIntensity.rateLabelTr} · Olasılık %${tel.precipProbability}`);
+    expect(heroHtml).toContain(`${tel.precipIntensity.rateLabelTr} · %${tel.precipProbability}`);
     expect(heroHtml).toContain(`Kar Tutma ${expectedGroundRate}`);
     expect(heroHtml).toContain(`%${tel.precipProbability}`);
     expect(heroHtml).toContain(expectedFreeze);
@@ -1011,7 +1011,7 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
     expect(heroCockpitOnlyHtml).toContain("15.2°C");
     expect(heroCockpitOnlyHtml).toContain("Yağış Durumu");
     expect(heroCockpitOnlyHtml).toContain("Orta Şiddette Yağmur");
-    expect(heroCockpitOnlyHtml).toContain("3.6 mm/sa · Olasılık %92");
+    expect(heroCockpitOnlyHtml).toContain("3.6 mm/sa · %92");
     expect(heroHtml).toContain("Saatlik Hava Durumu");
     expect(heroHtml).toContain("%92");
     expect(heroHtml).toContain("3.6 mm");

@@ -13,7 +13,6 @@ import {
 import {
   AlertTriangle,
   ArrowUpRight,
-  ChevronDown,
   ChevronUp,
   Compass,
   Layers,
@@ -2585,8 +2584,6 @@ function SnowAndLightningObservatoryBase({
         ? "Canlı Doppler + METAR"
         : activeRadar.modeBadgeTr || "Canlı Gözlem + NWP";
 
-  const graupelTempBandLabel = unit === "imperial" ? "14..-4°F" : "-10..-20°C";
-
   return (
     <section
       id="kar-simsek"
@@ -2599,7 +2596,7 @@ function SnowAndLightningObservatoryBase({
       {/* =====================================================================
           SOL MODÜL: TARİH & RAKIM BAZLI KESKİN KAR RASATHANESİ (HAVADA vs ZEMİNDE)
           ===================================================================== */}
-      {showSnowFull ? (
+      {showSnowFull && (
         <div className="surface-panel p-4 sm:p-6 space-y-4">
           {/* 1. Üst Başlık + 1–15G / Seçili Saat / 16–30G Kar Koridoru Yönlendirici */}
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.08] pb-3.5">
@@ -2607,17 +2604,17 @@ function SnowAndLightningObservatoryBase({
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.16em] text-sky-300">
                   <Snowflake className="h-3.5 w-3.5" />
-                  KAR MİKROFİZİĞİ & ZEMİN ENERJİ BÜTÇESİ
+                  KAR & BUZLANMA TAKİBİ
                 </span>
                 <span className="rounded-md border border-sky-400/25 bg-sky-400/10 px-2 py-0.5 font-mono text-[10px] text-sky-200 tabular">
                   {cityName} ({formatElevation(refElevM, unit)})
                 </span>
               </div>
               <h2 className="mt-1 font-display text-base sm:text-lg font-semibold text-ink-primary">
-                Tarih Bazlı Havada & Zeminde Keskin Kar Tahmini
+                Kar & Buzlanma Takibi
               </h2>
               <p className="mt-0.5 text-xs text-ink-muted">
-                Bourgouin ıslak-hazne erime integrali · Kuchera+DGZ SLR · Toprak ve asfalt 24s ısı hafızası
+                Günlük ve saatlik havada kar, yerde tutma ve yol buzlanma durumu
               </p>
             </div>
 
@@ -3042,39 +3039,6 @@ function SnowAndLightningObservatoryBase({
           )}
 
         </div>
-      ) : (
-        /* Mod 1 (Yaz Orajı Aktif, Kar Sakin): Tek Tıkla Açılır Kompakt Kar Çekmecesi */
-        <div className="surface-panel px-4 py-3 flex flex-wrap items-center justify-between gap-3 tabular">
-          <div className="flex flex-wrap items-center gap-2.5 font-mono text-xs">
-            <Snowflake className="h-4 w-4 text-sky-300 shrink-0" />
-            <span className="text-ink-primary font-semibold">
-              Kar Mikrofiziği & 4-Rakım Zemin Bütçesi
-            </span>
-            <span className="text-ink-secondary">
-              · 15g Kar:{" "}
-              <strong className="text-sky-200">
-                {formatSnowDepth(summary.total15dAirSnowCm, unit)}
-              </strong>
-            </span>
-            {!hasAnyRelevantSnowLine15d && (
-              <span className="text-ink-muted">
-                ·{" "}
-                {minTemp15dC <= 4.0
-                  ? "Yağışsız Kuru Soğuk Profil"
-                  : "Kar Koşulu Yok (Sıcak Profil)"}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            aria-expanded={false}
-            onClick={handleExpandFull}
-            className="atmos-btn inline-flex items-center gap-1.5 rounded-xl border border-sky-400/35 bg-sky-400/12 px-3 py-1.5 font-mono text-xs font-medium text-sky-100 hover:bg-sky-400/20 transition-colors"
-          >
-            <span>1–30G Kar Modülünü Yan Yana Aç</span>
-            <ChevronDown className="h-3.5 w-3.5" />
-          </button>
-        </div>
       )}
 
       {/* =====================================================================
@@ -3089,7 +3053,7 @@ function SnowAndLightningObservatoryBase({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.16em] text-signal-amber">
                     <Zap className="h-3.5 w-3.5" />
-                    BUZ-GRAUPEL ({graupelTempBandLabel}) ELEKTRİKSEL RADAR
+                    ŞİMŞEK & FIRTINA TAKİBİ
                   </span>
                   {activeRadar.metarConfirmedTs && (
                     <span className="rounded bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-200">
@@ -3098,7 +3062,7 @@ function SnowAndLightningObservatoryBase({
                   )}
                 </div>
                 <h2 className="mt-1 font-display text-base sm:text-lg font-semibold text-ink-primary">
-                  3-Halkalı Şimşek Radarı & 168s Oraj Akışı
+                  Yakın Çevre Şimşek & Fırtına Radarı
                 </h2>
                 {radarScopeContextLabel && (
                   <p className="mt-0.5 font-mono text-[11px] text-amber-200/90 tabular">
@@ -3224,14 +3188,14 @@ function SnowAndLightningObservatoryBase({
                 </p>
               </div>
               <div className="surface-tile p-2.5">
-                <span className="text-[10px] text-ink-muted">Buz-Akısı LPI</span>
+                <span className="text-[10px] text-ink-muted">Fırtına Enerjisi</span>
                 <p className="mt-0.5 font-semibold text-amber-200">
                   {activeRadar.currentLpiJkg.toFixed(2)}{" "}
                   <span className="text-[10px] font-normal text-ink-muted">J/kg</span>
                 </p>
               </div>
               <div className="surface-tile p-2.5">
-                <span className="text-[10px] text-ink-muted">Bulut-Yer (%CG)</span>
+                <span className="text-[10px] text-ink-muted">Yere Düşen Yıldırım Oranı</span>
                 <p className="mt-0.5 font-semibold text-ink-primary">
                   %{activeRadar.currentCgFractionPct}
                 </p>
@@ -3259,15 +3223,19 @@ function SnowAndLightningObservatoryBase({
           <div className="rounded-xl border border-white/[0.08] bg-[#060b15]/85 p-3.5 space-y-2.5 tabular">
             <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
               <span className="text-ink-secondary">
-                7 Günlük (168s) Şimşek & Graupel Yoğunluk Eğrisi
+                7 Günlük Şimşek Olasılık Eğrisi
               </span>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-amber-200">
-                  7g Zirve: <strong>%{summary.peak168hLightningProbPct}</strong>
-                  {summary.peak168hFlashesPerMin > 0
-                    ? ` (${summary.peak168hFlashesPerMin}/dk)`
-                    : ""}
-                </span>
+                {summary.peak168hLightningProbPct > 0 ? (
+                  <span className="text-amber-200">
+                    7 Gün En Yüksek: <strong>%{summary.peak168hLightningProbPct}</strong>
+                    {summary.peak168hFlashesPerMin > 0
+                      ? ` (${summary.peak168hFlashesPerMin}/dk)`
+                      : ""}
+                  </span>
+                ) : (
+                  <span className="text-ink-muted">7 Günlük Risk Düşük</span>
+                )}
                 <button
                   type="button"
                   onClick={handleOpenMeteogram}
@@ -3333,11 +3301,13 @@ function SnowAndLightningObservatoryBase({
           <div className="flex flex-wrap items-center gap-2.5 font-mono text-xs">
             <Zap className="h-4 w-4 text-signal-emerald shrink-0" />
             <span className="text-ink-primary font-semibold">
-              ⚡ {formatDistance(100, unit)} Şimşek & Konvektif Hücre Radarı: Temiz
+              ⚡ {formatDistance(100, unit)} Şimşek & Fırtına Takibi: Temiz
             </span>
-            <span className="text-ink-secondary">
-              · 7g Zirve: <strong>%{summary.peak168hLightningProbPct}</strong>
-            </span>
+            {summary.peak168hLightningProbPct > 0 && (
+              <span className="text-ink-secondary">
+                · 7 Gün En Yüksek: <strong>%{summary.peak168hLightningProbPct}</strong>
+              </span>
+            )}
           </div>
           <button
             type="button"

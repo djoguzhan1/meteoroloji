@@ -839,7 +839,7 @@ function WeatherGlyph({
 function WindCompassMini({ deg, beaufort = 2 }: { deg: number; beaufort?: number }) {
   const arcLen = Math.min(100, Math.max(12, (beaufort / 10) * 100));
   return (
-    <svg viewBox="0 0 42 42" className="hidden sm:block h-9 w-9 sm:h-10 sm:w-10 shrink-0" aria-hidden="true">
+    <svg viewBox="0 0 42 42" className="hidden xl:block h-10 w-10 shrink-0" aria-hidden="true">
       <circle
         cx="21"
         cy="21"
@@ -909,7 +909,7 @@ function BarometerDialMini({
     delta3h >= 0.8 ? "#10b981" : delta3h <= -0.8 ? "#f59e0b" : "var(--atmos-accent)";
 
   return (
-    <svg viewBox="0 0 46 38" className="hidden sm:block h-8 w-9 sm:h-9 sm:w-11 shrink-0" aria-hidden="true">
+    <svg viewBox="0 0 46 38" className="hidden xl:block h-9 w-11 shrink-0" aria-hidden="true">
       <path
         d="M 7.5 30 A 16.5 16.5 0 1 1 38.5 30"
         fill="none"
@@ -1234,7 +1234,7 @@ export default function HeroSceneView() {
       telemetry.condition
     : "Yağış Yok";
   const precipTileSubline = isWetTile
-    ? `${formatLocalizedPrecipRate(telemetry, unit)} · Olasılık %${telemetry.precipProbability}`
+    ? `${formatLocalizedPrecipRate(telemetry, unit)} · %${telemetry.precipProbability}`
     : telemetry.precipProbability >= 15
       ? `Yağış İhtimali %${telemetry.precipProbability}`
       : telemetry.temperature <= 1.0 ||
@@ -1446,10 +1446,12 @@ export default function HeroSceneView() {
                       </span>
                     </p>
                   </div>
-                  <WindCompassMini
-                    deg={telemetry.windDirection}
-                    beaufort={telemetry.beaufort.scale}
-                  />
+                  <div className="hidden xl:block shrink-0">
+                    <WindCompassMini
+                      deg={telemetry.windDirection}
+                      beaufort={telemetry.beaufort.scale}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -1492,10 +1494,12 @@ export default function HeroSceneView() {
                       <span className="truncate">{formatPressureDelta(telemetry.pressureDelta3h, unit)}</span>
                     </p>
                   </div>
-                  <BarometerDialMini
-                    pressure={telemetry.pressure}
-                    delta3h={telemetry.pressureDelta3h}
-                  />
+                  <div className="hidden xl:block shrink-0">
+                    <BarometerDialMini
+                      pressure={telemetry.pressure}
+                      delta3h={telemetry.pressureDelta3h}
+                    />
+                  </div>
                 </div>
               </div>
 

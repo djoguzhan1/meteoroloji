@@ -394,6 +394,29 @@ export function formatDailyPrecipBadgeLabelTr(info: PrecipIntensityInfo): string
   return info.fullLabelTr || shortLabel;
 }
 
+/**
+ * sm..lg (640px–1279px, özellikle 1024px 2-sütun görünümü) için kompakt şiddet etiketi
+ * (ör. `Orta`, `Kuvvetli`, `Şiddetli`, `Hafif`, `Yoğun Kar`).
+ */
+export function formatDailyCompactPrecipBadgeLabelTr(
+  info: PrecipIntensityInfo
+): string {
+  if (info.tier === "none") return "";
+  const shortLabel = info.shortBadgeTr;
+  if (shortLabel === "Orta Şiddette") return "Orta";
+  if (shortLabel === "Gök Gürültülü Sağanak") return "Sağanak";
+  if (shortLabel.endsWith("Oraj")) {
+    const sev =
+      info.severityLabelTr === "Orta Şiddette"
+        ? "Orta"
+        : info.severityLabelTr === "Aşırı Şiddetli"
+          ? "Aşırı"
+          : info.severityLabelTr;
+    return sev || "Sağanak";
+  }
+  return shortLabel || info.severityLabelTr;
+}
+
 function resolveDailyIntensityBadgeTone(
   info: PrecipIntensityInfo,
   phase: PrecipPhase
@@ -919,6 +942,15 @@ function ExtendedDailyForecastPanelBase({
             const rowBadgeLabelTr = isWetDayBadge
               ? formatDailyPrecipBadgeLabelTr(dailyIntensity)
               : "";
+            const rowCompactBadgeLabelTr = isWetDayBadge
+              ? formatDailyCompactPrecipBadgeLabelTr(dailyIntensity)
+              : "";
+            const rowFullBadgeLabelTr = isWetDayBadge
+              ? (dailyIntensity.fullLabelTr &&
+                  !dailyIntensity.fullLabelTr.includes("Oraj")
+                  ? dailyIntensity.fullLabelTr
+                  : rowBadgeLabelTr)
+              : "";
             const isSnowDominantDay =
               snowDiag.effectivePrecipPhase === "snow" && snowDiag.airSnowCm >= 0.1;
             const rowTotalAmountStr = isSnowDominantDay
@@ -987,7 +1019,7 @@ function ExtendedDailyForecastPanelBase({
                     setExpandedDate((prev) => (prev === d.date ? null : d.date));
                   }}
                   aria-expanded={isExpanded}
-                  className={`w-full grid grid-cols-[56px_20px_30px_minmax(0,1fr)_auto] sm:grid-cols-[88px_28px_44px_minmax(100px,1fr)_auto] items-center gap-1.5 sm:gap-2.5 rounded-xl px-2 sm:px-3 py-2.5 text-left text-sm transition-colors hover:bg-white/[0.045] ${
+                  className={`w-full grid grid-cols-[56px_20px_30px_minmax(0,1fr)_auto] sm:grid-cols-[88px_28px_44px_minmax(100px,1fr)_auto] items-center gap-2 sm:gap-2.5 rounded-xl px-2 sm:px-3 py-2.5 text-left text-sm transition-colors hover:bg-white/[0.045] ${
                     isSelectedDay
                       ? "border-l-2 border-[var(--atmos-accent)] bg-white/[0.04]"
                       : ""
@@ -1024,13 +1056,13 @@ function ExtendedDailyForecastPanelBase({
                     %{d.precipProbabilityMax}
                   </span>
 
-                  {/* Sıcaklık Aralığı Çubuğu (360px Mobilde Küsüratlı Sıcaklık Taşmasız) */}
-                  <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                  {/* Sıcaklık Aralığı Çubuğu (360px–1440px Sıfır Çakışma & En Az 8px Boşluk) */}
+                  <div className="flex items-center gap-1.5 xl:gap-2 min-w-0 overflow-hidden">
                     <span className="min-w-[3.05rem] sm:min-w-[3.5rem] shrink-0 whitespace-nowrap text-right font-mono text-[11px] sm:text-xs text-ink-muted">
                       {formatCompactBarDegree(d.tempMin, unit)}
                     </span>
 
-                    <div className="relative h-2 min-w-[36px] sm:min-w-[68px] flex-1 rounded-full bg-white/[0.07]">
+                    <div className="relative h-2 min-w-[22px] sm:min-w-[28px] xl:min-w-[68px] flex-1 rounded-full bg-white/[0.07]">
                       {wingWidth > coreWidth + 1 && (
                         <div
                           aria-hidden="true"
@@ -1069,11 +1101,11 @@ function ExtendedDailyForecastPanelBase({
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-end gap-1.5 font-mono text-xs">
+                  <div className="flex shrink-0 items-center justify-end gap-1.5 font-mono text-xs">
                     {isWetDayBadge ? (
                       <span
                         title={rowWetTitle}
-                        className={`hidden sm:inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${resolveDailyIntensityBadgeTone(
+                        className={`hidden sm:inline-flex max-w-[140px] lg:max-w-[130px] xl:max-w-[230px] items-center gap-1 overflow-hidden rounded border px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${resolveDailyIntensityBadgeTone(
                           dailyIntensity,
                           snowDiag.effectivePrecipPhase
                         )}`}
@@ -1086,8 +1118,11 @@ function ExtendedDailyForecastPanelBase({
                         ) : (
                           <CloudRain className="h-2.5 w-2.5 shrink-0 text-sky-300" />
                         )}
-                        <span>
-                          {rowBadgeLabelTr} · {rowTotalAmountStr}
+                        <span className="truncate xl:hidden">
+                          {rowCompactBadgeLabelTr} · {rowTotalAmountStr}
+                        </span>
+                        <span className="hidden xl:inline truncate">
+                          {rowFullBadgeLabelTr} · {rowTotalAmountStr}
                         </span>
                       </span>
                     ) : Math.abs(anom) >= 1.5 ? (

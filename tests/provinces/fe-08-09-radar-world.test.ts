@@ -867,7 +867,7 @@ describe("FE-08-09 (Dalga 5C) — Canlı Doppler Radar Haritası & Dünya Gözle
     }
     expect(heroHtml).toContain("Yağış Durumu");
     expect(heroHtml).toContain(ssot.telemetry.precipIntensity.shortBadgeTr);
-    expect(heroHtml).toContain(`Olasılık %${ssot.telemetry.precipProbability}`);
+    expect(heroHtml).toContain(`· %${ssot.telemetry.precipProbability}`);
 
     for (const worldToken of [
       worldModel.precipitationLabel,

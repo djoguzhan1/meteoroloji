@@ -568,7 +568,7 @@ describe("ATMOS v5 — FAZ 2: '/' Ana Ekran Karmaşa Temizliği ve Tek-Konum İz
       )
     );
     expect(wetHtml).toContain("Kuvvetli Sağanak");
-    expect(wetHtml).toContain("9.2 mm/sa · Olasılık %90");
+    expect(wetHtml).toContain("9.2 mm/sa · %90");
     expect(wetHtml).toContain("Gök Gürültüsü Riski · %42");
     expect(wetHtml).toContain("Kuvvetli Rüzgar · 58 km/s");
 
@@ -589,7 +589,7 @@ describe("ATMOS v5 — FAZ 2: '/' Ana Ekran Karmaşa Temizliği ve Tek-Konum İz
       )
     );
     expect(stratiformHtml).toContain("Kuvvetli Yağmur");
-    expect(stratiformHtml).toContain("9.2 mm/sa · Olasılık %85");
+    expect(stratiformHtml).toContain("9.2 mm/sa · %85");
 
     const wetTelemetry = resolveActiveTemporalView(stratiformRainBundle, 0).telemetry;
     expect(formatLocalizedPrecipRate(wetTelemetry, "imperial")).toBe("0.36 in/sa");
