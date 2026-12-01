@@ -110,8 +110,13 @@ describe("weather-client WMO, NOAA, EEA, 8-model uzlaşı ve v5 depolama göçü
     );
     expect(avg === 0 || avg === 360).toBe(true);
     expect(windDirectionToCompass(avg)).toBe("K");
-    expect(formatTemperature(20, "metric")).toBe("20°");
-    expect(formatTemperature(20, "imperial")).toBe("68°F");
+    expect(formatTemperature(20, "metric")).toBe("20.0°");
+    expect(formatTemperature(5.8, "metric")).toBe("5.8°");
+    expect(formatTemperature(-2.34, "metric")).toBe("-2.3°");
+    expect(formatTemperature(5.8, "imperial")).toBe("42.4°F");
+    expect(formatTemperature(20, "imperial")).toBe("68.0°F");
+    expect(formatTemperature(20, "metric", { decimals: 0 })).toBe("20°");
+    expect(formatTemperature(20, "imperial", { decimals: 0 })).toBe("68°F");
     expect(formatWindSpeed(100, "metric")).toBe("100 km/s");
     expect(formatWindSpeed(100, "imperial")).toBe("62 mph");
   });

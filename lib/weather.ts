@@ -64,6 +64,10 @@ import {
   fusePrecipitationPmqm
 } from "./precip-engine";
 import {
+  classifyDailyPrecipIntensity,
+  classifyHourlyPrecipIntensity
+} from "./precip-intensity";
+import {
   type BursaDistrictMechanismTag,
   type BursaDistrictProfile,
   computeBursaDistrictDailyClimatology,
@@ -467,6 +471,7 @@ export function buildCanonicalNowPoint(
   );
 
   const baseWmo = nominalHour0?.weatherCode ?? rawCurWeatherCode;
+  const prelimBlowingSnow = nominalHour0?.blowingSnowRisk ?? "none";
   let weatherCode = baseWmo;
   let condition: string;
 
@@ -491,52 +496,59 @@ export function buildCanonicalNowPoint(
     } else {
       condition = drySkyLabel;
     }
-  } else if (isThundersnow) {
-    weatherCode = Math.max(baseWmo, 95);
-    condition = "Gökgürültülü Kar (Thundersnow)";
-  } else if (lightningProbPct >= 58 && cleanPrecip >= 0.4) {
-    weatherCode = Math.max(baseWmo, 95);
-    condition =
-      precipPhase === "hail"
-        ? "Dolu Riskli Sağanak"
-        : mapWmoCodeToLabel(weatherCode);
-  } else if (precipPhase === "hail") {
-    weatherCode = 96;
-    condition = "Dolu Riskli Sağanak";
-  } else if (precipPhase === "freezing_rain") {
-    weatherCode = cleanPrecip >= 1.5 ? 67 : 66;
-    condition = "Donan Yağmur";
-  } else if (precipPhase === "sleet") {
-    weatherCode =
-      baseWmo >= 51 && baseWmo <= 67
-        ? baseWmo
-        : cleanPrecip >= 1.5
-          ? 61
-          : 51;
-    condition = "Karla Karışık Yağmur";
-  } else if (precipPhase === "snow") {
-    weatherCode =
-      (baseWmo >= 71 && baseWmo <= 77) || baseWmo === 85 || baseWmo === 86
-        ? baseWmo
-        : cleanPrecip >= 2.2
-          ? 75
-          : cleanPrecip >= 0.5
-            ? 73
-            : 71;
-    condition = mapWmoCodeToLabel(weatherCode);
   } else {
-    weatherCode =
-      baseWmo < 51 ||
-      (baseWmo >= 71 && baseWmo <= 77) ||
-      baseWmo === 85 ||
-      baseWmo === 86
-        ? cleanPrecip >= 3.5
-          ? 65
-          : cleanPrecip >= 1.0
+    if (isThundersnow) {
+      weatherCode = Math.max(baseWmo, 95);
+    } else if (precipPhase === "hail") {
+      weatherCode = baseWmo === 99 || cleanPrecip >= 15 ? 99 : 96;
+    } else if (lightningProbPct >= 55 && cleanPrecip >= 0.4) {
+      weatherCode = Math.max(baseWmo, 95);
+    } else if (precipPhase === "freezing_rain") {
+      weatherCode = cleanPrecip >= 1.5 ? 67 : 66;
+    } else if (precipPhase === "sleet") {
+      weatherCode =
+        baseWmo >= 51 && baseWmo <= 69
+          ? baseWmo
+          : cleanPrecip >= 2.0
             ? 61
-            : 51
-        : baseWmo;
-    condition = mapWmoCodeToLabel(weatherCode);
+            : 51;
+    } else if (precipPhase === "snow") {
+      weatherCode =
+        (baseWmo >= 71 && baseWmo <= 77) || baseWmo === 85 || baseWmo === 86
+          ? baseWmo
+          : airSnowCm >= 2.0 || cleanPrecip >= 2.2
+            ? 75
+            : airSnowCm >= 0.5 || cleanPrecip >= 0.5
+              ? 73
+              : 71;
+    } else {
+      weatherCode =
+        baseWmo < 51 ||
+        (baseWmo >= 71 && baseWmo <= 77) ||
+        baseWmo === 85 ||
+        baseWmo === 86
+          ? cleanPrecip >= 7.5
+            ? 65
+            : cleanPrecip >= 2.5
+              ? 63
+              : cleanPrecip >= 0.4
+                ? 61
+                : 51
+          : baseWmo;
+    }
+
+    const nowIntensity = classifyHourlyPrecipIntensity({
+      precipMm: Math.max(0.05, cleanPrecip),
+      snowCm: airSnowCm,
+      precipPhase,
+      weatherCode,
+      capeJkg: hour0StormCtx?.capeFused ?? (nominalHour0?.cape ?? undefined),
+      lightningProbPct,
+      isThundersnow,
+      blowingSnowRisk: prelimBlowingSnow,
+      isWet: true
+    });
+    condition = nowIntensity.fullLabelTr || mapWmoCodeToLabel(weatherCode);
   }
 
   const nowStormEval = evaluateHourlyStormRisk({
@@ -750,6 +762,7 @@ type CacheEntry<T> = {
  * to non-Bursa eviction pressure; deep `cloneIsolatedValue` on every read/write).
  */
 const weatherCacheByProvince = new Map<ProvinceCode, Map<string, CacheEntry<WeatherBundle>>>();
+const inFlightWeatherByKey = new Map<string, Promise<WeatherBundle>>();
 const modelCacheByProvince = new Map<ProvinceCode, Map<string, CacheEntry<MultiModelBundle>>>();
 const windGridCache = new Map<string, CacheEntry<WindGridBundle>>();
 let radarCache: CacheEntry<RadarMetadata> | null = null;
@@ -972,6 +985,7 @@ function resolveStaleWeatherFallback(
 
 export function resetWeatherRuntimeCachesForTests(): void {
   weatherCacheByProvince.clear();
+  inFlightWeatherByKey.clear();
   modelCacheByProvince.clear();
   windGridCache.clear();
   radarCache = null;
@@ -1012,28 +1026,97 @@ const CANONICAL_BURSA_PRESSURE_LEVEL_META_7: ReadonlyArray<{ hpa: number; stdAlt
 
 const PRESSURE_LEVEL_META = PRESSURE_LEVEL_META_11P;
 
+function parseBoundedRetryAfterMs(headerVal: string | null | undefined): number | null {
+  if (!headerVal) return null;
+  const trimmed = headerVal.trim();
+  if (!trimmed) return null;
+  const sec = Number(trimmed);
+  if (Number.isFinite(sec) && sec >= 0) {
+    return Math.round(sec * 1000);
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, dateMs - Date.now());
+  }
+  return null;
+}
+
+function isAbortOrTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = (err as { name?: string }).name;
+  return name === "AbortError" || name === "TimeoutError";
+}
+
+function withBoundedSecondaryTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  fallback: T
+): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, timeoutMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    promise
+      .then((val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        }
+      })
+      .catch(() => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(fallback);
+        }
+      });
+  });
+}
+
 async function fetchWithRetry(
   url: string,
-  timeoutMs = 11000,
-  retries = 1
+  timeoutMs = 8500,
+  retries = 1,
+  retryTimeoutMs?: number
 ): Promise<Response> {
   let lastErr: unknown = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    const activeBudgetMs =
+      attempt === 0 ? timeoutMs : (retryTimeoutMs ?? Math.min(timeoutMs, 5000));
     try {
       const res = await fetch(url, {
         cache: "no-store",
         headers: { "User-Agent": ATMOS_HTTP_USER_AGENT },
-        signal: AbortSignal.timeout(timeoutMs)
+        signal: AbortSignal.timeout(activeBudgetMs)
       });
-      if (res.ok || res.status < 500 || attempt === retries) {
+      const retryableStatus = res.status === 429 || res.status >= 500;
+      if (res.ok || !retryableStatus || attempt === retries) {
         return res;
       }
       lastErr = new Error(`HTTP ${res.status}`);
+      const retryAfterRaw = res.headers?.get?.("retry-after") ?? null;
+      const retryAfterMs = parseBoundedRetryAfterMs(retryAfterRaw);
+      const jitterMs = 350 + Math.floor(Math.random() * 351); // 350..700ms
+      const waitMs =
+        retryAfterMs !== null
+          ? Math.min(2000, Math.max(0, retryAfterMs))
+          : jitterMs;
+      await new Promise((r) => setTimeout(r, waitMs));
     } catch (err) {
       lastErr = err;
-      if (attempt === retries) throw err;
+      // Zaman aşımında (AbortError / TimeoutError) ikinci kez tam timeout bekleme!
+      if (attempt === retries || isAbortOrTimeoutError(err)) {
+        throw err;
+      }
+      const jitterMs = 350 + Math.floor(Math.random() * 351); // 350..700ms
+      await new Promise((r) => setTimeout(r, jitterMs));
     }
-    await new Promise((r) => setTimeout(r, 380 * (attempt + 1)));
   }
   throw lastErr instanceof Error ? lastErr : new Error("Upstream fetch failed");
 }
@@ -1706,6 +1789,20 @@ export async function fetchWeatherBundle(
     );
   }
 
+  const singleflightElevTag =
+    location.elevation !== undefined && Number.isFinite(location.elevation)
+      ? Math.round(location.elevation)
+      : "auto";
+  const singleflightKey = `${resolvedProvinceCode}::${key}::e${singleflightElevTag}`;
+  const existingInFlight = inFlightWeatherByKey.get(singleflightKey);
+  if (existingInFlight) {
+    const sharedBundle = await existingInFlight;
+    const clonedShared = cloneIsolatedValue(sharedBundle);
+    clonedShared.location = mergeLocationIdentity(clonedShared.location, location);
+    return clonedShared;
+  }
+
+  const singleflightTask = (async (): Promise<WeatherBundle> => {
   // Strict 3-Way Sovereignty Gate:
   //  - `isBursaDomain`: ONLY `TR-16` Bursa (Yalova TR-77, Kocaeli/Gebze TR-41, Bilecik TR-11,
   //    Sakarya TR-54, Balıkesir/Bandırma TR-10 can NEVER enter Bursa WMO-17116 or Marmara SST!)
@@ -1938,10 +2035,14 @@ export async function fetchWeatherBundle(
     bursaDistrictHourlyMgm,
     uludagSupplement
   ] = await Promise.all([
-    fetchWithRetry(forecastUrl.toString(), 11000, 1).catch(() => null),
-    fetchWithRetry(hybridUrl.toString(), 10000, 1).catch(() => null),
-    fetchWithRetry(ensembleUrl.toString(), 9500, 1).catch(() => null),
-    fetchWithRetry(aqiUrl.toString(), 8000, 1).catch(() => null),
+    fetchWithRetry(forecastUrl.toString(), 8500, 1, 4500).catch(() => null),
+    fetchWithRetry(hybridUrl.toString(), 7500, 1, 4000).catch(() => null),
+    fetchWithRetry(ensembleUrl.toString(), 7000, 1, 3800).catch(() => null),
+    withBoundedSecondaryTimeout(
+      fetchWithRetry(aqiUrl.toString(), 5000, 0).catch(() => null),
+      5500,
+      null
+    ),
     fetchMetarNetworkHistory(location.lat, location.lon, 4, 85, {
       provinceCode: resolvedProvinceCode
     }).catch(() => []),
@@ -1959,7 +2060,7 @@ export async function fetchWeatherBundle(
           () => null
         )
       : Promise.resolve(null),
-    isBursaDomain ? fetchMarmaraLiveSst().catch(() => null) : Promise.resolve(null),
+    isBursaDomain ? withBoundedSecondaryTimeout(fetchMarmaraLiveSst().catch(() => null), 5500, null) : Promise.resolve(null),
     isBursaDomain ? fetchBursa9PointStencil().catch(() => new Map()) : Promise.resolve(new Map()),
     nationalProvinceCode
       ? fetchProvinceMgmMesh(nationalProvinceCode, {
@@ -1985,21 +2086,31 @@ export async function fetchWeatherBundle(
           stationOverrides: provinceSpec?.stationOverrides
         }).catch(() => null)
       : Promise.resolve(null),
-    fetchOpenMeteoLaggedRuns({
-      lat: location.lat,
-      lon: location.lon,
-      elevationM: resolvedQueryElevationM,
-      forecastDays: 15
-    }).catch(() => new Map()),
-    fetchRawSubseasonalEnsemble({
-      lat: location.lat,
-      lon: location.lon,
-      elevationM: resolvedQueryElevationM,
-      provinceCode: resolvedProvinceCode,
-      id: location.id,
-      district: location.district,
-      ...(location.name ? { name: location.name } : {})
-    } as Parameters<typeof fetchRawSubseasonalEnsemble>[0]).catch(() => null),
+    withBoundedSecondaryTimeout(
+      fetchOpenMeteoLaggedRuns({
+        lat: location.lat,
+        lon: location.lon,
+        elevationM: resolvedQueryElevationM,
+        forecastDays: 15,
+        timeoutMs: 5200
+      }).catch(() => new Map()),
+      5500,
+      new Map()
+    ),
+    withBoundedSecondaryTimeout(
+      fetchRawSubseasonalEnsemble({
+        lat: location.lat,
+        lon: location.lon,
+        elevationM: resolvedQueryElevationM,
+        provinceCode: resolvedProvinceCode,
+        id: location.id,
+        district: location.district,
+        timeoutMs: 5200,
+        ...(location.name ? { name: location.name } : {})
+      } as Parameters<typeof fetchRawSubseasonalEnsemble>[0]).catch(() => null),
+      5500,
+      null
+    ),
     isBursaDistrictMode && bursaDistrictProfile
       ? fetchBursaDistrictHourlyMgm(bursaDistrictProfile).catch(() => null)
       : Promise.resolve(null),
@@ -4966,14 +5077,22 @@ export async function fetchWeatherBundle(
       cloudCover
     );
 
-    let conditionLabel = mapWmoCodeToLabel(effectiveWmo);
-    if (phaseResult.precipPhase === "freezing_rain") {
-      conditionLabel = "Donan Yağmur";
-    } else if (phaseResult.precipPhase === "sleet") {
-      conditionLabel = "Karla Karışık Yağmur";
-    } else if (phaseResult.precipPhase === "hail") {
-      conditionLabel = "Dolu Riskli Sağanak";
-    }
+    const isPrelimWet = isWetActiveSample(fusedPrecip.precipitationMm, snowfallCm);
+    const conditionLabel = isPrelimWet
+      ? classifyHourlyPrecipIntensity({
+          precipMm: Math.max(0.05, fusedPrecip.precipitationMm),
+          snowCm: snowfallCm,
+          precipPhase: phaseResult.precipPhase,
+          weatherCode: effectiveWmo,
+          capeJkg:
+            mucapeEff > 0
+              ? mucapeEff
+              : typeof rawCape === "number" && Number.isFinite(rawCape)
+                ? Math.round(rawCape)
+                : undefined,
+          isWet: true
+        }).fullLabelTr || mapWmoCodeToLabel(effectiveWmo)
+      : mapWmoCodeToLabel(effectiveWmo);
 
     hourly.push({
       time: timeStr,
@@ -5532,12 +5651,20 @@ export async function fetchWeatherBundle(
         rainAccum: Number(rainAccum.toFixed(1)),
         snowAccum: Number(snowAccum.toFixed(1)),
         weatherCode: effWmo,
-        condition:
-          extPhase.precipPhase === "freezing_rain"
-            ? "Donan Yağmur"
-            : extPhase.precipPhase === "sleet"
-              ? "Karla Karışık Yağmur"
-              : mapWmoCodeToLabel(effWmo),
+        condition: isWetActiveSample(extConsistency.finalPrecipMmHr)
+          ? classifyHourlyPrecipIntensity({
+              precipMm: Math.max(0.05, extConsistency.finalPrecipMmHr),
+              precipPhase: extPhase.precipPhase,
+              weatherCode: effWmo,
+              capeJkg:
+                extCapeFused > 0
+                  ? extCapeFused
+                  : typeof rawCape === "number" && Number.isFinite(rawCape)
+                    ? Math.round(rawCape)
+                    : undefined,
+              isWet: true
+            }).fullLabelTr || mapWmoCodeToLabel(effWmo)
+          : mapWmoCodeToLabel(effWmo),
         isStorm: false,
         stormScore: 0,
         solarElevationDeg,
@@ -5973,38 +6100,55 @@ export async function fetchWeatherBundle(
       } else {
         pt.condition = drySkyLabel;
       }
-    } else if (ltEval.isThundersnow && pt.precipitation >= 0.2) {
-      pt.weatherCode = Math.max(pt.weatherCode, 95);
-      pt.condition = "Gökgürültülü Kar (Thundersnow)";
-    } else if (ltEval.lightningProbPct >= 58 && pt.precipitation >= 0.4) {
-      pt.weatherCode = Math.max(pt.weatherCode, 95);
-      pt.condition =
-        activePhase === "hail"
-          ? "Dolu Riskli Sağanak"
-          : mapWmoCodeToLabel(pt.weatherCode);
-    } else if (activePhase === "hail") {
-      pt.weatherCode = 96;
-      pt.condition = "Dolu Riskli Sağanak";
-    } else if (activePhase === "freezing_rain") {
-      pt.weatherCode = 66;
-      pt.condition = "Donan Yağmur";
-    } else if (activePhase === "sleet") {
-      if (pt.weatherCode < 51) {
-        pt.weatherCode = pt.precipitation >= 1.5 ? 61 : 51;
+    } else {
+      if (ltEval.isThundersnow) {
+        pt.weatherCode = Math.max(pt.weatherCode, 95);
+      } else if (activePhase === "hail") {
+        pt.weatherCode = pt.weatherCode === 99 || pt.precipitation >= 15 ? 99 : 96;
+      } else if (ltEval.lightningProbPct >= 55 && pt.precipitation >= 0.4) {
+        pt.weatherCode = Math.max(pt.weatherCode, 95);
+      } else if (activePhase === "freezing_rain") {
+        pt.weatherCode = pt.precipitation >= 1.5 ? 67 : 66;
+      } else if (activePhase === "sleet") {
+        if (pt.weatherCode < 51) {
+          pt.weatherCode = pt.precipitation >= 2.0 ? 61 : 51;
+        }
+      } else if (
+        activePhase === "rain" &&
+        ((pt.weatherCode >= 71 && pt.weatherCode <= 77) ||
+          pt.weatherCode === 85 ||
+          pt.weatherCode === 86 ||
+          pt.weatherCode < 51)
+      ) {
+        pt.weatherCode =
+          pt.precipitation >= 7.5
+            ? 65
+            : pt.precipitation >= 2.5
+              ? 63
+              : pt.precipitation >= 0.4
+                ? 61
+                : 51;
+      } else if (activePhase === "snow" && pt.weatherCode < 71) {
+        pt.weatherCode =
+          (pt.airSnowCm ?? 0) >= 2.0 || pt.precipitation >= 2.2
+            ? 75
+            : (pt.airSnowCm ?? 0) >= 0.5 || pt.precipitation >= 0.5
+              ? 73
+              : 71;
       }
-      pt.condition = "Karla Karışık Yağmur";
-    } else if (
-      activePhase === "rain" &&
-      ((pt.weatherCode >= 71 && pt.weatherCode <= 77) ||
-        pt.weatherCode === 85 ||
-        pt.weatherCode === 86 ||
-        pt.weatherCode < 51)
-    ) {
-      pt.weatherCode = pt.precipitation >= 1.5 ? 61 : 51;
-      pt.condition = mapWmoCodeToLabel(pt.weatherCode);
-    } else if (activePhase === "snow" && pt.weatherCode < 71) {
-      pt.weatherCode = pt.precipitation >= 2.2 ? 75 : 73;
-      pt.condition = mapWmoCodeToLabel(pt.weatherCode);
+
+      const hrIntensity = classifyHourlyPrecipIntensity({
+        precipMm: Math.max(0.05, pt.precipitation),
+        snowCm: pt.airSnowCm,
+        precipPhase: activePhase,
+        weatherCode: pt.weatherCode,
+        capeJkg: pt.cape ?? undefined,
+        lightningProbPct: ltEval.lightningProbPct,
+        isThundersnow: ltEval.isThundersnow,
+        blowingSnowRisk: pt.blowingSnowRisk,
+        isWet: true
+      });
+      pt.condition = hrIntensity.fullLabelTr || mapWmoCodeToLabel(pt.weatherCode);
     }
   }
 
@@ -6619,6 +6763,8 @@ export async function fetchWeatherBundle(
     let maxWind = 0;
     let maxGust = 0;
     let maxStormScore = 0;
+    let maxHourlyMm = 0;
+    let maxCapeJkg = 0;
     let dominantPhase: PrecipPhase = "none";
     let matchedDayHours = 0;
     const dayGrades: Array<"LOCKED" | "CONVERGING" | "WATCH"> = [];
@@ -6665,6 +6811,8 @@ export async function fetchWeatherBundle(
             pastTodayModelMm += existingH.precipitation;
           }
         }
+        maxHourlyMm = Math.max(maxHourlyMm, existingH.precipitation);
+        maxCapeJkg = Math.max(maxCapeJkg, existingH.cape ?? 0);
         maxPop = Math.max(maxPop, existingH.precipProbability);
         maxWind = Math.max(maxWind, existingH.windSpeed);
         maxGust = Math.max(maxGust, existingH.windGusts);
@@ -6704,6 +6852,7 @@ export async function fetchWeatherBundle(
             if (rT > maxT) maxT = rT;
           }
           const rP = Math.max(0, Number(hourlyRaw.precipitation?.[rawPastIdx] ?? 0));
+          maxHourlyMm = Math.max(maxHourlyMm, rP);
           if (!hasLiveTodayRain) {
             precipSum += rP;
             precipP90Sum += rP;
@@ -6851,6 +7000,7 @@ export async function fetchWeatherBundle(
           remainingTodayFromNowP90Mm += fpBase.consensus.p90Mm ?? fpBase.precipitationMm;
         }
       }
+      maxHourlyMm = Math.max(maxHourlyMm, fpBase.precipitationMm);
       maxPop = Math.max(maxPop, fpBase.precipProbabilityPct);
       const wCal = blendKalmanCorrectedScalar({
         snapshot: wSnap,
@@ -6875,6 +7025,7 @@ export async function fetchWeatherBundle(
 
     if (dIdx === 0) {
       maxStormScore = Math.max(maxStormScore, canonicalNow.current.stormScore ?? 0);
+      maxHourlyMm = Math.max(maxHourlyMm, canonicalNow.current.precipitation);
       if (isNationalTrProvince) {
         nationalDay0Rec = reconcileNationalDay0PrecipAndHours({
           targetLat: location.lat,
@@ -7052,6 +7203,7 @@ export async function fetchWeatherBundle(
 
     let daySnowProbMaxPct = 0;
     let dayAirSnowSumCm = 0;
+    let maxHourlySnowCm = 0;
     let dayAirSnowP90SumCm = 0;
     let dayGroundSnowSumCm = 0;
     let dayGroundSnowP90SumCm = 0;
@@ -7107,6 +7259,9 @@ export async function fetchWeatherBundle(
         const hGndP90Raw = simPt ? simPt.rawGroundSnowP90Cm : hGndRaw;
         const hRdRaw = simPt ? simPt.rawRoadSnowCm : (hPt.roadSnowCm ?? 0);
         dayAirSnowSumCm += hAirRaw;
+        if (isWetActiveSample(hPt.precipitation, hAirRaw)) {
+          maxHourlySnowCm = Math.max(maxHourlySnowCm, hAirRaw);
+        }
         dayAirSnowP90SumCm += hAirP90Raw;
         dayGroundSnowSumCm += hGndRaw;
         dayGroundSnowP90SumCm += hGndP90Raw;
@@ -7225,6 +7380,17 @@ export async function fetchWeatherBundle(
       if (canonicalNow.current.isThundersnow) {
         dayHasThundersnow = true;
       }
+      if (
+        isWetActiveSample(
+          canonicalNow.current.precipitation,
+          canonicalNow.current.airSnowCmHr
+        )
+      ) {
+        maxHourlySnowCm = Math.max(
+          maxHourlySnowCm,
+          canonicalNow.current.airSnowCmHr ?? 0
+        );
+      }
     }
 
     const dayElevationBands: ElevationSnowBand[] = Array.from(bandAccumMap.values()).map((acc) => ({
@@ -7255,6 +7421,27 @@ export async function fetchWeatherBundle(
     const roundedDayAirSnow = Number(dayAirSnowSumCm.toFixed(1));
     const roundedDayGroundSnow = Number(dayGroundSnowSumCm.toFixed(1));
     const roundedDayRoadSnow = Number(dayRoadSnowSumCm.toFixed(1));
+    const round1Clean = (v: number): number => {
+      const r = Number(v.toFixed(1));
+      return Object.is(r, -0) ? 0 : r;
+    };
+    const isDayWet = finalPrecip >= 0.05 || roundedDayAirSnow >= 0.05;
+    const effectiveDailyMaxHrMm = isDayWet ? Math.min(Math.max(maxHourlyMm, 0), Math.max(maxHourlyMm, finalPrecip)) : 0;
+    const dailyCondition = isDayWet
+      ? classifyDailyPrecipIntensity({
+          precipSumMm: finalPrecip,
+          snowSumCm: roundedDayAirSnow,
+          maxHourlyMm: effectiveDailyMaxHrMm,
+          maxHourlySnowCm: isDayWet ? maxHourlySnowCm : 0,
+          precipPhase: dominantPhase,
+          weatherCode: code,
+          maxLightningProbPct: dayLightningProbMax,
+          maxCapeJkg,
+          hasThundersnow: dayHasThundersnow,
+          blowingSnowMax: dayBlowingMax,
+          isWet: true
+        }).fullLabelTr || mapWmoCodeToLabel(code)
+      : mapWmoCodeToLabel(code);
 
     return {
       date: dateStr,
@@ -7262,10 +7449,10 @@ export async function fetchWeatherBundle(
       horizonTier: dIdx < 7 ? "exact" : "synoptic",
       tempMax: finalMaxRounded,
       tempMin: finalMinRounded,
-      tempMaxP10: Number.isFinite(maxP10) && maxP10 > -90 ? Math.round(maxP10) : undefined,
-      tempMaxP90: Number.isFinite(maxP90) && maxP90 > -90 ? Math.round(maxP90) : undefined,
-      tempMinP10: Number.isFinite(minP10) && minP10 < 90 ? Math.round(minP10) : undefined,
-      tempMinP90: Number.isFinite(minP90) && minP90 < 90 ? Math.round(minP90) : undefined,
+      tempMaxP10: Number.isFinite(maxP10) && maxP10 > -90 ? round1Clean(maxP10) : undefined,
+      tempMaxP90: Number.isFinite(maxP90) && maxP90 > -90 ? round1Clean(maxP90) : undefined,
+      tempMinP10: Number.isFinite(minP10) && minP10 < 90 ? round1Clean(minP10) : undefined,
+      tempMinP90: Number.isFinite(minP90) && minP90 < 90 ? round1Clean(minP90) : undefined,
       tempNormalMax: dayClim.normalMaxC,
       tempNormalMin: dayClim.normalMinC,
       tempAnomalyC,
@@ -7282,7 +7469,7 @@ export async function fetchWeatherBundle(
             )
           : finalMinRounded,
       weatherCode: code,
-      condition: mapWmoCodeToLabel(code),
+      condition: dailyCondition,
       precipSum: finalPrecip,
       precipP90: nationalDay0Rec
         ? nationalDay0Rec.reconciledPrecipP90Mm
@@ -8170,6 +8357,16 @@ export async function fetchWeatherBundle(
   }
 
   return cloneIsolatedValue(bundle);
+  })();
+
+  inFlightWeatherByKey.set(singleflightKey, singleflightTask);
+  try {
+    return await singleflightTask;
+  } finally {
+    if (inFlightWeatherByKey.get(singleflightKey) === singleflightTask) {
+      inFlightWeatherByKey.delete(singleflightKey);
+    }
+  }
 }
 
 /** Alias exported for callers/tests referencing `getWeatherBundle` */

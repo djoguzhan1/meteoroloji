@@ -648,7 +648,8 @@ export function createWeatherEpochTransitionCoordinator(options?: {
     models = null;
 
     const syncHit = readCachedWeatherBundleSync(loc, Date.now(), {
-      storage: options?.storage
+      storage: options?.storage,
+      silentRevalidate: true
     });
     if (syncHit) {
       bundle = syncHit;
@@ -663,7 +664,7 @@ export function createWeatherEpochTransitionCoordinator(options?: {
       try {
         const res = await fetchFn(buildWeatherApiUrlWithProvince(loc), {
           signal: ticket.weatherAbortController.signal,
-          cache: "no-store"
+          cache: "default"
         });
         if (!res.ok) return null;
         const data: WeatherBundle = await res.json();
@@ -1002,7 +1003,13 @@ export function WeatherProvider({
   const loadForLocation = useCallback(
     async (
       loc: GeoLocation,
-      opts?: { background?: boolean; manual?: boolean; epochId?: number }
+      opts?: {
+        background?: boolean;
+        manual?: boolean;
+        epochId?: number;
+        forceNetwork?: boolean;
+        isSilentColdRetry?: boolean;
+      }
     ) => {
       const ticketEpochId = opts?.epochId ?? requestEpochRef.current;
       const seq = ++loadSeqRef.current;
@@ -1030,10 +1037,15 @@ export function WeatherProvider({
       }
 
       try {
+        const currentTargetImpaired =
+          hasMatchingBundle &&
+          (bundleRef.current?.freshness?.status === "stale" ||
+            bundleRef.current?.freshness?.status === "degraded");
         const bypassHttpCache =
-          runInBackground ||
           Boolean(opts?.manual) ||
-          bundleRef.current?.freshness?.status !== "live";
+          Boolean(opts?.forceNetwork) ||
+          Boolean(opts?.isSilentColdRetry) ||
+          currentTargetImpaired;
 
         const res = await fetch(buildWeatherApiUrlWithProvince(loc), {
           signal: controller.signal,
@@ -1044,7 +1056,9 @@ export function WeatherProvider({
           throw new Error(body?.error ?? `HTTP ${res.status}`);
         }
         const data: WeatherBundle = await res.json();
-        if (seq !== loadSeqRef.current) return;
+        if (seq !== loadSeqRef.current || ticketEpochId !== requestEpochRef.current) {
+          return;
+        }
         if (
           !isEpochResponseValidForActiveLocation({
             ticketEpochId,
@@ -1055,7 +1069,9 @@ export function WeatherProvider({
             responseProvinceCode: extractBundleProvinceCode(data)
           })
         ) {
-          return;
+          throw new Error(
+            "Seçilen konum için istasyon doğrulaması tamamlanamadı; yeniden senkronize ediliyor."
+          );
         }
 
         const merged = mergeLocationIntoBundle(data, loc);
@@ -1071,7 +1087,7 @@ export function WeatherProvider({
               extractBundleProvinceCode(bundleRef.current)
             ) &&
             bundleRef.current.freshness !== undefined &&
-            bundleRef.current.freshness.status !== "live");
+            bundleRef.current.freshness.status === "stale");
 
         // Preserve user's selected hour across silent background live updates on the SAME city
         let nextFrameIdx = 0;
@@ -1126,6 +1142,38 @@ export function WeatherProvider({
             activeLocation: activeLocRef.current
           })
         ) {
+          return;
+        }
+
+        // Soğuk şehir geçişinde (!bundleRef.current) geçici ağ/503/429 hatasında 1 kez sessiz otomatik retry (1000-1200ms)
+        const offlineAtError =
+          typeof navigator !== "undefined" && navigator.onLine === false;
+        if (!bundleRef.current && !opts?.isSilentColdRetry && !offlineAtError) {
+          const retryDelayMs = 1000 + Math.floor(Math.random() * 201);
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, retryDelayMs);
+            controller.signal.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                resolve();
+              },
+              { once: true }
+            );
+          });
+          if (
+            controller.signal.aborted ||
+            seq !== loadSeqRef.current ||
+            ticketEpochId !== requestEpochRef.current
+          ) {
+            return;
+          }
+          await loadForLocation(loc, {
+            ...opts,
+            epochId: ticketEpochId,
+            forceNetwork: true,
+            isSilentColdRetry: true
+          });
           return;
         }
 
@@ -1331,10 +1379,12 @@ export function WeatherProvider({
       );
 
       if (!sameAsCurrent) {
+        setJustRecovered(false);
         const offlineNow =
           typeof navigator !== "undefined" && navigator.onLine === false;
         const syncCached = readCachedWeatherBundleSync(loc, Date.now(), {
-          forceStale: offlineNow
+          forceStale: offlineNow,
+          silentRevalidate: !offlineNow
         });
 
         if (syncCached) {
@@ -1346,6 +1396,27 @@ export function WeatherProvider({
           bundleRef.current = null;
           setBundle(null);
           setError(null);
+          void readCachedWeatherBundleAsync(loc, Date.now(), {
+            forceStale: offlineNow,
+            silentRevalidate: !offlineNow
+          }).then((idbCached) => {
+            if (
+              !idbCached ||
+              nextEpochId !== requestEpochRef.current ||
+              bundleRef.current !== null ||
+              !isClientCacheLocationCompatible(
+                activeLocRef.current,
+                idbCached.location,
+                extractBundleProvinceCode(idbCached)
+              )
+            ) {
+              return;
+            }
+            bundleRef.current = idbCached;
+            setBundle(idbCached);
+            setLoading(false);
+            setIsRevalidating(true);
+          });
         }
       }
 
@@ -1684,8 +1755,9 @@ export function WeatherProvider({
   const freshness: DataFreshnessMeta | null = verifiedActiveBundle?.freshness ?? null;
   const isStale = freshness?.status === "stale";
   const isDegraded = freshness?.status === "degraded";
+  // degraded (ana tahmin canlıyken yalnızca ikincil akış eksik) durumunda 10s agresif polling yapılmaz; >=90s sakin yenileme çalışır
   const needsAutoRecovery =
-    isStale || isDegraded || (verifiedActiveBundle === null && error !== null);
+    isStale || (verifiedActiveBundle === null && error !== null);
 
   // Adaptive exponential backoff poller (10s -> 20s -> 35s -> 60s) with isolated 1s live countdown
   useEffect(() => {
@@ -1741,6 +1813,19 @@ export function WeatherProvider({
           .slice(0, 13)}:00`;
         if (cur.hourly[0] && cur.hourly[0].time < localNowHourIso) {
           setBundle(reanchorWeatherBundleToNow(cur, nowMs));
+        }
+        if (
+          status === "degraded" &&
+          (typeof navigator === "undefined" || navigator.onLine !== false)
+        ) {
+          const refMs = cur.freshness?.cachedAtMs ?? Date.parse(cur.fetchedAt);
+          if (Number.isFinite(refMs) && nowMs - refMs >= 90_000) {
+            void loadForLocation(activeLocRef.current, {
+              background: true,
+              forceNetwork: true,
+              epochId: requestEpochRef.current
+            });
+          }
         }
         return;
       }

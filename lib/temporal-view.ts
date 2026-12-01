@@ -1,4 +1,9 @@
 import {
+  classifyHourlyPrecipIntensity,
+  NONE_PRECIP_INTENSITY,
+  type PrecipIntensityInfo
+} from "./precip-intensity";
+import {
   analyzeConvectiveProfile,
   wetBulbStullC,
   type CapeAnalysisResult
@@ -63,6 +68,7 @@ export interface TemporalTelemetry {
   snowSweMm: number;
   precipProbability: number;
   precipConsensus: PrecipitationConsensus;
+  precipIntensity: PrecipIntensityInfo;
   isWetActive: boolean;
   precipType: PrecipType;
   precipPhase: PrecipPhase;
@@ -217,7 +223,7 @@ export interface CanonicalPrecipSplit {
 
 const COMPASS_8_TR = ["K", "KD", "D", "GD", "G", "GB", "B", "KB"] as const;
 const WET_CONDITION_HINT_RE =
-  /yağmur|yağış|sağanak|kar|çisenti|dolu|sulu|sepken|oraj|thundersnow|rain|snow|drizzle|shower|sleet|hail/i;
+  /yağmur|yağış|sağanak|kar|çisenti|çisele|tipi|dolu|sulu|sepken|oraj|thundersnow|rain|snow|drizzle|shower|sleet|hail/i;
 
 function clamp(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) return lo;
@@ -585,6 +591,9 @@ export function sanitizeDryWeatherSky(params: {
   isThundersnow: boolean;
   precipPhase?: PrecipPhase;
   precipitationMm?: number;
+  airSnowCm?: number;
+  capeJkg?: number | null;
+  blowingSnowRisk?: BlowingSnowRisk;
 }): { weatherCode: number; condition: string } {
   const {
     isWet,
@@ -594,47 +603,45 @@ export function sanitizeDryWeatherSky(params: {
     lightningProbPct,
     isThundersnow,
     precipPhase,
-    precipitationMm = 0
+    precipitationMm = 0,
+    airSnowCm = 0,
+    capeJkg,
+    blowingSnowRisk
   } = params;
 
   if (isWet) {
+    let wetCode = rawCode;
     if (isThundersnow) {
-      return {
-        weatherCode: rawCode >= 95 ? rawCode : 95,
-        condition: "Gökgürültülü Kar (Thundersnow)"
-      };
-    }
-    if (rawCode >= 0 && rawCode <= 3) {
+      wetCode = rawCode >= 95 ? rawCode : 95;
+    } else if (rawCode >= 0 && rawCode <= 3) {
       if (precipPhase === "snow") {
-        const heavy = precipitationMm >= 2.2;
-        return {
-          weatherCode: heavy ? 75 : 71,
-          condition: heavy ? "Yoğun Kar Yağışlı" : "Hafif Kar Yağışlı"
-        };
+        wetCode = airSnowCm >= 2.0 || precipitationMm >= 2.2 ? 75 : 71;
+      } else if (precipPhase === "sleet") {
+        wetCode = 68;
+      } else if (precipPhase === "freezing_rain") {
+        wetCode = precipitationMm >= 1.5 ? 67 : 66;
+      } else if (precipPhase === "hail") {
+        wetCode = precipitationMm >= 15 ? 99 : 96;
+      } else {
+        wetCode = precipitationMm >= 7.5 ? 65 : precipitationMm < 0.4 ? 51 : 61;
       }
-      if (precipPhase === "sleet") {
-        return { weatherCode: 68, condition: "Karla Karışık Yağmur" };
-      }
-      if (precipPhase === "freezing_rain") {
-        return { weatherCode: 66, condition: "Donan Yağmur" };
-      }
-      if (precipPhase === "hail") {
-        return { weatherCode: 96, condition: "Dolu Yağışlı" };
-      }
-      const heavyRain = precipitationMm >= 3.5;
-      const drizzle = precipitationMm > 0 && precipitationMm < 0.45;
-      return {
-        weatherCode: heavyRain ? 65 : drizzle ? 51 : 61,
-        condition: heavyRain
-          ? "Kuvvetli Yağmurlu"
-          : drizzle
-            ? "Çiseleyen Yağmur"
-            : "Hafif Yağmurlu"
-      };
     }
+
+    const intensity = classifyHourlyPrecipIntensity({
+      precipMm: Math.max(0.05, precipitationMm),
+      snowCm: airSnowCm,
+      precipPhase,
+      weatherCode: wetCode,
+      capeJkg: capeJkg ?? undefined,
+      lightningProbPct,
+      isThundersnow,
+      blowingSnowRisk,
+      isWet: true
+    });
+
     return {
-      weatherCode: rawCode,
-      condition: rawCondition || "Yağışlı"
+      weatherCode: wetCode,
+      condition: intensity.fullLabelTr || rawCondition || "Yağışlı"
     };
   }
 
@@ -796,7 +803,7 @@ export function resolveTemporalStormChip(params: {
     return {
       score,
       level: "calm",
-      label: isTsnow ? "Gökgürültülü Kar (Thundersnow)" : "Sakin Atmosfer",
+      label: isTsnow ? "Gök Gürültülü Yoğun Kar" : "Sakin Atmosfer",
       color: isTsnow ? "#38bdf8" : "#10b981",
       isLiveWindowSummary: false
     };
@@ -806,7 +813,7 @@ export function resolveTemporalStormChip(params: {
     return {
       score,
       level: "watch",
-      label: isTsnow ? "Gökgürültülü Kar (Thundersnow)" : "Konvektif / Rüzgar İzleme",
+      label: isTsnow ? "Gök Gürültülü Yoğun Kar" : "Konvektif / Rüzgar İzleme",
       color: "#38bdf8",
       isLiveWindowSummary: false
     };
@@ -814,7 +821,7 @@ export function resolveTemporalStormChip(params: {
 
   if (score <= 59) {
     const label = isTsnow
-      ? "Gökgürültülü Kar (Thundersnow)"
+      ? "Gök Gürültülü Yoğun Kar"
       : convectiveDom
         ? "Oraj & Sağanak"
         : windDom
@@ -833,7 +840,7 @@ export function resolveTemporalStormChip(params: {
 
   if (score <= 79) {
     const label = isTsnow
-      ? "Gökgürültülü Kar (Thundersnow)"
+      ? "Gök Gürültülü Yoğun Kar"
       : convectiveDom
         ? "Şiddetli Oraj & Fırtına"
         : windDom
@@ -852,7 +859,7 @@ export function resolveTemporalStormChip(params: {
     score,
     level: "extreme",
     label: isTsnow
-      ? "Gökgürültülü Kar (Thundersnow)"
+      ? "Gök Gürültülü Yoğun Kar"
       : convectiveDom
         ? "Süper Hücre / Ekstrem"
         : "Ekstrem Fırtına",
@@ -1108,7 +1115,7 @@ export function resolveTemporalLightningRadar(
   ) {
     safetyLevel = "shelter_now";
     safetyTitleTr = tsnow0
-      ? "ACİL: Gökgürültülü Kar (Thundersnow) — Kapalı Alana Geçin"
+      ? "ACİL: Gök Gürültülü Yoğun Kar — Kapalı Alana Geçin"
       : "30-30 KURALI AKTİF: 15 km İçinde Yıldırım Tehlikesi";
     safetyDetailTr =
       "0–15 km merkez halkada yüksek elektriksel deşarj riski öngörülüyor; bu saat diliminde açık arazi, zirve, su yüzeyi ve tekil ağaçlardan uzak durun.";
@@ -1437,17 +1444,6 @@ export function resolveActiveTemporalView(
         h0?.isThundersnow ??
         bundle.snowAndLightning?.lightningRadar.isThundersnowNow
     );
-    const sky = sanitizeDryWeatherSky({
-      isWet: isWetActive,
-      rawCode: cur.weatherCode,
-      rawCondition: cur.condition,
-      cloudCover: cur.cloudCover,
-      lightningProbPct,
-      isThundersnow,
-      precipPhase,
-      precipitationMm: precipitation
-    });
-
     const rawCapeVal = h0?.cape ?? bundle.nativeConvective.cape ?? null;
     const capeVal =
       rawCapeVal === null
@@ -1458,6 +1454,35 @@ export function resolveActiveTemporalView(
             !isThundersnow
           ? Math.min(rawCapeVal, Math.max(soundingSummary.cape, soundingSummary.mucape))
           : rawCapeVal;
+    const liveBlowingSnow = cur.blowingSnowRisk ?? h0?.blowingSnowRisk ?? "none";
+
+    const sky = sanitizeDryWeatherSky({
+      isWet: isWetActive,
+      rawCode: cur.weatherCode,
+      rawCondition: cur.condition,
+      cloudCover: cur.cloudCover,
+      lightningProbPct,
+      isThundersnow,
+      precipPhase,
+      precipitationMm: precipitation,
+      airSnowCm,
+      capeJkg: capeVal,
+      blowingSnowRisk: liveBlowingSnow
+    });
+
+    const livePrecipIntensity: PrecipIntensityInfo = isWetActive
+      ? classifyHourlyPrecipIntensity({
+          precipMm: Math.max(0.05, precipitation),
+          snowCm: airSnowCm,
+          precipPhase,
+          weatherCode: sky.weatherCode,
+          capeJkg: capeVal ?? undefined,
+          lightningProbPct,
+          isThundersnow,
+          blowingSnowRisk: liveBlowingSnow,
+          isWet: true
+        })
+      : { ...NONE_PRECIP_INTENSITY };
 
     const explicitStormScore = cur.stormScore ?? h0?.stormScore;
     const stormScore =
@@ -1530,6 +1555,7 @@ export function resolveActiveTemporalView(
       snowSweMm: precipSplit.snowSweMm,
       precipProbability,
       precipConsensus: cur.precipConsensus,
+      precipIntensity: livePrecipIntensity,
       isWetActive,
       precipType,
       precipPhase,
@@ -1650,17 +1676,6 @@ export function resolveActiveTemporalView(
 
     const lightningProbPct = clamp(Math.round(hi.lightningProbPct ?? 0), 0, 99);
     const isThundersnow = Boolean(hi.isThundersnow);
-    const sky = sanitizeDryWeatherSky({
-      isWet: isWetActive,
-      rawCode: hi.weatherCode,
-      rawCondition: hi.condition,
-      cloudCover: hi.cloudCover,
-      lightningProbPct,
-      isThundersnow,
-      precipPhase,
-      precipitationMm: precipitation
-    });
-
     const rawCapeVal = hi.cape ?? null;
     const capeVal =
       rawCapeVal === null
@@ -1671,6 +1686,35 @@ export function resolveActiveTemporalView(
             !isThundersnow
           ? Math.min(rawCapeVal, Math.max(soundingSummary.cape, soundingSummary.mucape))
           : rawCapeVal;
+    const hiBlowingSnow = hi.blowingSnowRisk ?? "none";
+
+    const sky = sanitizeDryWeatherSky({
+      isWet: isWetActive,
+      rawCode: hi.weatherCode,
+      rawCondition: hi.condition,
+      cloudCover: hi.cloudCover,
+      lightningProbPct,
+      isThundersnow,
+      precipPhase,
+      precipitationMm: precipitation,
+      airSnowCm,
+      capeJkg: capeVal,
+      blowingSnowRisk: hiBlowingSnow
+    });
+
+    const hiPrecipIntensity: PrecipIntensityInfo = isWetActive
+      ? classifyHourlyPrecipIntensity({
+          precipMm: Math.max(0.05, precipitation),
+          snowCm: airSnowCm,
+          precipPhase,
+          weatherCode: sky.weatherCode,
+          capeJkg: capeVal ?? undefined,
+          lightningProbPct,
+          isThundersnow,
+          blowingSnowRisk: hiBlowingSnow,
+          isWet: true
+        })
+      : { ...NONE_PRECIP_INTENSITY };
 
     const stormScore =
       hi.stormScore !== undefined && Number.isFinite(hi.stormScore)
@@ -1739,6 +1783,7 @@ export function resolveActiveTemporalView(
       snowSweMm: precipSplit.snowSweMm,
       precipProbability,
       precipConsensus: hi.precipConsensus,
+      precipIntensity: hiPrecipIntensity,
       isWetActive,
       precipType,
       precipPhase,

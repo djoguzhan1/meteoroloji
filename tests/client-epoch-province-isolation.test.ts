@@ -818,4 +818,116 @@ describe("Wave 5 (FE-01 + FE-02) — 4-Katmanlı İstemci İzolasyonu, Rakım Ka
     expect(mismatchedMarkup).toContain("WAITING");
     expect(mismatchedMarkup).not.toContain("19.7");
   });
+
+  it("5. Faz 1 Şehir Geçiş Güvenilirliği: silentRevalidate sahte 'Canlı modellere ulaşılamadı' üretmez, çevrimdışı/hata modunda gerçek stale uyarısı çalışır ve 7 il catalog-1102 ile birebir eşleşir", async () => {
+    const fsNode = await import("node:fs");
+    const pathNode = await import("node:path");
+    const { canonicalizeCuratedTrId, readCachedWeatherBundleAsync } = await import(
+      "@/lib/client-forecast-cache"
+    );
+    const { TR_NATIONAL_CATALOG } = await import("@/lib/provinces/catalog-1102");
+    const { PRESET_CITIES } = await import("@/lib/weather-client");
+
+    // 5a. silentRevalidate: true -> 25 dakikalık önbellek bile sahte 'stale' / 'Canlı modellere ulaşılamadı' üretmez!
+    const storage = createMemoryStorage();
+    const t0Ms = Date.parse("2026-12-01T10:00:00.000Z");
+    const after25MinMs = t0Ms + 25 * 60 * 1000;
+    const istanbulPreset = PRESET_CITIES.find((c) => c.id === "istanbul-tr")!;
+    const istBundle = makeWeatherFixture(istanbulPreset, 13.6);
+    istBundle.fetchedAt = "2026-12-01T10:00:00.000Z";
+    writeCachedWeatherBundle(istBundle, t0Ms, storage);
+
+    const silentOnlineHit = readCachedWeatherBundleSync(
+      istanbulPreset,
+      after25MinMs,
+      {
+        forceStale: false,
+        silentRevalidate: true,
+        storage
+      }
+    );
+    expect(silentOnlineHit).not.toBeNull();
+    expect(silentOnlineHit?.freshness?.status).toBe("live");
+    expect(silentOnlineHit?.freshness?.staleReason).toBeUndefined();
+
+    const silentAsyncHit = await readCachedWeatherBundleAsync(
+      istanbulPreset,
+      after25MinMs,
+      {
+        forceStale: false,
+        silentRevalidate: true,
+        storage
+      }
+    );
+    expect(silentAsyncHit?.freshness?.status).toBe("live");
+    expect(silentAsyncHit?.freshness?.staleReason).toBeUndefined();
+
+    // 5b. Çevrimdışı veya gerçek ağ hatası (forceStale: true) durumunda gerçek stale uyarısı üretilir
+    const genuineOfflineHit = readCachedWeatherBundleSync(
+      istanbulPreset,
+      after25MinMs,
+      {
+        forceStale: true,
+        silentRevalidate: false,
+        storage
+      }
+    );
+    expect(genuineOfflineHit).not.toBeNull();
+    expect(genuineOfflineHit?.freshness?.status).toBe("stale");
+    expect(genuineOfflineHit?.freshness?.staleReason).toContain(
+      "Canlı modellere ulaşılamadı"
+    );
+
+    // 5c. canonicalizeCuratedTrId alias eşleşmeleri
+    expect(canonicalizeCuratedTrId("tr-07-antalya-merkez")).toBe("tr-07-antalya");
+    expect(canonicalizeCuratedTrId("tr-25-erzurum-merkez")).toBe("tr-25-erzurum");
+    expect(canonicalizeCuratedTrId("tr-27-gaziantep-merkez")).toBe("tr-27-gaziantep");
+
+    // 5d. PRESET_CITIES, CitySearch.tsx ve CommandPalette.tsx vitrin şehirlerinin catalog-1102.ts kanonik kayıtlarıyla 1-e-1 eşleşmesi
+    const expectedSeven = [
+      { code: "TR-34", id: "istanbul-tr", lat: 40.9819, lon: 28.8208, elev: 33 },
+      { code: "TR-06", id: "ankara-tr", lat: 39.9727, lon: 32.8637, elev: 891 },
+      { code: "TR-35", id: "izmir-tr", lat: 38.3949, lon: 27.0819, elev: 29 },
+      { code: "TR-07", id: "tr-07-antalya", lat: 36.8851, lon: 30.6828, elev: 47 },
+      { code: "TR-61", id: "trabzon-tr", lat: 40.9985, lon: 39.7649, elev: 39 },
+      { code: "TR-25", id: "tr-25-erzurum", lat: 39.9058, lon: 41.2544, elev: 1895 },
+      { code: "TR-27", id: "tr-27-gaziantep", lat: 37.0662, lon: 37.3833, elev: 840 }
+    ];
+
+    const citySearchSrc = fsNode.readFileSync(
+      pathNode.resolve(__dirname, "../components/CitySearch.tsx"),
+      "utf-8"
+    );
+    const commandPaletteSrc = fsNode.readFileSync(
+      pathNode.resolve(__dirname, "../components/CommandPalette.tsx"),
+      "utf-8"
+    );
+
+    for (const exp of expectedSeven) {
+      const catCenter = TR_NATIONAL_CATALOG.find(
+        (e) => e.provinceCode === exp.code && e.kind === "province_center"
+      )!;
+      expect(catCenter).toBeDefined();
+      expect(catCenter.lat).toBe(exp.lat);
+      expect(catCenter.lon).toBe(exp.lon);
+      expect(catCenter.elevationM).toBe(exp.elev);
+
+      expect(citySearchSrc).toContain(`id: "${exp.id}"`);
+      expect(citySearchSrc).toContain(`lat: ${exp.lat}`);
+      expect(citySearchSrc).toContain(`lon: ${exp.lon}`);
+      expect(citySearchSrc).toContain(`elevation: ${exp.elev}`);
+
+      expect(commandPaletteSrc).toContain(`id: "${exp.id}"`);
+      expect(commandPaletteSrc).toContain(`lat: ${exp.lat}`);
+      expect(commandPaletteSrc).toContain(`lon: ${exp.lon}`);
+      expect(commandPaletteSrc).toContain(`elevation: ${exp.elev}`);
+
+      const preset = PRESET_CITIES.find((p) => p.provinceCode === exp.code);
+      if (preset) {
+        expect(preset.lat).toBe(exp.lat);
+        expect(preset.lon).toBe(exp.lon);
+        expect(preset.elevation).toBe(exp.elev);
+      }
+    }
+  });
 });

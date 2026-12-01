@@ -861,4 +861,54 @@ describe("Kategori 3 — Kesintisiz Tahmin Şelalesi, Şehir İzolasyonu ve Otom
     expect(banner.detail).toContain("25 dk önce");
     expect(banner.detail).toContain("Tarayıcı Kasası");
   });
+
+  it("Sunucu Singleflight (inFlightWeatherByKey) ve HTTP 429 kurtarma: aynı şehre eşzamanlı istekler tek upstream çağrısını paylaşır ve çapraz-il sızıntısı %0 kalır", async () => {
+    resetWeatherRuntimeCachesForTests();
+    const nowUtcMs = Date.now();
+    const izmir = PRESET_CITIES.find((c) => c.id === "izmir-tr")!;
+    const trabzon = PRESET_CITIES.find((c) => c.id === "trabzon-tr")!;
+
+    let izmirForecastCalls = 0;
+    let trabzonForecastCalls = 0;
+    let simulatedFirst429 = false;
+    const baseUpstream = buildMockUpstreamFetch({
+      nowUtcMs,
+      singleModelTempC: 16.4,
+      hybridModelTempC: 16.4
+    });
+
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("api.open-meteo.com/v1/forecast") && !url.includes("models=")) {
+        if (url.includes("latitude=38.3949")) {
+          izmirForecastCalls += 1;
+          if (!simulatedFirst429) {
+            simulatedFirst429 = true;
+            return new Response(JSON.stringify({ reason: "rate limit" }), {
+              status: 429,
+              headers: { "Retry-After": "0" }
+            });
+          }
+        } else if (url.includes("latitude=40.9985")) {
+          trabzonForecastCalls += 1;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      return baseUpstream(input);
+    });
+
+    const [izmA, izmB, trbA] = await Promise.all([
+      fetchWeatherBundle(izmir),
+      fetchWeatherBundle({ ...izmir, name: "İzmir Konak Merkez" }),
+      fetchWeatherBundle(trabzon)
+    ]);
+
+    expect(izmirForecastCalls).toBe(2);
+    expect(trabzonForecastCalls).toBe(1);
+    expect(izmA.location.provinceCode).toBe("TR-35");
+    expect(izmB.location.provinceCode).toBe("TR-35");
+    expect(izmB.location.name).toBe("İzmir Konak Merkez");
+    expect(izmA.location.name).toBe("İzmir");
+    expect(trbA.location.provinceCode).toBe("TR-61");
+  });
 });

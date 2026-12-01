@@ -777,9 +777,10 @@ describe("ATMOS v5.0 — Hava Sekmesi 10/10 Değişmezlik & Hibrit Ekran Kalkan�
   describe("I-2: UnitSystem Mutlak T vs ΔT = 1.8x ve SSR Sızıntı Taraması", () => {
     it("mutlak sıcaklık (1.8*T + 32) ile sıcaklık farkını (1.8*ΔT, +32 yok!) ve tüm birim biçimlendiricileri sızıntısız hesaplar", () => {
       // Mutlak T
-      expect(formatTemperature(0, "imperial")).toBe("32°F");
-      expect(formatTemperature(20, "metric")).toBe("20°");
-      expect(formatTemperature(-40, "imperial")).toBe("-40°F");
+      expect(formatTemperature(0, "imperial")).toBe("32.0°F");
+      expect(formatTemperature(20, "metric")).toBe("20.0°");
+      expect(formatTemperature(-40, "imperial")).toBe("-40.0°F");
+      expect(formatTemperature(20, "metric", { decimals: 0 })).toBe("20°");
 
       // Sıcaklık farkı ΔT = 1.8x (ASLA +32 eklenmez!)
       expect(
@@ -1038,7 +1039,7 @@ describe("ATMOS v5.0 — Hava Sekmesi 10/10 Değişmezlik & Hibrit Ekran Kalkan�
         "Ova tabanı (0–1804 ft), orta yamaç (1804–4265 ft) ve Uludağ zirve (4265–6562 ft)"
       );
       expect(localizeMetricProse("Γ_ova 6.5°C/km · SST 14°C", "imperial")).toBe(
-        "Γ_ova 3.6°F/kft · SST 57°F"
+        "Γ_ova 3.6°F/kft · SST 57.2°F"
       );
       expect(localizeMetricProse("ECMWF IFS 9km", "metric")).toBe("ECMWF IFS 9km");
 

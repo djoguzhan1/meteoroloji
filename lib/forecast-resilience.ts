@@ -13,6 +13,7 @@
  */
 
 import { CORE_MODEL_KEYS } from "./model-registry";
+import { classifyHourlyPrecipIntensity } from "./precip-intensity";
 import {
   buildLightningProximityRadar,
   type LightningHourPhysicsResult,
@@ -133,6 +134,10 @@ function resolveCanonicalSkyCondition(params: {
   wetBulbC: number;
   lightningProbPct: number;
   isThundersnow: boolean;
+  precipMm?: number;
+  snowCm?: number;
+  capeJkg?: number | null;
+  blowingSnowRisk?: BlowingSnowRisk;
   fallbackCondition?: string;
 }): { weatherCode: number; condition: string } {
   const {
@@ -142,8 +147,7 @@ function resolveCanonicalSkyCondition(params: {
     cloudCover,
     wetBulbC,
     lightningProbPct,
-    isThundersnow,
-    fallbackCondition
+    isThundersnow
   } = params;
   let code = params.weatherCode;
 
@@ -166,44 +170,44 @@ function resolveCanonicalSkyCondition(params: {
     return { weatherCode: code, condition: drySkyLabel };
   }
 
+  const effMm = Math.max(0.05, params.precipMm ?? 0.2);
+  const effSnowCm = Math.max(0, params.snowCm ?? 0);
+
   if (isThundersnow) {
-    return {
-      weatherCode: Math.max(code, 95),
-      condition: "Gökgürültülü Kar (Thundersnow)"
-    };
-  }
-  if (precipPhase === "hail") {
-    return { weatherCode: Math.max(code, 96), condition: "Dolu Riskli Sağanak" };
-  }
-  if (precipPhase === "freezing_rain") {
-    return { weatherCode: code >= 66 && code <= 67 ? code : 66, condition: "Donan Yağmur" };
-  }
-  if (precipPhase === "sleet") {
-    return {
-      weatherCode: code >= 51 ? code : 61,
-      condition: "Karla Karışık Yağmur"
-    };
-  }
-  if (
+    code = Math.max(code, 95);
+  } else if (precipPhase === "hail") {
+    code = code === 99 || effMm >= 15 ? 99 : Math.max(code, 96);
+  } else if (precipPhase === "freezing_rain") {
+    code = effMm >= 1.5 ? 67 : code >= 66 && code <= 67 ? code : 66;
+  } else if (precipPhase === "sleet") {
+    code = code >= 51 ? code : 61;
+  } else if (
     precipPhase === "snow" &&
     !((code >= 71 && code <= 77) || code === 85 || code === 86 || code >= 95)
   ) {
-    code = 73;
+    code = effSnowCm >= 2.0 || effMm >= 2.5 ? 75 : effSnowCm >= 0.5 || effMm >= 0.6 ? 73 : 71;
   } else if (
     precipPhase === "rain" &&
     (code < 51 || (code >= 71 && code <= 77) || code === 85 || code === 86)
   ) {
-    code = 61;
+    code = effMm >= 7.5 ? 65 : effMm >= 2.5 ? 63 : effMm >= 0.4 ? 61 : 51;
   }
+
+  const intensity = classifyHourlyPrecipIntensity({
+    precipMm: effMm,
+    snowCm: effSnowCm,
+    precipPhase,
+    weatherCode: code,
+    capeJkg: params.capeJkg ?? undefined,
+    lightningProbPct,
+    isThundersnow,
+    blowingSnowRisk: params.blowingSnowRisk,
+    isWet: true
+  });
+
   return {
     weatherCode: code,
-    condition: fallbackCondition && !fallbackCondition.includes("İhtimali")
-      ? precipPhase === "snow" && !fallbackCondition.includes("Kar")
-        ? mapWmoCodeToLabel(code)
-        : precipPhase === "rain" && fallbackCondition.includes("Kar")
-          ? mapWmoCodeToLabel(code)
-          : mapWmoCodeToLabel(code)
-      : mapWmoCodeToLabel(code)
+    condition: intensity.fullLabelTr || mapWmoCodeToLabel(code)
   };
 }
 
@@ -655,6 +659,10 @@ export function reanchorWeatherBundleToNow(
       wetBulbC: interpWetBulb,
       lightningProbPct: canonLtProb,
       isThundersnow: canonThundersnow,
+      precipMm: cleanPrecip0,
+      snowCm: canonAirSnow,
+      capeJkg: h0.cape ?? bundle.nativeConvective?.cape ?? null,
+      blowingSnowRisk: h0.blowingSnowRisk,
       fallbackCondition: h0.condition
     });
     const canonStormScore = h0.stormScore ?? bundle.current.stormScore;
@@ -836,19 +844,24 @@ export function reanchorWeatherBundleToNow(
           (baseCur.weatherCode >= 71 && baseCur.weatherCode <= 77) ||
           baseCur.weatherCode === 85 ||
           baseCur.weatherCode === 86));
-    const reconciledSky = hasSkyContradiction
-      ? resolveCanonicalSkyCondition({
-          isWet,
-          weatherCode: baseCur.weatherCode,
-          precipPhase: canonPhase,
-          precipProbability: baseCur.precipProbability,
-          cloudCover: baseCur.cloudCover,
-          wetBulbC: curWetBulb,
-          lightningProbPct: canonLtProb,
-          isThundersnow: canonThundersnow,
-          fallbackCondition: baseCur.condition
-        })
-      : { weatherCode: baseCur.weatherCode, condition: baseCur.condition };
+    const reconciledSky =
+      hasSkyContradiction || isWet
+        ? resolveCanonicalSkyCondition({
+            isWet,
+            weatherCode: baseCur.weatherCode,
+            precipPhase: canonPhase,
+            precipProbability: baseCur.precipProbability,
+            cloudCover: baseCur.cloudCover,
+            wetBulbC: curWetBulb,
+            lightningProbPct: canonLtProb,
+            isThundersnow: canonThundersnow,
+            precipMm: cleanPrecip,
+            snowCm: canonAirSnow,
+            capeJkg: h0?.cape ?? bundle.nativeConvective?.cape ?? null,
+            blowingSnowRisk: baseCur.blowingSnowRisk ?? h0?.blowingSnowRisk,
+            fallbackCondition: baseCur.condition
+          })
+        : { weatherCode: baseCur.weatherCode, condition: baseCur.condition };
 
     const effSolarElev =
       ageMs >= 10 * 60 * 1000 ? curSolarElev : baseCur.solarElevationDeg;

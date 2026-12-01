@@ -313,9 +313,9 @@ export const PRESET_CITIES: GeoLocation[] = [
     provinceCode: "TR-34",
     country: "Türkiye",
     countryCode: "TR",
-    lat: 41.0082,
-    lon: 28.9784,
-    elevation: 40,
+    lat: 40.9819,
+    lon: 28.8208,
+    elevation: 33,
     timezone: "Europe/Istanbul"
   },
   {
@@ -325,9 +325,9 @@ export const PRESET_CITIES: GeoLocation[] = [
     provinceCode: "TR-06",
     country: "Türkiye",
     countryCode: "TR",
-    lat: 39.9334,
-    lon: 32.8597,
-    elevation: 890,
+    lat: 39.9727,
+    lon: 32.8637,
+    elevation: 891,
     timezone: "Europe/Istanbul"
   },
   {
@@ -337,9 +337,9 @@ export const PRESET_CITIES: GeoLocation[] = [
     provinceCode: "TR-35",
     country: "Türkiye",
     countryCode: "TR",
-    lat: 38.4237,
-    lon: 27.1428,
-    elevation: 25,
+    lat: 38.3949,
+    lon: 27.0819,
+    elevation: 29,
     timezone: "Europe/Istanbul"
   },
   {
@@ -349,8 +349,8 @@ export const PRESET_CITIES: GeoLocation[] = [
     provinceCode: "TR-61",
     country: "Türkiye",
     countryCode: "TR",
-    lat: 41.0027,
-    lon: 39.7168,
+    lat: 40.9985,
+    lon: 39.7649,
     elevation: 39,
     timezone: "Europe/Istanbul"
   }
@@ -527,21 +527,29 @@ export function canonicalizeStationIdentity(raw: GeoLocation): GeoLocation {
   }
 
   if (bestMatch) {
+    const trimmedNormId = norm.id?.trim() ?? "";
+    const preserveCuratedTrId =
+      trimmedNormId.length > 0 &&
+      /^tr-\d{2}-.+$/i.test(trimmedNormId) &&
+      trimmedNormId.toLowerCase() !== "tr-16-bursa-merkez";
     const hasCustomName =
       Boolean(norm.name?.trim()) && !norm.name.includes("°");
     const resolvedDistrict = norm.district?.trim() || bestMatch.district;
     const resolvedPc = explicitPc || bestMatch.provinceCode;
     return {
       ...norm,
-      id: bestMatch.id,
+      id: preserveCuratedTrId ? trimmedNormId : bestMatch.id,
       name: hasCustomName ? norm.name.trim() : bestMatch.name,
-      admin1: bestMatch.admin1 ?? norm.admin1,
+      admin1: preserveCuratedTrId
+        ? (norm.admin1 ?? bestMatch.admin1)
+        : (bestMatch.admin1 ?? norm.admin1),
       ...(resolvedDistrict ? { district: resolvedDistrict } : {}),
       ...(resolvedPc ? { provinceCode: resolvedPc } : {}),
       country: norm.country?.trim() ? norm.country.trim() : bestMatch.country,
       countryCode: bestMatch.countryCode ?? norm.countryCode,
-      elevation:
-        bestMatch.elevation !== undefined ? bestMatch.elevation : norm.elevation,
+      elevation: preserveCuratedTrId
+        ? (norm.elevation !== undefined ? norm.elevation : bestMatch.elevation)
+        : (bestMatch.elevation !== undefined ? bestMatch.elevation : norm.elevation),
       timezone: bestMatch.timezone ?? norm.timezone
     };
   }
@@ -1078,27 +1086,20 @@ export function formatTemperature(
   unit: UnitSystem,
   opts?: { decimals?: number; showUnit?: boolean; signed?: boolean }
 ): string {
-  if (!opts) {
-    if (unit === "imperial") {
-      return `${Math.round((celsius * 9) / 5 + 32)}°F`;
-    }
-    return `${Math.round(celsius)}°`;
-  }
-
   const val = convertTempValue(celsius, unit);
-  const decimals = Math.max(0, opts.decimals ?? 0);
+  const decimals = Math.max(0, opts?.decimals ?? 1);
   const factor = 10 ** decimals;
   const rounded = Math.round(val * factor) / factor;
   const clean = Math.abs(rounded) < 1e-9 ? 0 : rounded;
   const numStr = decimals > 0 ? clean.toFixed(decimals) : String(Math.round(clean));
-  const prefix = opts.signed && clean > 0 ? "+" : "";
+  const prefix = opts?.signed && clean > 0 ? "+" : "";
 
   const unitSuffix =
-    opts.showUnit === true
+    opts?.showUnit === true
       ? unit === "imperial"
         ? "°F"
         : "°C"
-      : opts.showUnit === false
+      : opts?.showUnit === false
         ? "°"
         : unit === "imperial"
           ? "°F"

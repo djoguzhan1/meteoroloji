@@ -104,7 +104,7 @@ export async function fetchOpenMeteoLaggedRuns(params: {
   ].join(",");
 
   const days = params.forecastDays ?? 7;
-  const timeoutMs = params.timeoutMs ?? 6000;
+  const timeoutMs = Math.min(5500, params.timeoutMs ?? 5200);
   const elevParam =
     params.elevationM !== undefined && Number.isFinite(params.elevationM)
       ? `&elevation=${Math.round(params.elevationM)}`

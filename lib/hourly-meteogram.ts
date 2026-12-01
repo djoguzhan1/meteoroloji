@@ -1,4 +1,9 @@
 import { computeVirtualHourWindow, type VirtualHourWindow } from "./perf-budgets";
+import {
+  classifyHourlyPrecipIntensity,
+  NONE_PRECIP_INTENSITY,
+  type PrecipIntensityInfo
+} from "./precip-intensity";
 import { formatTempDelta, formatWindSpeed } from "./weather-client";
 import {
   isWetActiveSample,
@@ -173,6 +178,8 @@ export interface HourlyDisplaySemantics {
   liquidRainMm: number;
   /** Kanonik SLR-tabanlı kar su eşdeğeri SWE bileşeni (mm) */
   snowSweMm: number;
+  /** Saatlik yağış tipi ve şiddeti sınıflandırması (`!isWetActive` iken `tier: "none"`) */
+  precipIntensity: PrecipIntensityInfo;
 }
 
 /**
@@ -196,7 +203,7 @@ export function resolveHourlyDisplaySemantics(
     | "lightningProbPct"
     | "isThundersnow"
   > &
-    Partial<Pick<HourlyPoint, "snowSlr">>
+    Partial<Pick<HourlyPoint, "snowSlr" | "cape" | "blowingSnowRisk">>
 ): HourlyDisplaySemantics {
   const mm = Math.max(0, hour.precipitation ?? 0);
   const airSnow = boundSubThresholdSnowCm(
@@ -235,39 +242,34 @@ export function resolveHourlyDisplaySemantics(
     });
 
     let effectiveWetCode = hour.weatherCode;
-    let statusLabelTr = hour.isThundersnow
-      ? "Gökgürültülü Kar (Thundersnow)"
-      : hour.condition;
-
-    if (effectiveWetCode >= 0 && effectiveWetCode <= 3) {
+    if (hour.isThundersnow) {
+      effectiveWetCode = Math.max(effectiveWetCode, 95);
+    } else if (effectiveWetCode >= 0 && effectiveWetCode <= 3) {
       if (potentialPhase === "snow") {
-        effectiveWetCode = mm >= 2.2 ? 75 : 71;
-        if (!hour.isThundersnow) {
-          statusLabelTr = mm >= 2.2 ? "Yoğun Kar Yağışlı" : "Hafif Kar Yağışlı";
-        }
+        effectiveWetCode = airSnow >= 2.0 || mm >= 2.2 ? 75 : 71;
       } else if (potentialPhase === "sleet") {
         effectiveWetCode = 68;
-        if (!hour.isThundersnow) statusLabelTr = "Karla Karışık Yağmur";
       } else if (potentialPhase === "freezing_rain") {
-        effectiveWetCode = 66;
-        if (!hour.isThundersnow) statusLabelTr = "Donan Yağmur";
+        effectiveWetCode = mm >= 1.5 ? 67 : 66;
       } else if (potentialPhase === "hail") {
-        effectiveWetCode = 96;
-        if (!hour.isThundersnow) statusLabelTr = "Dolu Yağışlı";
+        effectiveWetCode = mm >= 15 ? 99 : 96;
       } else {
-        effectiveWetCode = mm >= 3.5 ? 65 : mm < 0.45 ? 51 : 61;
-        if (!hour.isThundersnow) {
-          statusLabelTr =
-            mm >= 3.5
-              ? "Kuvvetli Yağmurlu"
-              : mm < 0.45
-                ? "Çiseleyen Yağmur"
-                : "Hafif Yağmurlu";
-        }
+        effectiveWetCode = mm >= 7.5 ? 65 : mm < 0.4 ? 51 : 61;
       }
-    } else if (hour.isThundersnow && effectiveWetCode < 95) {
-      effectiveWetCode = 95;
     }
+
+    const precipIntensity = classifyHourlyPrecipIntensity({
+      precipMm: Math.max(0.05, mm),
+      snowCm: airSnow,
+      precipPhase: potentialPhase,
+      weatherCode: effectiveWetCode,
+      capeJkg: hour.cape ?? undefined,
+      lightningProbPct: hour.lightningProbPct,
+      isThundersnow: hour.isThundersnow,
+      blowingSnowRisk: hour.blowingSnowRisk,
+      isWet: true
+    });
+    const statusLabelTr = precipIntensity.fullLabelTr || hour.condition;
 
     return {
       isWetActive: true,
@@ -277,7 +279,8 @@ export function resolveHourlyDisplaySemantics(
       effectiveCode: effectiveWetCode,
       statusLabelTr,
       liquidRainMm: sweSplit.liquidRainMm,
-      snowSweMm: sweSplit.snowSweMm
+      snowSweMm: sweSplit.snowSweMm,
+      precipIntensity
     };
   }
 
@@ -328,7 +331,8 @@ export function resolveHourlyDisplaySemantics(
       effectiveCode: skyCode,
       statusLabelTr: `${skyBaseTr} · ${potentialTr} (%${pop})`,
       liquidRainMm: 0,
-      snowSweMm: 0
+      snowSweMm: 0,
+      precipIntensity: { ...NONE_PRECIP_INTENSITY }
     };
   }
 
@@ -340,7 +344,8 @@ export function resolveHourlyDisplaySemantics(
     effectiveCode: skyCode,
     statusLabelTr: skyBaseTr,
     liquidRainMm: 0,
-    snowSweMm: 0
+    snowSweMm: 0,
+    precipIntensity: { ...NONE_PRECIP_INTENSITY }
   };
 }
 

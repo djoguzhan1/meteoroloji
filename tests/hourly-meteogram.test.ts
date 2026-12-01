@@ -253,7 +253,9 @@ describe("Kategori 2 — 17-Varyantlı İkonografi, Monoton Spline ve Sinoptik M
     expect(wetSem.isWetActive).toBe(true);
     expect(wetSem.isProbabilisticGhost).toBe(false);
     expect(wetSem.iconPhase).toBe("sleet");
-    expect(wetSem.statusLabelTr).toBe("Karla Karışık Yağmur");
+    expect(sem.precipIntensity.tier).toBe("none");
+    expect(wetSem.statusLabelTr).toBe("Hafif Karla Karışık Yağmur");
+    expect(wetSem.precipIntensity.tier).toBe("light");
   });
 
   it("adaptif Y-ölçekleme 3°..6° dar penceresini 18° genel uçlara ezdirmez ve cephe/kar dönüşüm bayraklarını yakalar", () => {

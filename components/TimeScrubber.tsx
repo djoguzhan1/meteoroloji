@@ -275,7 +275,10 @@ export function resolveScrubberPointSemantics(
     lightningProbPct,
     isThundersnow,
     precipPhase,
-    precipitationMm: precipitation
+    precipitationMm: precipitation,
+    airSnowCm: split.airSnowCm,
+    capeJkg: pt.cape,
+    blowingSnowRisk: pt.blowingSnowRisk
   });
 
   const snowLineM = pt.snowLineElevationM ?? null;

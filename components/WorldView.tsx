@@ -1068,7 +1068,10 @@ export default function WorldView() {
         ? prevPick.bundle
         : sameAsContext
           ? bundle
-          : readCachedWeatherBundleSync(loc, Date.now(), { forceStale: isOffline });
+          : readCachedWeatherBundleSync(loc, Date.now(), {
+              forceStale: isOffline,
+              silentRevalidate: !isOffline
+            });
 
       setManualPick({
         baseId,

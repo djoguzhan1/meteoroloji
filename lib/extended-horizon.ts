@@ -1543,7 +1543,7 @@ export async function fetchRawSubseasonalEnsemble(params: {
     const res = await fetch(url.toString(), {
       cache: "no-store",
       headers: { Accept: "application/json", "User-Agent": ATMOS_HTTP_USER_AGENT },
-      signal: AbortSignal.timeout(params.timeoutMs ?? 8500)
+      signal: AbortSignal.timeout(Math.min(5500, params.timeoutMs ?? 5200))
     });
 
     if (!res.ok) {

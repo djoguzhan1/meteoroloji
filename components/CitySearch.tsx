@@ -58,9 +58,9 @@ const TURKEY_SEVEN_REGION_SHOWCASE: readonly GeoLocation[] = [
     provinceCode: "TR-34",
     country: "Türkiye",
     countryCode: "TR",
-    lat: 41.0082,
-    lon: 28.9784,
-    elevation: 40,
+    lat: 40.9819,
+    lon: 28.8208,
+    elevation: 33,
     timezone: "Europe/Istanbul"
   },
   {
@@ -70,9 +70,9 @@ const TURKEY_SEVEN_REGION_SHOWCASE: readonly GeoLocation[] = [
     provinceCode: "TR-06",
     country: "Türkiye",
     countryCode: "TR",
-    lat: 39.9334,
-    lon: 32.8597,
-    elevation: 890,
+    lat: 39.9727,
+    lon: 32.8637,
+    elevation: 891,
     timezone: "Europe/Istanbul"
   },
   {
@@ -82,20 +82,20 @@ const TURKEY_SEVEN_REGION_SHOWCASE: readonly GeoLocation[] = [
     provinceCode: "TR-35",
     country: "Türkiye",
     countryCode: "TR",
-    lat: 38.4237,
-    lon: 27.1428,
-    elevation: 25,
+    lat: 38.3949,
+    lon: 27.0819,
+    elevation: 29,
     timezone: "Europe/Istanbul"
   },
   {
-    id: "tr-07-antalya-merkez",
+    id: "tr-07-antalya",
     name: "Antalya",
     admin1: "Akdeniz · Körfez & Beydağları",
     provinceCode: "TR-07",
     country: "Türkiye",
     countryCode: "TR",
-    lat: 36.8969,
-    lon: 30.7133,
+    lat: 36.8851,
+    lon: 30.6828,
     elevation: 47,
     timezone: "Europe/Istanbul"
   },
@@ -106,25 +106,25 @@ const TURKEY_SEVEN_REGION_SHOWCASE: readonly GeoLocation[] = [
     provinceCode: "TR-61",
     country: "Türkiye",
     countryCode: "TR",
-    lat: 41.0027,
-    lon: 39.7168,
+    lat: 40.9985,
+    lon: 39.7649,
     elevation: 39,
     timezone: "Europe/Istanbul"
   },
   {
-    id: "tr-25-erzurum-merkez",
+    id: "tr-25-erzurum",
     name: "Erzurum",
     admin1: "Doğu Anadolu · Yüksek Havza",
     provinceCode: "TR-25",
     country: "Türkiye",
     countryCode: "TR",
-    lat: 39.9055,
-    lon: 41.2658,
-    elevation: 1890,
+    lat: 39.9058,
+    lon: 41.2544,
+    elevation: 1895,
     timezone: "Europe/Istanbul"
   },
   {
-    id: "tr-27-gaziantep-merkez",
+    id: "tr-27-gaziantep",
     name: "Gaziantep",
     admin1: "Güneydoğu · Geçiş Platosu",
     provinceCode: "TR-27",
@@ -132,7 +132,7 @@ const TURKEY_SEVEN_REGION_SHOWCASE: readonly GeoLocation[] = [
     countryCode: "TR",
     lat: 37.0662,
     lon: 37.3833,
-    elevation: 855,
+    elevation: 840,
     timezone: "Europe/Istanbul"
   }
 ];
@@ -208,7 +208,8 @@ export function resolveTrCatalogKindBadge(
     id === "bursa-tr" ||
     id.endsWith("-merkez") ||
     (!loc.district && Boolean(loc.admin1?.includes("Merkez"))) ||
-    (!loc.district && id.endsWith("-tr") && !id.startsWith("bursa-"))
+    (!loc.district && id.endsWith("-tr") && !id.startsWith("bursa-")) ||
+    (!loc.district && /^tr-\d{2}-[a-z0-9-]+$/i.test(id))
   ) {
     return "İl Merkezi";
   }
@@ -295,6 +296,8 @@ export function prioritizePlateMatches(
         !stamped.district &&
         (stamped.id === "bursa-tr" ||
           stamped.id.endsWith("-merkez") ||
+          stamped.id.endsWith("-tr") ||
+          /^tr-\d{2}-[a-z0-9-]+$/i.test(stamped.id) ||
           Boolean(stamped.admin1?.includes("Merkez")));
       if (isProvinceCenter) {
         exactCenters.push(stamped);

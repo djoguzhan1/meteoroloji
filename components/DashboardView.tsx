@@ -1416,7 +1416,8 @@ export default function DashboardView() {
         }
         if (!forceAll) {
           const syncHit = readCachedWeatherBundleSync(loc, nowMs, {
-            forceStale: offlineNow
+            forceStale: offlineNow,
+            silentRevalidate: !offlineNow
           });
           if (
             syncHit &&

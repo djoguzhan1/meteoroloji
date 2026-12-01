@@ -103,14 +103,20 @@ export function localizeMetricProse(text: string, unit: UnitSystem): string {
     })}`;
   });
 
-  // 3) Absolute temperature ranges & standalone °C
+  // 3) Absolute temperature ranges & standalone °C (1 ondalık hassasiyet korunur)
+  const formatF1 = (rawC: string): string => {
+    const f = Number(rawC) * 1.8 + 32;
+    const rounded = Math.round(f * 10) / 10;
+    const clean = Math.abs(rounded) < 1e-9 ? 0 : rounded;
+    return clean.toFixed(1);
+  };
   out = out.replace(
     /(-?\d+(?:\.\d+)?)\s*(\.\.|[–-])\s*(-?\d+(?:\.\d+)?)\s*°C/g,
     (_m, a: string, sep: string, b: string) =>
-      `${Math.round(Number(a) * 1.8 + 32)}${sep}${Math.round(Number(b) * 1.8 + 32)}°F`
+      `${formatF1(a)}${sep}${formatF1(b)}°F`
   );
   out = out.replace(/([+-]?\d+(?:\.\d+)?)\s*°C/g, (_m, v: string) => {
-    return `${Math.round(Number(v) * 1.8 + 32)}°F`;
+    return `${formatF1(v)}°F`;
   });
 
   // 4) Wind speed (km/s or km/h -> mph)
@@ -1591,7 +1597,7 @@ export default function HeroSceneView() {
                   {" · "}
                   <span className="text-ink-secondary">
                     Şimşek %{telemetry.lightningProbPct}
-                    {telemetry.isThundersnow ? " · Thundersnow" : ""}
+                    {telemetry.isThundersnow ? " · Gök Gürültülü Kar" : ""}
                   </span>
                 </span>
               </a>

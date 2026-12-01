@@ -178,7 +178,7 @@ let cachedBaseDirEnv: string | undefined;
 function emptySchema(): LedgerDiskSchema {
   return {
     version: 5,
-    updatedAtMs: Date.now(),
+    updatedAtMs: 0,
     stations: {},
     targetHistory: {},
     calibratedRuns: {}

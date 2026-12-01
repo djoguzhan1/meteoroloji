@@ -1,3 +1,4 @@
+import { classifyHourlyPrecipIntensity } from "../precip-intensity";
 import {
   isWetActiveSample,
   PRECIP_WETNESS_CONTRACT,
@@ -276,80 +277,74 @@ function mapDryWmoToConditionTr(
 function resolveWetWmoAndConditionTr(params: {
   baseWmoCode: number;
   precipMmHr: number;
+  airSnowCm?: number;
   phase: PrecipPhase;
   lightningProbPct: number;
+  capeJkg?: number | null;
+  blowingSnowRisk?: "none" | "drifting" | "blowing" | "blizzard";
   isThundersnow: boolean;
 }): { weatherCode: number; condition: string } {
-  const { baseWmoCode, precipMmHr, phase, lightningProbPct, isThundersnow } = params;
+  const {
+    baseWmoCode,
+    precipMmHr,
+    airSnowCm = 0,
+    phase,
+    lightningProbPct,
+    capeJkg,
+    blowingSnowRisk,
+    isThundersnow
+  } = params;
   const code = Number.isFinite(baseWmoCode) ? Math.trunc(baseWmoCode) : 0;
 
-  if (isThundersnow && precipMmHr >= 0.2) {
-    return {
-      weatherCode: Math.max(code, 95),
-      condition: "Gökgürültülü Kar (Thundersnow)"
-    };
-  }
-  if (phase === "hail") {
-    return {
-      weatherCode: 96,
-      condition: "Dolu Riskli Sağanak"
-    };
-  }
-  if (lightningProbPct >= 58 && precipMmHr >= 0.4) {
-    const wCode = Math.max(code, 95);
-    return {
-      weatherCode: wCode,
-      condition: wCode >= 96 ? "Dolu Riskli Sağanak" : "Gök Gürültülü Sağanak"
-    };
-  }
-  if (phase === "freezing_rain") {
-    return {
-      weatherCode: precipMmHr >= 1.5 ? 67 : 66,
-      condition: "Donan Yağmur"
-    };
-  }
-  if (phase === "sleet") {
-    const wCode = code >= 51 && code <= 67 ? code : precipMmHr >= 1.5 ? 61 : 51;
-    return {
-      weatherCode: wCode,
-      condition: "Karla Karışık Yağmur"
-    };
-  }
-  if (phase === "snow") {
+  let wCode = code;
+  if (isThundersnow) {
+    wCode = Math.max(code, 95);
+  } else if (phase === "hail") {
+    wCode = code === 99 || precipMmHr >= 15 ? 99 : 96;
+  } else if (lightningProbPct >= 55 && precipMmHr >= 0.4) {
+    wCode = Math.max(code, 95);
+  } else if (phase === "freezing_rain") {
+    wCode = precipMmHr >= 1.5 ? 67 : 66;
+  } else if (phase === "sleet") {
+    wCode = code >= 51 && code <= 69 ? code : precipMmHr >= 2.0 ? 61 : 51;
+  } else if (phase === "snow") {
     const isSnowCode = (code >= 71 && code <= 77) || code === 85 || code === 86;
-    const wCode = isSnowCode
+    wCode = isSnowCode
       ? code
-      : precipMmHr >= 2.2
+      : airSnowCm >= 2.0 || precipMmHr >= 2.2
         ? 75
-        : precipMmHr >= 0.5
+        : airSnowCm >= 0.5 || precipMmHr >= 0.5
           ? 73
           : 71;
-    const cond =
-      wCode === 75 || wCode === 86
-        ? "Yoğun Kar Yağışlı"
-        : wCode === 73 || wCode === 85
-          ? "Kar Yağışlı"
-          : "Hafif Kar Yağışlı";
-    return { weatherCode: wCode, condition: cond };
+  } else {
+    const isRainCode = (code >= 51 && code <= 65) || (code >= 80 && code <= 82) || code >= 95;
+    wCode = isRainCode
+      ? code
+      : precipMmHr >= 7.5
+        ? 65
+        : precipMmHr >= 2.5
+          ? 63
+          : precipMmHr >= 0.4
+            ? 61
+            : 51;
   }
 
-  const isRainCode = (code >= 51 && code <= 65) || (code >= 80 && code <= 82);
-  const wCode = isRainCode
-    ? code
-    : precipMmHr >= 3.5
-      ? 65
-      : precipMmHr >= 1.0
-        ? 61
-        : 51;
-  const cond =
-    wCode === 65 || wCode === 82
-      ? "Kuvvetli Sağanak Yağışlı"
-      : wCode === 63 || wCode === 81
-        ? "Yağmurlu"
-        : wCode >= 61 || wCode === 80
-          ? "Hafif Yağmurlu"
-          : "Çiseleme";
-  return { weatherCode: wCode, condition: cond };
+  const intensity = classifyHourlyPrecipIntensity({
+    precipMm: Math.max(0.05, precipMmHr),
+    snowCm: airSnowCm,
+    precipPhase: phase,
+    weatherCode: wCode,
+    capeJkg: capeJkg ?? undefined,
+    lightningProbPct,
+    isThundersnow,
+    blowingSnowRisk,
+    isWet: true
+  });
+
+  return {
+    weatherCode: wCode,
+    condition: intensity.fullLabelTr || "Yağışlı"
+  };
 }
 
 /**
@@ -976,8 +971,11 @@ function rebuildHourlyPointWithMass<THourly extends HourlyPoint>(
   const wetMeta = resolveWetWmoAndConditionTr({
     baseWmoCode: hour.weatherCode,
     precipMmHr: cleanMm,
+    airSnowCm,
     phase: activePhase,
     lightningProbPct: hour.lightningProbPct ?? 0,
+    capeJkg: hour.cape,
+    blowingSnowRisk: hour.blowingSnowRisk,
     isThundersnow: Boolean(hour.isThundersnow)
   });
 
@@ -1001,10 +999,7 @@ function rebuildHourlyPointWithMass<THourly extends HourlyPoint>(
     groundSnowCm,
     roadSnowCm,
     weatherCode: wetMeta.weatherCode,
-    condition:
-      Math.abs(cleanMm - hour.precipitation) < 1e-6 && hour.weatherCode >= 51
-        ? hour.condition
-        : wetMeta.condition
+    condition: wetMeta.condition
   };
 }
 

@@ -105,11 +105,21 @@ export function normalizeProvinceCodeToken(
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+const CURATED_TR_CENTER_ID_ALIASES: Readonly<Record<string, string>> = {
+  "tr-16-bursa-merkez": "bursa-tr",
+  "tr-07-antalya-merkez": "tr-07-antalya",
+  "tr-25-erzurum-merkez": "tr-25-erzurum",
+  "tr-27-gaziantep-merkez": "tr-27-gaziantep"
+};
+
 export function canonicalizeCuratedTrId(id?: string): string | undefined {
   if (typeof id !== "string") return undefined;
   const lower = id.trim().toLowerCase();
   if (!lower) return undefined;
-  if (lower === "bursa-tr" || lower === "tr-16-bursa-merkez") {
+  if (lower in CURATED_TR_CENTER_ID_ALIASES) {
+    return CURATED_TR_CENTER_ID_ALIASES[lower];
+  }
+  if (lower === "bursa-tr") {
     return "bursa-tr";
   }
   if (lower.startsWith("bursa-")) {
@@ -715,11 +725,18 @@ async function idbGetMatchingRecords<T extends { locKey: string; savedAtMs: numb
   }
 }
 
+export interface WeatherCacheReadOptions {
+  forceStale?: boolean;
+  staleReason?: string;
+  silentRevalidate?: boolean;
+  storage?: StorageLike | null;
+}
+
 function hydrateWeatherRecord(
   entry: StoredClientWeatherEntry,
   requestedLoc: GeoLocation,
   nowMs: number,
-  options?: { forceStale?: boolean; staleReason?: string }
+  options?: WeatherCacheReadOptions
 ): WeatherBundle | null {
   const cachedProvinceCode = extractBundleProvinceCode(entry.bundle);
 
@@ -739,7 +756,15 @@ function hydrateWeatherRecord(
 
   const fetchedMs = Date.parse(entry.bundle.fetchedAt);
   const ageMs = Number.isFinite(fetchedMs) ? nowMs - fetchedMs : nowMs - entry.savedAtMs;
-  const isStale = Boolean(options?.forceStale) || ageMs > 5 * 60 * 1000;
+  const forceStale = Boolean(options?.forceStale);
+  const silentRevalidate = Boolean(options?.silentRevalidate) && !forceStale;
+  const isStale = forceStale || (!silentRevalidate && ageMs > 5 * 60 * 1000);
+  const baseStatus = entry.bundle.freshness?.status ?? "live";
+  const effectiveStatus = isStale
+    ? "stale"
+    : silentRevalidate && baseStatus === "stale"
+      ? "live"
+      : baseStatus;
   const resolvedProv =
     extractLocationProvinceCode(requestedLoc) ?? cachedProvinceCode;
 
@@ -758,14 +783,13 @@ function hydrateWeatherRecord(
     },
     nowMs,
     {
-      status: isStale ? "stale" : (entry.bundle.freshness?.status ?? "live"),
+      status: effectiveStatus,
       sourceTier: "client-cache",
       cachedAtMs: entry.savedAtMs,
-      staleReason:
-        options?.staleReason ??
-        (isStale
-          ? "Canlı modellere ulaşılamadı; tarayıcı kasasındaki son doğrulanmış tahmin gösteriliyor"
-          : undefined),
+      staleReason: isStale
+        ? (options?.staleReason ??
+          "Canlı modellere ulaşılamadı; tarayıcı kasasındaki son doğrulanmış tahmin gösteriliyor")
+        : undefined,
       modelsRespondedCount: entry.bundle.hybrid.activeModels.length
     }
   );
@@ -840,7 +864,7 @@ export function writeCachedWeatherBundle(
 export function readCachedWeatherBundleSync(
   location: GeoLocation,
   nowMs = Date.now(),
-  options?: { forceStale?: boolean; staleReason?: string; storage?: StorageLike | null }
+  options?: WeatherCacheReadOptions
 ): WeatherBundle | null {
   const exactKey = buildIsolatedClientCacheKey(location);
   const legacyKey = makeLocationCacheKey(location);
@@ -941,7 +965,7 @@ export function readCachedWeatherBundleSync(
 export async function readCachedWeatherBundleAsync(
   location: GeoLocation,
   nowMs = Date.now(),
-  options?: { forceStale?: boolean; staleReason?: string; storage?: StorageLike | null }
+  options?: WeatherCacheReadOptions
 ): Promise<WeatherBundle | null> {
   const exactKey = buildIsolatedClientCacheKey(location);
 

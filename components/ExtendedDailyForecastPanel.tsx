@@ -87,9 +87,9 @@ function formatShortDateTr(dateYmd: string): string {
 }
 
 function formatCompactBarDegree(celsius: number, unit: UnitSystem): string {
-  const v = Math.round(convertTempValue(celsius, unit));
-  const clean = Object.is(v, -0) ? 0 : v;
-  return `${clean}°`;
+  const v = Math.round(convertTempValue(celsius, unit) * 10) / 10;
+  const clean = Math.abs(v) < 1e-9 ? 0 : v;
+  return `${clean.toFixed(1)}°`;
 }
 
 function formatSnowCorridorRange(

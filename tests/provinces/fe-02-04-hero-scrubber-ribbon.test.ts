@@ -1005,7 +1005,7 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
     expect(hibritOnlyHtml).not.toContain("Kar Sınırı");
     expect(heroHtml).not.toMatch(/Bursa|Uludağ|Marmara|Lodos F[öo]h?n|LTBR/i);
 
-    expect(scrubberHtml).toContain("Yağmurlu");
+    expect(scrubberHtml).toContain("Orta Şiddette Yağmur");
     expect(scrubberHtml).toContain("3.6 mm · PoP %92");
     expect(scrubberHtml).not.toContain("Kar Sınırı");
 
