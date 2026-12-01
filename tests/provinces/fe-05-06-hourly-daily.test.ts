@@ -480,17 +480,21 @@ describe("FE-05-06 — Saatlik Meteogram SLR/SWE Ayrımı, Kuru Saat/Gün Kalkan
       "utf-8"
     );
 
-    // 1. HourlyForecastStrip.tsx zorunlu piksel/şerit kilitleri
-    expect(stripSrc).toContain("const STAGE_H = 372;");
-    expect(stripSrc).toContain("const HYETO_BASE_Y = 316;");
-    expect(stripSrc).toContain("top-[8px]");
-    expect(stripSrc).toContain("top-[29px]");
-    expect(stripSrc).toContain("top-[58px]");
-    expect(stripSrc).toContain("top-[225px]");
-    expect(stripSrc).toContain("top-[327px]");
-    expect(stripSrc).not.toContain('div className="pt-2 flex flex-col items-center"');
+    // 1. HourlyForecastStrip.tsx Faz 3 birleşik sıfır-çakışmalı geometri ve maske kilitleri
+    expect(stripSrc).toContain("export const HOURLY_COL_W = 84;");
+    expect(stripSrc).toContain("export const HOURLY_STAGE_H = 308;");
+    expect(stripSrc).toContain("export const HOURLY_CURVE_TOP = 136;");
+    expect(stripSrc).toContain("export const HOURLY_CURVE_FLOOR_Y = 196;");
+    expect(stripSrc).toContain("top-[6px] h-[20px]");
+    expect(stripSrc).toContain("top-[28px] h-[20px]");
+    expect(stripSrc).toContain("top-[52px] h-[38px]");
+    expect(stripSrc).toContain("top-[94px] h-[26px]");
+    expect(stripSrc).toContain("top-[202px] h-[54px]");
+    expect(stripSrc).toContain("top-[262px] h-[36px]");
+    expect(stripSrc).not.toContain("w-12");
+    expect(stripSrc).toContain("maskImage");
     expect(stripSrc).not.toContain(
-      "notifySelectHour(targetIdx);\n  }, [\n    controlledExtended,\n    focusedDate"
+      "notifySelectHour(targetIdx);\n  }, [\n    effectiveHorizon,\n    focusedDate"
     );
     // Birim-hatalı keyfi 0.85 SWE çarpanı asla bulunmamalı
     expect(stripSrc).not.toContain("* 0.85");
@@ -658,10 +662,13 @@ describe("FE-05-06 — Saatlik Meteogram SLR/SWE Ayrımı, Kuru Saat/Gün Kalkan
         baseElevationM: 2215
       })
     );
-    expect(stripHtmlIdx1).toContain("Yğm 1.6 mm · Kar SWE 2.0 mm");
-    expect(stripHtmlIdx1).toContain('data-rain-swe="1.6"');
-    expect(stripHtmlIdx1).toContain('data-snow-swe="2"');
+    expect(stripHtmlIdx1).toContain("Orta Şiddette Karla Karışık Yağmur · 3.6 mm/sa");
+    expect(stripHtmlIdx1).toContain("Karla Karışık");
+    expect(stripHtmlIdx1).toContain("%92");
+    expect(stripHtmlIdx1).toContain("3.6 mm");
     expect(stripHtmlIdx1).toContain("Kayseri · Erciyes Tekir Kapı (2215 m)");
+    expect(stripHtmlIdx1).not.toContain("SWE");
+    expect(stripHtmlIdx1).not.toContain("SLR");
     expect(stripHtmlIdx1).not.toContain("Bursa");
     expect(stripHtmlIdx1).not.toContain("Uludağ");
 
@@ -676,7 +683,10 @@ describe("FE-05-06 — Saatlik Meteogram SLR/SWE Ayrımı, Kuru Saat/Gün Kalkan
         baseElevationM: 2215
       })
     );
-    expect(stripImpIdx5).toContain(`Kar SWE ${formatPrecip(2.0, "imperial")} · SLR 18:1`);
+    expect(stripImpIdx5).toContain("Yoğun Kar Yağışı");
+    expect(stripImpIdx5).toContain(formatSnowDepth(3.6, "imperial", { per: "hour" }));
+    expect(stripImpIdx5).not.toContain("SWE");
+    expect(stripImpIdx5).not.toContain("SLR");
     expect(stripImpIdx5).not.toContain("°C");
     expect(stripImpIdx5).not.toMatch(/\d+(?:\.\d+)?\s*mm\b/);
     expect(stripImpIdx5).not.toMatch(/\d+(?:\.\d+)?\s*cm\b/);
@@ -860,7 +870,7 @@ describe("FE-05-06 — Saatlik Meteogram SLR/SWE Ayrımı, Kuru Saat/Gün Kalkan
 
       // Kuru saatte sahte kar rozeti veya kar sınırı basılmamalı
       expect(stripSynopticHtml).toContain("Az Bulutlu");
-      expect(stripSynopticHtml).toContain("Yağışsız Kuru Soğuk");
+      expect(stripSynopticHtml).toContain("Yağış Yok");
       expect(stripSynopticHtml).not.toContain("Kar Sınırı: 900 m");
       expect(stripSynopticHtml).not.toContain("Saatlik: %34");
       expect(stripSnowLensHtml).not.toContain("❄900 m");

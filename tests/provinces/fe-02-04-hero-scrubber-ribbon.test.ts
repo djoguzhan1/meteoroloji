@@ -662,10 +662,9 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
         expect(heroCockpitOnlyHtml).toContain("1054 m");
         expect(heroCockpitOnlyHtml).toContain("Parçalı Bulutlu");
         expect(heroCockpitOnlyHtml).not.toContain("Hafif Yağmurlu");
-        expect(heroCockpitOnlyHtml).toContain("0.0 mm");
-        expect(heroCockpitOnlyHtml).toContain("PoP %6");
         expect(heroCockpitOnlyHtml).toContain("Yağış Durumu");
         expect(heroCockpitOnlyHtml).toContain("Yağış Yok");
+        expect(heroHtml).toContain("Saatlik Hava Durumu");
         expect(heroCockpitOnlyHtml).toContain("Don / Buzlanma Riski");
         expect(heroCockpitOnlyHtml).not.toContain("Kar Sınırı");
         expect(hibritOnlyHtml).toBe("");
@@ -833,14 +832,12 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
     const expectedFreeze = formatElevation(tel.freezingLevelM, "metric");
 
     expect(heroHtml).toContain("Yağış Durumu");
+    expect(heroHtml).toContain("Saatlik Hava Durumu");
+    expect(heroHtml).toContain(tel.precipIntensity.fullLabelTr);
     expect(heroHtml).toContain(tel.precipIntensity.shortBadgeTr);
     expect(heroHtml).toContain(`${tel.precipIntensity.rateLabelTr} · Olasılık %${tel.precipProbability}`);
-    expect(heroHtml).toContain(`Hava ${expectedAirRate}`);
-    expect(heroHtml).toContain(`Zemin ${expectedGroundRate}`);
-    expect(heroHtml).toContain(`SWE ${expectedSwe}`);
-    expect(heroHtml).toContain(`PoP %${tel.precipProbability}`);
-    expect(heroHtml).toContain(`Kar İhtimali %${tel.airSnowProbPct}`);
-    expect(heroHtml).toContain(`Kar Sınırı: ${expectedSnowLine}`);
+    expect(heroHtml).toContain(`Kar Tutma ${expectedGroundRate}`);
+    expect(heroHtml).toContain(`%${tel.precipProbability}`);
     expect(heroHtml).toContain(expectedFreeze);
 
     expect(scrubberHtml).toContain(tel.condition);
@@ -1011,8 +1008,9 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
     expect(heroCockpitOnlyHtml).toContain("Yağış Durumu");
     expect(heroCockpitOnlyHtml).toContain("Orta Şiddette Yağmur");
     expect(heroCockpitOnlyHtml).toContain("3.6 mm/sa · Olasılık %92");
-    expect(heroCockpitOnlyHtml).toContain("3.6 mm");
-    expect(heroCockpitOnlyHtml).toContain("PoP %92");
+    expect(heroHtml).toContain("Saatlik Hava Durumu");
+    expect(heroHtml).toContain("%92");
+    expect(heroHtml).toContain("3.6 mm");
     expect(heroCockpitOnlyHtml).not.toContain("Kar Sınırı");
     expect(hibritOnlyHtml).toBe("");
     expect(heroHtml).not.toMatch(/Bursa|Uludağ|Marmara|Lodos F[öo]h?n|LTBR/i);

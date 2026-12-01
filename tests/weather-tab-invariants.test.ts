@@ -1052,9 +1052,12 @@ describe("ATMOS v5.0 — Hava Sekmesi 10/10 Değişmezlik & Hibrit Ekran Kalkan�
           selectedIndex: 0
         })
       );
-      expect(stripImpHtml).toContain("Yüzey (6.5ft) Sıcaklık");
+      expect(stripImpHtml).toContain("Saatlik Hava Durumu");
+      expect(stripImpHtml).toContain("°F");
+      expect(stripImpHtml).toContain("mph");
       expect(stripImpHtml).not.toContain("2m Sıcaklık");
-      expect(stripImpHtml).toContain("pl-4");
+      expect(stripImpHtml).not.toContain("°C");
+      expect(stripImpHtml).not.toContain("w-12");
     });
 
     it("SnowAndLightningObservatory: imperial 9 mi yuvarlama tutarlılığı, roving tabIndex ve aria-expanded özniteliklerini korur", () => {
@@ -1144,8 +1147,9 @@ describe("ATMOS v5.0 — Hava Sekmesi 10/10 Değişmezlik & Hibrit Ekran Kalkan�
           React.createElement(HeroSceneView)
         )
       );
-      expect(heroHtml).toContain("Hava 1.6 cm/sa");
-      expect(heroHtml).toContain("Zemin 1.1 cm/sa");
+      expect(heroHtml).toContain("Orta Şiddette Kar Yağışı");
+      expect(heroHtml).toContain("1.6 cm/sa");
+      expect(heroHtml).toContain("Kar Tutma 1.1 cm/sa");
       expect(heroHtml).toContain('aria-expanded="false"');
 
       const repoRoot = path.resolve(__dirname, "..");

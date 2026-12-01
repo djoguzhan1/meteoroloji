@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  CSSProperties,
   KeyboardEvent,
   memo,
   PointerEvent as ReactPointerEvent,
@@ -14,11 +15,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Droplets,
-  Gauge,
-  Lock,
-  MapPin,
+  Pause,
+  Play,
   RotateCcw,
-  ShieldCheck,
   Snowflake,
   Sunrise,
   Sunset,
@@ -28,16 +27,13 @@ import {
 } from "lucide-react";
 import { useWeatherData } from "@/context/WeatherContext";
 import {
-  buildConfidenceBandPath,
-  buildHourlyDayGroups,
   buildSmoothCurvePath,
   buildSolarMarkers,
   computeAdaptiveMeteogramScale,
-  type DayMicroPhaseSlot,
   detectDiurnalExtrema,
-  detectSynopticEvents,
-  getPrecipPhaseVisual,
-  resolveHourlyDisplaySemantics
+  resolveHourlyDisplaySemantics,
+  type HourlyDisplaySemantics,
+  type SolarTimelineMarker
 } from "@/lib/hourly-meteogram";
 import { computeVirtualHourWindow } from "@/lib/perf-budgets";
 import {
@@ -47,10 +43,8 @@ import {
 import { atmosUiSfx } from "@/lib/ui-sfx";
 import {
   convertTempValue,
-  convertWindSpeed,
   formatElevation,
   formatPrecip,
-  formatPressure,
   formatSnowDepth,
   formatTemperature,
   formatWindSpeed,
@@ -61,6 +55,7 @@ import {
   type HourlyHorizonHours
 } from "@/lib/weather-client";
 import type {
+  CurrentWeather,
   DailyPoint,
   GeoLocation,
   HourlyPoint,
@@ -68,7 +63,6 @@ import type {
   PrecipPhase,
   UnitSystem
 } from "@/lib/weather-types";
-import AnimatedNumber from "./AnimatedNumber";
 import AnimatedWeatherIcon from "./AnimatedWeatherIcon";
 
 export type MeteogramLens = "synoptic" | "snow" | "thermo" | "wind" | "convective";
@@ -79,21 +73,22 @@ export type HourlyPointWithSubHour = HourlyPoint & {
   snowfall?: number;
 };
 
-const LENS_OPTIONS: ReadonlyArray<{ key: MeteogramLens; label: string }> = [
-  { key: "synoptic", label: "Meteogram" },
-  { key: "snow", label: "Kar & Tutma" },
-  { key: "thermo", label: "Hissedilen & Tw" },
-  { key: "wind", label: "Rüzgar & Basınç" },
-  { key: "convective", label: "Oraj & CAPE" }
-];
+export type StripHorizonHours = 24 | 48 | 168 | 240;
 
-// 8-Şeritli Piksel-Kilitli Gözlemevi Koordinat Sabitleri (Sıfır Çakışma Mimarisi)
-const COL_W = 68;
-const STAGE_H = 372;
-const CURVE_TOP = 114;
-const CURVE_BOT = 208;
-const HYETO_BASE_Y = 316;
-const HYETO_MAX_H = 54;
+// Sıfır-Çakışmalı Birleşik Saatlik Şerit Geometri Sabitleri (ATMOS v5 Faz 3)
+export const HOURLY_COL_W = 84;
+export const HOURLY_STAGE_H = 308;
+export const HOURLY_CURVE_TOP = 136;
+export const HOURLY_CURVE_BOT = 188;
+export const HOURLY_CURVE_FLOOR_Y = 196;
+
+const PLAYBACK_INTERVAL_MS = 1100;
+
+const HORIZON_TABS: ReadonlyArray<{ hours: 24 | 48 | 168; label: string }> = [
+  { hours: 24, label: "24 Saat" },
+  { hours: 48, label: "48 Saat" },
+  { hours: 168, label: "7 Gün" }
+];
 
 function useOptionalWeatherData() {
   try {
@@ -136,8 +131,7 @@ function resolveRawSnowCm(pt: {
 
 /**
  * `lib/temporal-view.ts` (`resolveActiveTemporalView` / `computeCanonicalPrecipSplit`) ile
- * virgülüne kadar birebir özdeş SLR-tabanlı yağmur (`liquidRainMm`) ve kar su eşdeğeri (`snowSweMm`)
- * ayrıştırıcısı. Sabit `0.85` gibi birim-hatalı çarpanlar yerine gerçek fiziksel SLR (`6:1`, `10:1`, `18:1` vb.) kullanır.
+ * virgülüne kadar birebir özdeş yağmur (`liquidRainMm`) ve kar su eşdeğeri (`snowSweMm`) ayrıştırıcısı.
  */
 export function computeHourlyStripPrecipSplit(
   pt: Pick<
@@ -240,6 +234,71 @@ export function isHourlySnowLineRelevantConsistent(
   });
 }
 
+function mergeCanonicalNowIntoHour0(
+  hour0: HourlyPointWithSubHour,
+  now: CurrentWeather
+): HourlyPointWithSubHour {
+  const nowHourLabel =
+    now.time && now.time.length >= 16 ? now.time.slice(11, 16) : hour0.hourLabel;
+  return {
+    ...hour0,
+    hourLabel: nowHourLabel,
+    subHourOffsetFrac: now.subHourOffsetFrac ?? hour0.subHourOffsetFrac,
+    temperature: now.temperature,
+    apparentTemperature: now.apparentTemperature,
+    wetBulbC: now.wetBulbC ?? hour0.wetBulbC,
+    humidity: now.humidity,
+    dewPoint: now.dewPoint,
+    pressure: now.pressure,
+    windSpeed: now.windSpeed,
+    windGusts: now.windGusts,
+    windDirection: now.windDirection,
+    cloudCover: now.cloudCover,
+    visibilityKm: now.visibilityKm,
+    uvIndex: now.uvIndex,
+    precipitation: now.precipitation,
+    precipProbability: now.precipProbability,
+    precipConsensus: now.precipConsensus,
+    precipType: now.precipType,
+    precipPhase: now.precipPhase ?? hour0.precipPhase,
+    snowLineElevationM:
+      now.snowLineElevationM !== undefined
+        ? now.snowLineElevationM
+        : hour0.snowLineElevationM,
+    airSnowCm: now.airSnowCmHr !== undefined ? now.airSnowCmHr : hour0.airSnowCm,
+    groundSnowCm:
+      now.groundSnowCmHr !== undefined ? now.groundSnowCmHr : hour0.groundSnowCm,
+    roadSnowCm:
+      now.roadSnowCmHr !== undefined ? now.roadSnowCmHr : hour0.roadSnowCm,
+    snowpackDepthCm:
+      now.snowpackDepthCm !== undefined
+        ? now.snowpackDepthCm
+        : hour0.snowpackDepthCm,
+    snowSlr: now.snowSlr ?? hour0.snowSlr,
+    snowQualityTr: now.snowQualityTr ?? hour0.snowQualityTr,
+    icingRisk: now.icingRisk ?? hour0.icingRisk,
+    blowingSnowRisk: now.blowingSnowRisk ?? hour0.blowingSnowRisk,
+    dekStatus: now.dekStatus ?? hour0.dekStatus,
+    weatherCode: now.weatherCode,
+    condition: now.condition,
+    isStorm: now.isStorm,
+    stormScore: now.stormScore ?? hour0.stormScore,
+    lightningProbPct:
+      now.lightningProbPct !== undefined
+        ? now.lightningProbPct
+        : hour0.lightningProbPct,
+    lightningFlashesPerMin:
+      now.lightningFlashesPerMin !== undefined
+        ? now.lightningFlashesPerMin
+        : hour0.lightningFlashesPerMin,
+    isThundersnow:
+      now.isThundersnow !== undefined ? now.isThundersnow : hour0.isThundersnow,
+    solarElevationDeg: now.solarElevationDeg,
+    daylight: now.daylight,
+    temp850hPa: now.temp850hPa
+  };
+}
+
 function isBursaLocationIdentity(loc: {
   id?: string | null;
   name?: string | null;
@@ -254,7 +313,15 @@ function isBursaLocationIdentity(loc: {
   return n === "bursa" || n.startsWith("bursa ") || n === "uludağ" || n.startsWith("uludağ ");
 }
 
-function formatMeteogramLocationBadge(params: {
+function stripStationCodeNoise(raw: string): string {
+  return raw
+    .replace(/\s*\((?:WMO|MGM)[^)]*\)/gi, "")
+    .replace(/\b(?:WMO|MGM)\s*\d+\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function formatCleanHourlyLocationBadge(params: {
   location?: Partial<GeoLocation> | null;
   locationName?: string;
   districtName?: string;
@@ -263,8 +330,8 @@ function formatMeteogramLocationBadge(params: {
   unit: UnitSystem;
 }): { label: string | null; isBursa: boolean } {
   const { location, locationName, districtName, provinceCode, baseElevationM, unit } = params;
-  const rawName = (locationName ?? location?.name ?? "").trim();
-  const rawDist = (districtName ?? location?.district ?? "").trim();
+  const rawName = stripStationCodeNoise((locationName ?? location?.name ?? "").trim());
+  const rawDist = stripStationCodeNoise((districtName ?? location?.district ?? "").trim());
   const elevM =
     baseElevationM !== undefined && Number.isFinite(baseElevationM)
       ? baseElevationM
@@ -314,70 +381,113 @@ function sanitizeForeignBursaLeakText(
     .replace(/\bBursa\b/gi, fallbackLocationLabel);
 }
 
-function skyBandColor(solarElevDeg: number): string {
-  if (solarElevDeg < -10) return "rgba(15, 23, 42, 0.72)";
-  if (solarElevDeg < -2) return "rgba(59, 130, 246, 0.22)";
-  if (solarElevDeg <= 8) return "rgba(251, 191, 36, 0.30)";
-  return "rgba(56, 189, 248, 0.24)";
-}
+const WEEKDAY_SHORT_MAP: Readonly<Record<string, string>> = {
+  pazartesi: "Pzt",
+  salı: "Sal",
+  sali: "Sal",
+  çarşamba: "Çar",
+  carsamba: "Çar",
+  perşembe: "Per",
+  persembe: "Per",
+  cuma: "Cum",
+  cumartesi: "Cmt",
+  pazar: "Paz"
+};
 
-function microSlotColor(slot: DayMicroPhaseSlot): string {
-  switch (slot) {
-    case "storm":
-      return "bg-amber-400";
-    case "freezing_rain":
-      return "bg-orange-400";
-    case "snow":
-      return "bg-slate-100";
-    case "sleet":
-      return "bg-teal-300";
-    case "rain":
-      return "bg-sky-400";
-    case "prob":
-      return "bg-sky-400/28";
-    default:
-      return "bg-white/[0.06]";
+function shortenDayDividerLabel(rawDayName: string): string {
+  const trimmed = rawDayName.trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLocaleLowerCase("tr-TR");
+  if (lower === "bugün" || lower === "bugun") return "Bugün";
+  if (lower === "yarın" || lower === "yarin") return "Yarın";
+  for (const [full, abbr] of Object.entries(WEEKDAY_SHORT_MAP)) {
+    if (lower.startsWith(full)) return abbr;
   }
+  return trimmed.length > 6 ? trimmed.slice(0, 3) : trimmed;
 }
 
-function beaufortWindVisual(windKmh: number, gustKmh: number, isSelected: boolean): {
+function requiredHorizonForIndex(idx: number): StripHorizonHours {
+  if (idx >= 168) return 240;
+  if (idx >= 48) return 168;
+  if (idx >= 24) return 48;
+  return 24;
+}
+
+function resolvePrecipBadgeClass(sem: HourlyDisplaySemantics): string {
+  const phase = sem.iconPhase;
+  const tier = sem.precipIntensity.tier;
+  if (phase === "snow") {
+    return "bg-slate-100/14 text-slate-100 border border-slate-200/25";
+  }
+  if (phase === "sleet") {
+    return "bg-teal-400/14 text-teal-100 border border-teal-300/30";
+  }
+  if (phase === "freezing_rain") {
+    return "bg-amber-400/16 text-amber-100 border border-amber-300/35";
+  }
+  if (phase === "hail" || tier === "violent" || tier === "extreme") {
+    return "bg-rose-500/16 text-rose-100 border border-rose-400/35";
+  }
+  if (tier === "heavy" || tier === "very_heavy" || sem.precipIntensity.isConvective) {
+    return "bg-amber-500/15 text-amber-100 border border-amber-400/35";
+  }
+  return "bg-sky-500/14 text-sky-100 border border-sky-400/30";
+}
+
+function formatColumnPrecipAmount(
+  pt: HourlyPointWithSubHour,
+  sem: HourlyDisplaySemantics,
+  split: CanonicalPrecipSplit,
+  unit: UnitSystem
+): string {
+  if (sem.iconPhase === "snow" || (split.airSnowCm >= 0.05 && split.liquidRainMm <= 0)) {
+    const snowCm = split.airSnowCm > 0 ? split.airSnowCm : Math.max(0.05, pt.precipitation * 0.8);
+    return formatSnowDepth(snowCm, unit);
+  }
+  return formatPrecip(Math.max(0.05, pt.precipitation), unit);
+}
+
+function formatSelectedHourlyRate(
+  pt: HourlyPointWithSubHour,
+  sem: HourlyDisplaySemantics,
+  split: CanonicalPrecipSplit,
+  unit: UnitSystem
+): string {
+  const isSnowDominant =
+    sem.iconPhase === "snow" || (split.airSnowCm >= 0.05 && split.liquidRainMm <= 0);
+  if (unit === "imperial") {
+    if (isSnowDominant) {
+      const snowCm = split.airSnowCm > 0 ? split.airSnowCm : Math.max(0.05, pt.precipitation * 0.8);
+      return formatSnowDepth(snowCm, "imperial", { per: "hour" });
+    }
+    return formatPrecip(Math.max(0.05, pt.precipitation), "imperial", { per: "hour" });
+  }
+  if (sem.precipIntensity.rateLabelTr) {
+    return sem.precipIntensity.rateLabelTr;
+  }
+  if (isSnowDominant) {
+    const snowCm = split.airSnowCm > 0 ? split.airSnowCm : Math.max(0.05, pt.precipitation * 0.8);
+    return formatSnowDepth(snowCm, "metric", { per: "hour" });
+  }
+  return formatPrecip(Math.max(0.05, pt.precipitation), "metric", { per: "hour" });
+}
+
+function windToneClasses(windKmh: number, gustKmh: number, isSelected: boolean): {
   arrowCls: string;
-  speedCls: string;
+  textCls: string;
 } {
   if (gustKmh >= 55 || windKmh >= 39) {
-    return { arrowCls: "text-rose-300", speedCls: "font-semibold text-rose-200" };
+    return { arrowCls: "text-rose-300", textCls: "font-semibold text-rose-200" };
   }
   if (gustKmh >= 40 || windKmh >= 28) {
-    return { arrowCls: "text-signal-amber", speedCls: "font-semibold text-amber-200" };
+    return { arrowCls: "text-signal-amber", textCls: "font-semibold text-amber-200" };
   }
   if (windKmh >= 18) {
-    return { arrowCls: "text-sky-300", speedCls: "text-sky-200" };
+    return { arrowCls: "text-sky-300", textCls: "text-sky-100" };
   }
   return {
     arrowCls: isSelected ? "text-[var(--atmos-accent)]" : "text-ink-muted",
-    speedCls: isSelected ? "text-ink-primary" : "text-ink-muted"
-  };
-}
-
-function stabilityLabelTr(grade?: "LOCKED" | "CONVERGING" | "WATCH"): {
-  text: string;
-  cls: string;
-} {
-  if (grade === "LOCKED") {
-    return {
-      text: "KOŞU UZLAŞISI",
-      cls: "border-signal-emerald/35 bg-signal-emerald/12 text-signal-emerald"
-    };
-  }
-  if (grade === "CONVERGING") {
-    return {
-      text: "MODELLER YAKINSIYOR",
-      cls: "border-signal-sky/35 bg-signal-sky/12 text-signal-sky"
-    };
-  }
-  return {
-    text: "CEPHE OYNAKLIĞI",
-    cls: "border-signal-amber/35 bg-signal-amber/12 text-signal-amber"
+    textCls: isSelected ? "text-ink-primary" : "text-ink-secondary"
   };
 }
 
@@ -393,6 +503,7 @@ export interface HourlyForecastStripProps {
   onHorizonDaysChange?: (d: 7 | 10) => void;
   horizonHours?: HourlyHorizonHours | 24;
   onHorizonChange?: (h: HourlyHorizonHours) => void;
+  canonicalNow?: CurrentWeather;
   focusedDate?: string | null;
   onFocusDate?: (ymd: string) => void;
   baseElevationM?: number;
@@ -415,15 +526,14 @@ function HourlyForecastStripBase({
   onHorizonDaysChange,
   horizonHours,
   onHorizonChange,
+  canonicalNow,
   focusedDate,
-  onFocusDate,
   baseElevationM,
   subHourOffsetFrac,
   location,
   locationName,
   districtName,
-  provinceCode,
-  defaultLens = "synoptic"
+  provinceCode
 }: HourlyForecastStripProps) {
   const weatherCtx = useOptionalWeatherData();
   const ctxLocation = location ?? weatherCtx?.bundle?.location ?? weatherCtx?.activeLocation ?? null;
@@ -436,7 +546,7 @@ function HourlyForecastStripBase({
 
   const locMeta = useMemo(
     () =>
-      formatMeteogramLocationBadge({
+      formatCleanHourlyLocationBadge({
         location: ctxLocation,
         locationName,
         districtName,
@@ -447,10 +557,19 @@ function HourlyForecastStripBase({
     [ctxLocation, districtName, locationName, provinceCode, resolvedBaseElevationM, unit]
   );
 
-  const [lens, setLens] = useState<MeteogramLens>(defaultLens);
-  const [internalExtended240, setInternalExtended240] = useState(false);
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const [scrollDayDate, setScrollDayDate] = useState<string | null>(null);
+  const initialHorizon: StripHorizonHours =
+    horizonDays === 10
+      ? 240
+      : horizonHours !== undefined
+        ? horizonHours
+        : 48;
+
+  const [preferredHorizon, setPreferredHorizon] = useState<StripHorizonHours>(initialHorizon);
+  const [prevExternalHorizon, setPrevExternalHorizon] = useState<
+    HourlyHorizonHours | 24 | undefined
+  >(horizonHours);
+  const [prevExternalDays, setPrevExternalDays] = useState<7 | 10 | undefined>(horizonDays);
+  const [playing, setPlaying] = useState(false);
   const [scrollMetrics, setScrollMetrics] = useState<{
     scrollLeft: number;
     viewportWidth: number;
@@ -458,64 +577,13 @@ function HourlyForecastStripBase({
     scrollLeft: 0,
     viewportWidth: 1120
   });
-  const scrollRafRef = useRef<number>(0);
+
+  const userPinned24Ref = useRef(horizonHours === 24);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const programmaticScrollUntilRef = useRef<number>(0);
-
-  const notifySelectHour = useCallback(
-    (idx: number) => {
-      if (onSelectIndex) onSelectIndex(idx);
-      else if (onSelectHour) onSelectHour(idx);
-    },
-    [onSelectHour, onSelectIndex]
-  );
-
-  const hasExtendedHours = fullHourly.length > 168;
-  const controlledExtended =
-    horizonDays !== undefined
-      ? horizonDays === 10
-      : horizonHours !== undefined
-        ? horizonHours > 168
-        : internalExtended240;
-  const showExtended = hasExtendedHours && (controlledExtended || selectedIndex >= 168);
-
-  const setExtendedHorizon = useCallback(
-    (nextExtended: boolean) => {
-      setInternalExtended240(nextExtended);
-      onHorizonDaysChange?.(nextExtended ? 10 : 7);
-      onHorizonChange?.(nextExtended ? 240 : 168);
-    },
-    [onHorizonChange, onHorizonDaysChange]
-  );
-
-  const normalizedFullHourly: ReadonlyArray<HourlyPointWithSubHour> = useMemo(
-    () =>
-      fullHourly.map((pt) => {
-        const effSlr = resolveEffectiveSlr(pt);
-        const effAirSnow = resolveRawSnowCm(pt);
-        if (pt.snowSlr === effSlr && pt.airSnowCm === effAirSnow) {
-          return pt;
-        }
-        return {
-          ...pt,
-          snowSlr: effSlr,
-          airSnowCm: effAirSnow
-        };
-      }),
-    [fullHourly]
-  );
-
-  const visibleHours: ReadonlyArray<HourlyPointWithSubHour> = useMemo(
-    () =>
-      showExtended
-        ? normalizedFullHourly
-        : normalizedFullHourly.slice(0, Math.min(168, normalizedFullHourly.length)),
-    [normalizedFullHourly, showExtended]
-  );
-
   const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const dayRailRef = useRef<HTMLDivElement | null>(null);
-  const dayButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const scrollRafRef = useRef<number>(0);
+  const programmaticScrollUntilRef = useRef<number>(0);
+  const suppressExternalScrollRef = useRef(false);
   const dragRef = useRef<{
     active: boolean;
     moved: boolean;
@@ -529,37 +597,97 @@ function HourlyForecastStripBase({
     startScrollLeft: 0,
     pointerId: -1
   });
-  const suppressExternalScrollRef = useRef(false);
+
+  if (horizonDays !== prevExternalDays) {
+    setPrevExternalDays(horizonDays);
+    if (horizonDays === 10) {
+      userPinned24Ref.current = false;
+      setPreferredHorizon(240);
+    } else if (horizonDays === 7 && preferredHorizon === 240) {
+      setPreferredHorizon(168);
+    }
+  }
+
+  if (horizonHours !== prevExternalHorizon) {
+    setPrevExternalHorizon(horizonHours);
+    if (horizonHours !== undefined) {
+      if (horizonHours === 48 && userPinned24Ref.current) {
+        // Kullanıcı 24 Saat sekmesini seçtiğinde üst bağlam 48 tutsa bile 24 Saat görünümünü koru
+      } else {
+        userPinned24Ref.current = horizonHours === 24;
+        setPreferredHorizon(horizonHours);
+      }
+    }
+  }
+
+  const notifySelectHour = useCallback(
+    (idx: number) => {
+      if (onSelectHour) onSelectHour(idx);
+      if (onSelectIndex && onSelectIndex !== onSelectHour) onSelectIndex(idx);
+      else if (!onSelectHour && onSelectIndex) onSelectIndex(idx);
+    },
+    [onSelectHour, onSelectIndex]
+  );
+
+  const normalizedFullHourly: ReadonlyArray<HourlyPointWithSubHour> = useMemo(() => {
+    if (fullHourly.length === 0) return fullHourly;
+    return fullHourly.map((pt, idx) => {
+      const merged =
+        idx === 0 && canonicalNow ? mergeCanonicalNowIntoHour0(pt, canonicalNow) : pt;
+      const effSlr = resolveEffectiveSlr(merged);
+      const effAirSnow = resolveRawSnowCm(merged);
+      if (merged.snowSlr === effSlr && merged.airSnowCm === effAirSnow) {
+        return merged;
+      }
+      return {
+        ...merged,
+        snowSlr: effSlr,
+        airSnowCm: effAirSnow
+      };
+    });
+  }, [canonicalNow, fullHourly]);
+
+  const minNeededHorizon = requiredHorizonForIndex(selectedIndex);
+  const effectiveHorizon: StripHorizonHours =
+    minNeededHorizon > preferredHorizon ? minNeededHorizon : preferredHorizon;
+
+  const visibleHours: ReadonlyArray<HourlyPointWithSubHour> = useMemo(
+    () =>
+      normalizedFullHourly.slice(
+        0,
+        Math.min(effectiveHorizon, normalizedFullHourly.length)
+      ),
+    [effectiveHorizon, normalizedFullHourly]
+  );
 
   const count = visibleHours.length;
   const clampedSelected = Math.max(0, Math.min(selectedIndex, Math.max(0, count - 1)));
 
-  // Seçili saat her değiştiğinde manuel kaydırma gün izini sıfırla
-  const [prevClampedSelected, setPrevClampedSelected] = useState(clampedSelected);
-  if (prevClampedSelected !== clampedSelected) {
-    setPrevClampedSelected(clampedSelected);
-    if (scrollDayDate !== null) {
-      setScrollDayDate(null);
-    }
-  }
+  const dailyByDate = useMemo(() => {
+    const map = new Map<string, DailyPoint>();
+    for (const d of daily) map.set(d.date, d);
+    return map;
+  }, [daily]);
 
-  const inspectedIdx =
-    hoverIdx !== null
-      ? Math.max(0, Math.min(hoverIdx, Math.max(0, count - 1)))
-      : clampedSelected;
-
-  const dayGroups = useMemo(
-    () => buildHourlyDayGroups(visibleHours, daily),
-    [visibleHours, daily]
-  );
   const solarMarkers = useMemo(
     () => buildSolarMarkers(visibleHours, daily),
     [visibleHours, daily]
   );
-  const diurnalExtrema = useMemo(() => detectDiurnalExtrema(visibleHours), [visibleHours]);
-  const synopticEvents = useMemo(
-    () => detectSynopticEvents(visibleHours, unit),
-    [visibleHours, unit]
+
+  const solarByHourIdx = useMemo(() => {
+    const map = new Map<number, SolarTimelineMarker>();
+    for (const m of solarMarkers) {
+      const hourIdx = Math.max(0, Math.min(count - 1, Math.floor(m.fractionalIndex)));
+      if (!map.has(hourIdx)) {
+        map.set(hourIdx, m);
+      }
+    }
+    return map;
+  }, [count, solarMarkers]);
+
+  const diurnalExtrema = useMemo(
+    () => detectDiurnalExtrema(visibleHours),
+    [visibleHours]
   );
   const precipSplits = useMemo(
     () => visibleHours.map((h) => computeHourlyStripPrecipSplit(h)),
@@ -570,40 +698,7 @@ function HourlyForecastStripBase({
     [visibleHours]
   );
 
-  // Seçili sütun görünür penceredeyse aktif gün hapı daima seçili saatin gününü gösterir
-  const selectedDayDate = visibleHours[clampedSelected]?.time.slice(0, 10) ?? "";
-  const selectedCenterPx = clampedSelected * COL_W + COL_W / 2;
-  const isSelectedColumnVisible =
-    selectedCenterPx >= scrollMetrics.scrollLeft + COL_W * 0.25 &&
-    selectedCenterPx <= scrollMetrics.scrollLeft + scrollMetrics.viewportWidth - COL_W * 0.25;
-
-  const activeDayDate =
-    clampedSelected === 0 && scrollDayDate
-      ? scrollDayDate
-      : isSelectedColumnVisible
-        ? selectedDayDate || dayGroups[0]?.date || ""
-        : scrollDayDate ?? (selectedDayDate || dayGroups[0]?.date || "");
-
-  // Dışarıdan focusedDate verildiğinde yalnızca yatay kaydırma yap; notifySelectHour çağırıp kullanıcının "date" modunu "hour" moduna bozma!
-  const [prevFocusedDateProp, setPrevFocusedDateProp] = useState<string | null | undefined>(
-    focusedDate
-  );
-  if (focusedDate !== prevFocusedDateProp) {
-    setPrevFocusedDateProp(focusedDate);
-    if (focusedDate) {
-      const currentSelectedYmd = fullHourly[selectedIndex]?.time.slice(0, 10);
-      if (!(selectedIndex > 0 && currentSelectedYmd === focusedDate)) {
-        const targetIdx = fullHourly.findIndex((h) => h.time.slice(0, 10) === focusedDate);
-        if (targetIdx >= 0) {
-          setScrollDayDate(targetIdx === 0 ? null : focusedDate);
-          if (targetIdx >= 168 && !internalExtended240) {
-            setInternalExtended240(true);
-          }
-        }
-      }
-    }
-  }
-
+  // Dışarıdan focusedDate verildiğinde yalnızca yatay kaydırma yap; notifySelectHour çağırıp tarih modunu bozma!
   const lastHandledFocusedDateRef = useRef<string | null | undefined>(focusedDate);
   useEffect(() => {
     if (!focusedDate || focusedDate === lastHandledFocusedDateRef.current) return;
@@ -615,15 +710,24 @@ function HourlyForecastStripBase({
     const targetIdx = fullHourly.findIndex((h) => h.time.slice(0, 10) === focusedDate);
     if (targetIdx < 0) return;
 
-    const needsExpand = targetIdx >= 168 && !controlledExtended;
-    if (needsExpand) {
-      onHorizonDaysChange?.(10);
-      onHorizonChange?.(240);
+    const needed = requiredHorizonForIndex(targetIdx);
+    if (needed > effectiveHorizon) {
+      userPinned24Ref.current = false;
+      setPreferredHorizon(needed);
+      if (needed === 240) {
+        onHorizonDaysChange?.(10);
+        onHorizonChange?.(240);
+      } else if (needed === 168) {
+        onHorizonDaysChange?.(7);
+        onHorizonChange?.(168);
+      } else {
+        onHorizonChange?.(48);
+      }
     }
     programmaticScrollUntilRef.current = performance.now() + 460;
 
     const targetScrollLeft =
-      targetIdx === 0 ? 0 : Math.max(0, targetIdx * COL_W - COL_W * 1.2);
+      targetIdx === 0 ? 0 : Math.max(0, targetIdx * HOURLY_COL_W - HOURLY_COL_W * 1.1);
     const applyScroll = () => {
       const el = scrollerRef.current;
       if (!el) return;
@@ -635,12 +739,12 @@ function HourlyForecastStripBase({
     };
 
     applyScroll();
-    if (needsExpand && typeof window !== "undefined") {
+    if (needed > effectiveHorizon && typeof window !== "undefined") {
       const raf = window.requestAnimationFrame(applyScroll);
       return () => window.cancelAnimationFrame(raf);
     }
   }, [
-    controlledExtended,
+    effectiveHorizon,
     focusedDate,
     fullHourly,
     onHorizonChange,
@@ -648,18 +752,21 @@ function HourlyForecastStripBase({
     selectedIndex
   ]);
 
-  // "atmos:open-convective-lens" özel olayı tetiklendiğinde Oraj & CAPE merceğini aç ve #saatlik bölümüne odaklan
+  // SnowAndLightningObservatory saatlik şimşek geçişi olayı ile tam uyum
   useEffect(() => {
     const handleOpenConvective = (ev: Event) => {
-      setLens("convective");
+      setPlaying(false);
       const detail = (ev as CustomEvent<{ hourIndex?: number } | undefined>).detail;
       if (detail && typeof detail.hourIndex === "number" && Number.isFinite(detail.hourIndex)) {
         const targetIdx = Math.max(
           0,
           Math.min(Math.trunc(detail.hourIndex), Math.max(0, fullHourly.length - 1))
         );
-        if (targetIdx >= 168) {
-          setExtendedHorizon(true);
+        const needed = requiredHorizonForIndex(targetIdx);
+        if (needed > preferredHorizon) {
+          userPinned24Ref.current = false;
+          setPreferredHorizon(needed);
+          onHorizonChange?.(needed === 24 ? 48 : needed);
         }
         programmaticScrollUntilRef.current = performance.now() + 420;
         notifySelectHour(targetIdx);
@@ -673,202 +780,31 @@ function HourlyForecastStripBase({
     return () => {
       window.removeEventListener("atmos:open-convective-lens", handleOpenConvective);
     };
-  }, [fullHourly.length, notifySelectHour, setExtendedHorizon]);
+  }, [fullHourly.length, notifySelectHour, onHorizonChange, preferredHorizon]);
 
-  // Aktif gün kartını üstteki yatay gün rayında otomatik görünür tut
+  // 3D StormScene + Hero saat saat akıcı oynatma zamanlayıcısı (~1100 ms)
   useEffect(() => {
-    const rail = dayRailRef.current;
-    const btn = dayButtonRefs.current.get(activeDayDate);
-    if (!rail || !btn) return;
-    const btnLeft = btn.offsetLeft;
-    const btnRight = btnLeft + btn.offsetWidth;
-    if (btnLeft < rail.scrollLeft + 12 || btnRight > rail.scrollLeft + rail.clientWidth - 12) {
-      rail.scrollTo({
-        left: Math.max(0, btnLeft - rail.clientWidth * 0.25),
-        behavior: "smooth"
-      });
+    if (!playing || count <= 1) return;
+    if (clampedSelected >= count - 1) {
+      const stopTimer = window.setTimeout(() => setPlaying(false), 0);
+      return () => window.clearTimeout(stopTimer);
     }
-  }, [activeDayDate]);
-
-  const virtWin = useMemo(
-    () =>
-      computeVirtualHourWindow({
-        scrollLeft: scrollMetrics.scrollLeft,
-        viewportWidth: scrollMetrics.viewportWidth,
-        totalCount: count,
-        colWidth: COL_W,
-        overscan: 6
-      }),
-    [scrollMetrics.scrollLeft, scrollMetrics.viewportWidth, count]
-  );
-
-  const visibleIndices = useMemo(() => {
-    const out: number[] = [];
-    for (let i = virtWin.startIdx; i <= virtWin.endIdx; i++) {
-      out.push(i);
-    }
-    return out;
-  }, [virtWin.startIdx, virtWin.endIdx]);
-
-  const totalW = count * COL_W;
-
-  // Görünür pencereye duyarlı Hibrit Y-Ölçekleme + P10-P90 Konturlu Olasılık Tüneli
-  const geometry = useMemo(() => {
-    if (count < 2) {
-      return {
-        primaryYs: [] as number[],
-        secondaryPath: "",
-        primaryPath: "",
-        bandPath: "",
-        bandHighPath: "",
-        bandLowPath: "",
-        zeroTempY: null as number | null,
-        ticks: [] as Array<{ value: number; y: number; label: string; isZero?: boolean }>
-      };
-    }
-
-    const primaryVals = visibleHours.map((h) => {
-      if (lens === "wind") return convertWindSpeed(h.windSpeed, unit);
-      if (lens === "convective") return Math.max(0, h.cape ?? 0);
-      return convertTempValue(h.temperature, unit);
-    });
-
-    const secondaryVals = visibleHours.map((h) => {
-      if (lens === "snow") return convertTempValue(h.wetBulbC ?? h.dewPoint, unit);
-      if (lens === "thermo") return convertTempValue(h.apparentTemperature, unit);
-      if (lens === "wind") {
-        return convertWindSpeed(Math.max(h.windGusts, h.gustP90 ?? h.windGusts), unit);
+    const timer = window.setInterval(() => {
+      const next = clampedSelected + 1;
+      if (next >= count) {
+        setPlaying(false);
+        return;
       }
-      if (lens === "convective") {
-        return (h.lightningProbPct ?? 0) * 12;
+      atmosUiSfx.playScrubTick(next / Math.max(1, count - 1));
+      notifySelectHour(next);
+      if (next >= count - 1) {
+        setPlaying(false);
       }
-      return convertTempValue(h.temperature, unit);
-    });
+    }, PLAYBACK_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [clampedSelected, count, notifySelectHour, playing]);
 
-    const bandLows = visibleHours.map((h, i) => {
-      if ((lens === "synoptic" || lens === "snow") && h.tempP10 !== undefined) {
-        return convertTempValue(h.tempP10, unit);
-      }
-      return primaryVals[i];
-    });
-
-    const bandHighs = visibleHours.map((h, i) => {
-      if ((lens === "synoptic" || lens === "snow") && h.tempP90 !== undefined) {
-        return convertTempValue(h.tempP90, unit);
-      }
-      if (lens === "wind") {
-        return secondaryVals[i];
-      }
-      return primaryVals[i];
-    });
-
-    const combinedSeries = visibleHours.map((_, i) =>
-      Math.min(primaryVals[i], secondaryVals[i], bandLows[i])
-    );
-    const combinedHighs = visibleHours.map((_, i) =>
-      Math.max(primaryVals[i], secondaryVals[i], bandHighs[i])
-    );
-
-    const freezingThreshold = unit === "imperial" ? 32 : 0;
-    const isTempLens = lens === "synoptic" || lens === "snow" || lens === "thermo";
-
-    // Görünür penceredeki hem alt hem üst sınırları kapsayacak adaptif ölçek dizisi
-    const scaleDriver = visibleHours.map((_, i) =>
-      i % 2 === 0 ? combinedSeries[i] : combinedHighs[i]
-    );
-    const scale = computeAdaptiveMeteogramScale({
-      allValues: scaleDriver,
-      visibleStartIdx: virtWin.startIdx,
-      visibleEndIdx: virtWin.endIdx,
-      curveTopY: CURVE_TOP,
-      curveBotY: CURVE_BOT,
-      minSpan:
-        lens === "convective"
-          ? 300
-          : lens === "wind"
-            ? unit === "imperial"
-              ? 12
-              : 18
-            : unit === "imperial"
-              ? 13
-              : 7.5,
-      clampZeroFloor: lens === "wind" || lens === "convective",
-      unitSuffix:
-        lens === "wind"
-          ? ""
-          : lens === "convective"
-            ? ""
-            : "°",
-      zeroThreshold: isTempLens ? freezingThreshold : null
-    });
-
-    // Görünür penceredeki noktaları [CURVE_TOP, CURVE_BOT] bandı içinde güvenle tut
-    const safeY = (val: number) =>
-      Math.max(CURVE_TOP - 6, Math.min(CURVE_BOT + 6, scale.yOf(val)));
-
-    const primaryPts = primaryVals.map((v, i) => ({
-      x: i * COL_W + COL_W / 2,
-      y: safeY(v)
-    }));
-
-    const secondaryPts = secondaryVals.map((v, i) => ({
-      x: i * COL_W + COL_W / 2,
-      y: safeY(v)
-    }));
-
-    const hasTempBand =
-      (lens === "synoptic" || lens === "snow") &&
-      visibleHours.some((h) => h.tempP10 !== undefined && h.tempP90 !== undefined);
-    const hasBand = lens === "wind" || hasTempBand;
-
-    const bandNodes = hasBand
-      ? visibleHours.map((_, i) => ({
-          x: i * COL_W + COL_W / 2,
-          yHigh: safeY(bandHighs[i]),
-          yLow: safeY(bandLows[i])
-        }))
-      : [];
-
-    const firstSegmentSpanHours =
-      1 - (visibleHours[0]?.subHourOffsetFrac ?? subHourOffsetFrac ?? 0);
-
-    const bandPath = hasBand ? buildConfidenceBandPath(bandNodes, 0.22) : "";
-    const bandHighPath = hasTempBand
-      ? buildSmoothCurvePath(
-          bandNodes.map((n) => ({ x: n.x, y: n.yHigh })),
-          0.22,
-          firstSegmentSpanHours
-        )
-      : "";
-    const bandLowPath = hasTempBand
-      ? buildSmoothCurvePath(
-          bandNodes.map((n) => ({ x: n.x, y: n.yLow })),
-          0.22,
-          firstSegmentSpanHours
-        )
-      : "";
-
-    const zeroTempY =
-      isTempLens && scale.minVal < freezingThreshold && scale.maxVal > freezingThreshold
-        ? scale.yOf(freezingThreshold)
-        : null;
-
-    return {
-      primaryYs: primaryPts.map((p) => p.y),
-      primaryPath: buildSmoothCurvePath(primaryPts, 0.22, firstSegmentSpanHours),
-      secondaryPath:
-        lens === "thermo" || lens === "snow" || lens === "wind"
-          ? buildSmoothCurvePath(secondaryPts, 0.22, firstSegmentSpanHours)
-          : "",
-      bandPath,
-      bandHighPath,
-      bandLowPath,
-      zeroTempY,
-      ticks: scale.ticks
-    };
-  }, [count, lens, subHourOffsetFrac, unit, virtWin.endIdx, virtWin.startIdx, visibleHours]);
-
-  // TimeScrubber veya dış tetikleyiciyle seçili saat değiştiğinde yatay konumu ortala
+  // Seçili saat değiştiğinde görünür pencerede yumuşakça ortala
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
@@ -876,13 +812,16 @@ function HourlyForecastStripBase({
       suppressExternalScrollRef.current = false;
       return;
     }
-    const targetCenter = clampedSelected * COL_W + COL_W / 2;
+    const targetCenter = clampedSelected * HOURLY_COL_W + HOURLY_COL_W / 2;
     const viewLeft = el.scrollLeft;
     const viewRight = viewLeft + el.clientWidth;
-    const margin = COL_W * 1.5;
+    const margin = HOURLY_COL_W * 1.4;
 
     if (targetCenter < viewLeft + margin || targetCenter > viewRight - margin) {
-      const nextScroll = Math.max(0, targetCenter - el.clientWidth * 0.35);
+      const nextScroll =
+        clampedSelected === 0
+          ? 0
+          : Math.max(0, targetCenter - el.clientWidth * 0.36);
       programmaticScrollUntilRef.current = performance.now() + 420;
       el.scrollTo({ left: nextScroll, behavior: "smooth" });
     }
@@ -895,7 +834,7 @@ function HourlyForecastStripBase({
       const vw = el.clientWidth || 1120;
       const sl = el.scrollLeft || 0;
       setScrollMetrics((prev) =>
-        Math.abs(prev.scrollLeft - sl) < 10 && Math.abs(prev.viewportWidth - vw) < 8
+        Math.abs(prev.scrollLeft - sl) < 8 && Math.abs(prev.viewportWidth - vw) < 8
           ? prev
           : { scrollLeft: sl, viewportWidth: vw }
       );
@@ -907,65 +846,208 @@ function HourlyForecastStripBase({
       ro.disconnect();
       if (scrollRafRef.current) window.cancelAnimationFrame(scrollRafRef.current);
     };
-  }, []);
+  }, [effectiveHorizon]);
 
   const handleScroll = useCallback(() => {
     if (scrollRafRef.current) return;
     scrollRafRef.current = window.requestAnimationFrame(() => {
       scrollRafRef.current = 0;
       const el = scrollerRef.current;
-      if (!el || visibleHours.length === 0) return;
+      if (!el) return;
       const sl = el.scrollLeft;
       const vw = el.clientWidth || 1120;
       setScrollMetrics((prev) =>
-        Math.abs(prev.scrollLeft - sl) < COL_W * 0.5 && prev.viewportWidth === vw
+        Math.abs(prev.scrollLeft - sl) < HOURLY_COL_W * 0.35 && prev.viewportWidth === vw
           ? prev
           : { scrollLeft: sl, viewportWidth: vw }
       );
-      if (performance.now() < programmaticScrollUntilRef.current) {
-        return;
-      }
-      const leadVisibleIdx = Math.min(
-        visibleHours.length - 1,
-        Math.max(0, Math.floor((sl + COL_W * 2.2) / COL_W))
-      );
-      const date = visibleHours[leadVisibleIdx]?.time.slice(0, 10) ?? null;
-      if (date) {
-        setScrollDayDate((prev) => (prev === date ? prev : date));
-      }
     });
-  }, [visibleHours]);
+  }, []);
 
-  const jumpToHour = useCallback(
-    (idx: number, updateSelection = true) => {
-      const safe = Math.max(0, Math.min(idx, count - 1));
-      programmaticScrollUntilRef.current = performance.now() + 420;
-      setScrollDayDate(null);
-      const el = scrollerRef.current;
-      if (el) {
-        suppressExternalScrollRef.current = true;
-        el.scrollTo({
-          left: Math.max(0, safe * COL_W - COL_W * 1.2),
-          behavior: "smooth"
-        });
-      }
-      if (updateSelection) {
-        atmosUiSfx.playScrubTick(safe / Math.max(1, count - 1));
-        notifySelectHour(safe);
-      }
-    },
-    [count, notifySelectHour]
+  const virtWin = useMemo(
+    () =>
+      computeVirtualHourWindow({
+        scrollLeft: scrollMetrics.scrollLeft,
+        viewportWidth: scrollMetrics.viewportWidth,
+        totalCount: count,
+        colWidth: HOURLY_COL_W,
+        overscan: 6
+      }),
+    [scrollMetrics.scrollLeft, scrollMetrics.viewportWidth, count]
   );
 
-  const scrollByHours = (deltaHours: number) => {
+  const visibleIndices = useMemo(() => {
+    const set = new Set<number>();
+    for (let i = virtWin.startIdx; i <= virtWin.endIdx; i++) {
+      if (i >= 0 && i < count) set.add(i);
+    }
+    if (count > 0) {
+      set.add(clampedSelected);
+    }
+    return Array.from(set).sort((a, b) => a - b);
+  }, [clampedSelected, count, virtWin.endIdx, virtWin.startIdx]);
+
+  const totalW = count * HOURLY_COL_W;
+
+  const curveGeometry = useMemo(() => {
+    if (count === 0) {
+      return {
+        ys: [] as number[],
+        linePath: "",
+        areaPath: "",
+        zeroTempY: null as number | null
+      };
+    }
+
+    const tempVals = visibleHours.map((h) => convertTempValue(h.temperature, unit));
+    if (count === 1) {
+      const midY = (HOURLY_CURVE_TOP + HOURLY_CURVE_BOT) / 2;
+      return {
+        ys: [midY],
+        linePath: "",
+        areaPath: "",
+        zeroTempY: null as number | null
+      };
+    }
+
+    const freezingThreshold = unit === "imperial" ? 32 : 0;
+    const scale = computeAdaptiveMeteogramScale({
+      allValues: tempVals,
+      visibleStartIdx: virtWin.startIdx,
+      visibleEndIdx: virtWin.endIdx,
+      curveTopY: HOURLY_CURVE_TOP,
+      curveBotY: HOURLY_CURVE_BOT,
+      minSpan: unit === "imperial" ? 13 : 7.5,
+      clampZeroFloor: false,
+      unitSuffix: "°",
+      zeroThreshold: freezingThreshold
+    });
+
+    const safeY = (val: number) =>
+      Math.max(HOURLY_CURVE_TOP - 4, Math.min(HOURLY_CURVE_BOT + 4, scale.yOf(val)));
+
+    const pts = tempVals.map((v, i) => ({
+      x: i * HOURLY_COL_W + HOURLY_COL_W / 2,
+      y: safeY(v)
+    }));
+
+    const firstSegmentSpanHours =
+      1 - (visibleHours[0]?.subHourOffsetFrac ?? subHourOffsetFrac ?? 0);
+    const linePath = buildSmoothCurvePath(pts, 0.22, firstSegmentSpanHours);
+    const firstPt = pts[0];
+    const lastPt = pts[pts.length - 1];
+    const areaPath = linePath
+      ? `${linePath} L${lastPt.x.toFixed(1)},${HOURLY_CURVE_FLOOR_Y} L${firstPt.x.toFixed(1)},${HOURLY_CURVE_FLOOR_Y} Z`
+      : "";
+
+    const zeroTempY =
+      scale.minVal < freezingThreshold && scale.maxVal > freezingThreshold
+        ? safeY(freezingThreshold)
+        : null;
+
+    return {
+      ys: pts.map((p) => p.y),
+      linePath,
+      areaPath,
+      zeroTempY
+    };
+  }, [count, subHourOffsetFrac, unit, virtWin.endIdx, virtWin.startIdx, visibleHours]);
+
+  const handleHorizonTabClick = (targetHours: 24 | 48 | 168) => {
+    atmosUiSfx.playNavTick();
+    userPinned24Ref.current = targetHours === 24;
+    setPreferredHorizon(targetHours);
+    if (targetHours === 24) {
+      onHorizonDaysChange?.(7);
+      onHorizonChange?.(48);
+      if (clampedSelected >= 24) {
+        notifySelectHour(0);
+      }
+    } else if (targetHours === 48) {
+      onHorizonDaysChange?.(7);
+      onHorizonChange?.(48);
+      if (clampedSelected >= 48) {
+        notifySelectHour(0);
+      }
+    } else {
+      onHorizonDaysChange?.(7);
+      onHorizonChange?.(168);
+      if (clampedSelected >= 168) {
+        notifySelectHour(0);
+      }
+    }
+  };
+
+  const handleTogglePlay = () => {
+    if (count <= 1) return;
+    atmosUiSfx.playNavTick();
+    if (playing) {
+      setPlaying(false);
+      return;
+    }
+    if (clampedSelected >= count - 1) {
+      notifySelectHour(0);
+    }
+    setPlaying(true);
+  };
+
+  const handleResetToNow = () => {
+    setPlaying(false);
+    atmosUiSfx.playNavTick();
+    const el = scrollerRef.current;
+    if (el) {
+      suppressExternalScrollRef.current = true;
+      el.scrollTo({ left: 0, behavior: "smooth" });
+    }
+    notifySelectHour(0);
+  };
+
+  const scrollByColumns = (deltaCols: number) => {
     const el = scrollerRef.current;
     if (!el) return;
     atmosUiSfx.playNavTick();
-    el.scrollBy({ left: deltaHours * COL_W, behavior: "smooth" });
+    el.scrollBy({
+      left: deltaCols * HOURLY_COL_W,
+      behavior: "smooth"
+    });
   };
 
-  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === "touch") return;
+  const handleColumnClick = (idx: number) => {
+    if (dragRef.current.moved) {
+      dragRef.current.moved = false;
+      return;
+    }
+    setPlaying(false);
+    atmosUiSfx.playScrubTick(idx / Math.max(1, count - 1));
+    notifySelectHour(idx);
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (count === 0) return;
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      setPlaying(false);
+      const next = Math.min(count - 1, clampedSelected + 1);
+      atmosUiSfx.playScrubTick(next / Math.max(1, count - 1));
+      notifySelectHour(next);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      setPlaying(false);
+      const prev = Math.max(0, clampedSelected - 1);
+      atmosUiSfx.playScrubTick(prev / Math.max(1, count - 1));
+      notifySelectHour(prev);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      handleResetToNow();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setPlaying(false);
+      notifySelectHour(count - 1);
+    }
+  };
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
     const el = scrollerRef.current;
     if (!el) return;
     dragRef.current = {
@@ -977,1497 +1059,605 @@ function HourlyForecastStripBase({
     };
   };
 
-  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const st = dragRef.current;
-    if (!st.active) return;
-    const dx = e.clientX - st.startX;
-    if (!st.moved && Math.abs(dx) > 6) {
-      st.moved = true;
-      setHoverIdx(null);
-      e.currentTarget.setPointerCapture?.(st.pointerId);
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const state = dragRef.current;
+    if (!state.active || state.pointerId !== e.pointerId) return;
+    const el = scrollerRef.current;
+    if (!el) return;
+    const dx = e.clientX - state.startX;
+    if (!state.moved && Math.abs(dx) > 6) {
+      state.moved = true;
     }
-    if (st.moved && scrollerRef.current) {
-      scrollerRef.current.scrollLeft = st.startScrollLeft - dx;
-    }
-  };
-
-  const endDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const st = dragRef.current;
-    if (!st.active) return;
-    const didMove = st.moved;
-    if (didMove) {
-      e.currentTarget.releasePointerCapture?.(st.pointerId);
-    }
-    dragRef.current.active = false;
-    if (didMove) {
-      window.setTimeout(() => {
-        dragRef.current.moved = false;
-      }, 0);
+    if (state.moved) {
+      el.scrollLeft = state.startScrollLeft - dx;
     }
   };
 
-  const handleColumnClick = (idx: number) => {
-    if (dragRef.current.moved) {
-      dragRef.current.moved = false;
-      return;
-    }
-    suppressExternalScrollRef.current = true;
-    setScrollDayDate(null);
-    const targetYmd = visibleHours[idx]?.time.slice(0, 10);
-    if (targetYmd) {
-      lastHandledFocusedDateRef.current = targetYmd;
-      setPrevFocusedDateProp(targetYmd);
-      onFocusDate?.(targetYmd);
-    }
-    atmosUiSfx.playScrubTick(idx / Math.max(1, count - 1));
-    notifySelectHour(idx);
-  };
-
-  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "ArrowRight") {
-      e.preventDefault();
-      jumpToHour(clampedSelected + 1, true);
-    } else if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      jumpToHour(clampedSelected - 1, true);
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      jumpToHour(0, true);
-    } else if (e.key === "End") {
-      e.preventDefault();
-      jumpToHour(count - 1, true);
+  const handlePointerUpOrCancel = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragRef.current.pointerId === e.pointerId) {
+      dragRef.current.active = false;
     }
   };
 
-  if (count < 2) return null;
+  if (count === 0) {
+    return null;
+  }
 
-  const inspected = visibleHours[inspectedIdx];
-  const inspectedSplit =
-    precipSplits[inspectedIdx] ?? computeHourlyStripPrecipSplit(inspected);
-  const inspectedSem = semanticsList[inspectedIdx] ?? resolveHourlyDisplaySemantics(inspected);
-  const inspectedPhaseVis = getPrecipPhaseVisual(
-    inspectedSem.isWetActive ? inspectedSem.iconPhase : inspectedSem.potentialPhase,
-    inspected.precipType
-  );
-  const stabMeta = stabilityLabelTr(inspected.stabilityGrade);
-  const inspectedEffectiveSnowProbPct = resolveHourlyEffectiveSnowProbPct(
-    inspected,
-    inspectedSplit.isWetActive
-  );
-  const inspectedSnowLineRelevant = isHourlySnowLineRelevantConsistent(
-    inspected,
-    inspectedSplit,
-    resolvedBaseElevationM
-  );
-  const inspectedStatusText = sanitizeForeignBursaLeakText(
-    inspectedSem.statusLabelTr,
+  const activePt = visibleHours[clampedSelected];
+  const activeSem = semanticsList[clampedSelected];
+  const activeSplit = precipSplits[clampedSelected];
+  const activeDateYmd = activePt.time.slice(0, 10);
+  const activeMatchedDay = dailyByDate.get(activeDateYmd);
+  const activeDayTitleTr = sanitizeForeignBursaLeakText(
+    activeMatchedDay?.dayName ?? activePt.dayLabel,
     locMeta.isBursa,
     locMeta.label
   );
 
-  const isPreviewingOther = hoverIdx !== null && hoverIdx !== clampedSelected;
+  const headerSubtitleText =
+    clampedSelected === 0
+      ? `Şimdi · ${activePt.hourLabel}${locMeta.label ? ` · ${locMeta.label}` : ""}`
+      : `${activeDayTitleTr} · ${activePt.hourLabel}${locMeta.label ? ` · ${locMeta.label}` : ""}`;
 
-  // Yatay kenarlara veya sol sabit Y-eksenine giren rozetlerin yarım kesilmesini önleyen opaklık fonksiyonu
-  const computePillEdgeOpacity = (centerPx: number): number => {
-    const leftGuard = scrollMetrics.scrollLeft + 42;
-    const rightGuard = scrollMetrics.scrollLeft + scrollMetrics.viewportWidth - 34;
-    if (centerPx < leftGuard - 18 || centerPx > rightGuard + 18) return 0;
-    if (centerPx < leftGuard) return Math.max(0, (centerPx - (leftGuard - 18)) / 18);
-    if (centerPx > rightGuard) return Math.max(0, (rightGuard + 18 - centerPx) / 18);
-    return 1;
-  };
+  const canScrollLeft = scrollMetrics.scrollLeft > 6;
+  const canScrollRight =
+    totalW - (scrollMetrics.scrollLeft + scrollMetrics.viewportWidth) > 6;
 
-  const curveTopUnitLabel =
-    lens === "wind"
-      ? unit === "imperial"
-        ? "mph"
-        : "km/s"
-      : lens === "convective"
-        ? "J/kg"
-        : unit === "imperial"
-          ? "°F"
-          : "°C";
+  // Tema-duyarlı şeffaf CSS mask-image kenar yumuşatması (gündüz/gece 0 koyu blok kalıntısı)
+  const maskGradient =
+    canScrollLeft && canScrollRight
+      ? "linear-gradient(to right, transparent 0px, #000 24px, #000 calc(100% - 24px), transparent 100%)"
+      : canScrollRight
+        ? "linear-gradient(to right, #000 0px, #000 calc(100% - 24px), transparent 100%)"
+        : canScrollLeft
+          ? "linear-gradient(to right, transparent 0px, #000 24px, #000 100%)"
+          : undefined;
 
-  const band6AxisLabel =
-    lens === "snow"
-      ? unit === "imperial"
-        ? "in"
-        : "cm"
-      : lens === "wind"
-        ? unit === "imperial"
-          ? "inHg"
-          : "hPa"
-        : lens === "convective"
-          ? "⚡%"
-          : unit === "imperial"
-            ? "in"
-            : "mm";
+  const scrollerMaskStyle: CSSProperties | undefined = maskGradient
+    ? {
+        maskImage: maskGradient,
+        WebkitMaskImage: maskGradient
+      }
+    : undefined;
 
-  const windStripUnitLabel = unit === "imperial" ? "mph" : "km/s";
+  const activeIsNight =
+    activePt.solarElevationDeg !== undefined
+      ? activePt.solarElevationDeg <= -0.8
+      : activePt.daylight !== undefined
+        ? activePt.daylight <= 0.05
+        : false;
+
+  const activeConditionClean = sanitizeForeignBursaLeakText(
+    activeSem.isWetActive
+      ? activeSem.precipIntensity.fullLabelTr || activeSem.statusLabelTr
+      : activeSem.isProbabilisticGhost
+        ? activeSem.statusLabelTr.split(" · ")[0] || activeSem.statusLabelTr
+        : activeSem.statusLabelTr,
+    locMeta.isBursa,
+    locMeta.label
+  );
+
+  const activePopPct = Math.max(0, Math.min(100, Math.round(activePt.precipProbability ?? 0)));
+  const activePrecipSummary = activeSem.isWetActive
+    ? `${activeSem.precipIntensity.fullLabelTr || activeConditionClean} · ${formatSelectedHourlyRate(
+        activePt,
+        activeSem,
+        activeSplit,
+        unit
+      )}`
+    : activePopPct >= 15
+      ? `Yağış Yok · İhtimal %${activePopPct}`
+      : "Yağış Yok";
+
+  const activeGroundSnowActive =
+    activeSem.isWetActive && activeSplit.groundSnowCm >= 0.1;
+  const activeLightningRiskPct = Math.round(activePt.lightningProbPct ?? 0);
+  const showActiveLightningBadge = !activeGroundSnowActive && activeLightningRiskPct >= 35;
+
+  const activeHorizonTab: 24 | 48 | 168 =
+    effectiveHorizon <= 24 ? 24 : effectiveHorizon <= 48 ? 48 : 168;
+
+  const selectedCenterX = clampedSelected * HOURLY_COL_W + HOURLY_COL_W / 2;
+  const selectedCurveY = curveGeometry.ys[clampedSelected] ?? (HOURLY_CURVE_TOP + HOURLY_CURVE_BOT) / 2;
 
   return (
-    <div ref={rootRef} className="surface-panel p-4 sm:p-6 space-y-4">
-      {/* 1. ÜST RASATHANE BAŞLIĞI + 7G/10G ANAHTARI + 5'Lİ MERCEK SEÇİCİ */}
+    <div
+      ref={rootRef}
+      data-testid="unified-hourly-forecast"
+      className="surface-panel p-4 sm:p-5 space-y-4"
+    >
+      {/* Üst Başlık ve Yalın Kontroller */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-display text-base sm:text-lg font-semibold tracking-tight text-ink-primary">
-              Saatlik Sinoptik Meteogram
-            </h2>
-            <span className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] tracking-wider text-ink-secondary tabular">
-              {count} SAAT · 8-ŞERİTLİ RASATHANE AKIŞI
-            </span>
-            {locMeta.label && (
-              <span className="inline-flex items-center gap-1 rounded-md border border-sky-400/25 bg-sky-400/10 px-2 py-0.5 font-mono text-[10px] text-sky-200 tabular">
-                <MapPin className="h-2.5 w-2.5 text-sky-300" />
-                <span>{locMeta.label}</span>
-              </span>
-            )}
-          </div>
-          <p className="mt-0.5 text-xs text-ink-muted">
-            {showExtended
-              ? `${locMeta.label ? `${locMeta.label} · ` : ""}10 günlük (240s) birleşik EMOS kesinlik + sinoptik AI/Ensemble saatlik akış`
-              : `${locMeta.label ? `${locMeta.label} için k` : "K"}aydırarak saatlik cephe, yağış, kar tutması ve oraj geçişlerini incele; saate tıklayarak 3D sahneyi kilitle`}
+        <div className="min-w-0">
+          <h2 className="font-display text-base sm:text-lg font-semibold tracking-tight text-ink-primary">
+            Saatlik Hava Durumu
+          </h2>
+          <p className="font-mono text-xs text-ink-secondary tabular truncate">
+            {headerSubtitleText}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Ufuk Seçici: 24 Saat / 48 Saat / 7 Gün */}
+          <div
+            role="tablist"
+            aria-label="Saatlik tahmin süresi"
+            className="inline-flex items-center rounded-xl border border-white/10 bg-white/[0.03] p-0.5 text-xs"
+          >
+            {HORIZON_TABS.map((tab) => {
+              const isTabActive = activeHorizonTab === tab.hours;
+              return (
+                <button
+                  key={tab.hours}
+                  type="button"
+                  role="tab"
+                  aria-selected={isTabActive}
+                  onClick={() => handleHorizonTabClick(tab.hours)}
+                  className={`rounded-lg px-2.5 py-1 font-medium transition-colors tabular ${
+                    isTabActive
+                      ? "bg-[var(--atmos-accent)]/20 text-ink-primary shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+                      : "text-ink-secondary hover:text-ink-primary"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Kompakt Oynat / Duraklat Düğmesi */}
+          <button
+            type="button"
+            onClick={handleTogglePlay}
+            aria-pressed={playing}
+            aria-label={playing ? "Saatlik oynatmayı duraklat" : "Saatlik tahmini oynat"}
+            className={`atmos-btn inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium tabular ${
+              playing
+                ? "border-[var(--atmos-accent)]/50 bg-[var(--atmos-accent)]/20 text-ink-primary"
+                : "border-white/12 bg-white/[0.04] text-ink-primary hover:bg-white/[0.08]"
+            }`}
+          >
+            {playing ? (
+              <Pause className="h-3.5 w-3.5 text-[var(--atmos-accent)]" />
+            ) : (
+              <Play className="h-3.5 w-3.5 text-[var(--atmos-accent)]" />
+            )}
+            <span>{playing ? "Duraklat" : "Oynat"}</span>
+          </button>
+
+          {/* Şimdi'ye Dön Düğmesi (yalnızca seçili saat > 0 iken görünür) */}
           {clampedSelected > 0 && (
             <button
               type="button"
-              onClick={() => jumpToHour(0, true)}
-              className="atmos-btn inline-flex items-center gap-1.5 rounded-xl border border-[rgba(var(--atmos-accent-rgb),0.38)] bg-[rgba(var(--atmos-accent-rgb),0.12)] px-2.5 py-1.5 font-mono text-xs font-medium text-[var(--atmos-accent)]"
+              onClick={handleResetToNow}
+              className="atmos-btn inline-flex items-center gap-1.5 rounded-xl border border-[var(--atmos-accent)]/35 bg-[var(--atmos-accent)]/12 px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:bg-[var(--atmos-accent)]/20"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Şimdi</span>
+              <RotateCcw className="h-3.5 w-3.5 text-[var(--atmos-accent)]" />
+              <span>Şimdi&apos;ye dön</span>
             </button>
           )}
 
-          {hasExtendedHours && (
-            <div
-              role="group"
-              aria-label="Saatlik tahmin ufku"
-              className="inline-flex rounded-xl border border-white/[0.08] bg-obsidian-950/75 p-1 font-mono text-xs"
+          {/* Masaüstü Sol / Sağ Kaydırma Okları */}
+          <div className="hidden sm:inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => scrollByColumns(-6)}
+              disabled={!canScrollLeft}
+              aria-label="Önceki saatlere kaydır"
+              className="atmos-btn flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-ink-secondary hover:text-ink-primary disabled:opacity-35 disabled:pointer-events-none"
             >
-              <button
-                type="button"
-                aria-pressed={!showExtended}
-                onClick={() => {
-                  atmosUiSfx.playNavTick();
-                  setExtendedHorizon(false);
-                  if (selectedIndex >= 168) notifySelectHour(167);
-                }}
-                className={`rounded-lg px-2 py-1 text-[11px] font-medium transition-all ${
-                  !showExtended
-                    ? "bg-white/[0.12] text-white"
-                    : "text-ink-muted hover:text-ink-primary"
-                }`}
-              >
-                7G (168s)
-              </button>
-              <button
-                type="button"
-                aria-pressed={showExtended}
-                onClick={() => {
-                  atmosUiSfx.playNavTick();
-                  setExtendedHorizon(true);
-                }}
-                className={`rounded-lg px-2 py-1 text-[11px] font-medium transition-all ${
-                  showExtended
-                    ? "bg-signal-sky/20 text-sky-100"
-                    : "text-ink-muted hover:text-ink-primary"
-                }`}
-              >
-                10G ({fullHourly.length}s)
-              </button>
-            </div>
-          )}
-
-          <div
-            role="tablist"
-            aria-label="Saatlik meteogram görünüm merceği"
-            className="no-scrollbar flex max-w-full overflow-x-auto rounded-xl border border-white/[0.08] bg-obsidian-950/75 p-1"
-          >
-            {LENS_OPTIONS.map((opt, idx) => {
-              const active = lens === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  tabIndex={active ? 0 : -1}
-                  onKeyDown={(e) => {
-                    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-                    e.preventDefault();
-                    const nextIdx =
-                      e.key === "ArrowRight"
-                        ? (idx + 1) % LENS_OPTIONS.length
-                        : (idx - 1 + LENS_OPTIONS.length) % LENS_OPTIONS.length;
-                    atmosUiSfx.playNavTick();
-                    setLens(LENS_OPTIONS[nextIdx].key);
-                    const tabs =
-                      e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
-                        '[role="tab"]'
-                      );
-                    tabs?.[nextIdx]?.focus();
-                  }}
-                  onClick={() => {
-                    atmosUiSfx.playNavTick();
-                    setLens(opt.key);
-                  }}
-                  className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium transition-all ${
-                    active
-                      ? "border border-[rgba(var(--atmos-rim-rgb),0.28)] bg-white/[0.11] text-white shadow-[0_0_14px_-6px_rgba(var(--atmos-accent-rgb),0.55)]"
-                      : "border border-transparent text-ink-secondary hover:text-ink-primary"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* 2. MİKRO-FAZ İMZALI GÜN ATLAMA RAYI + KAYDIRMA OKLARI */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="relative flex-1 min-w-0">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-[#0b101d] to-transparent"
-          />
-          <div
-            ref={dayRailRef}
-            className="no-scrollbar flex items-stretch gap-1.5 overflow-x-auto py-0.5 pr-5"
-          >
-            {dayGroups.map((g, dIdx) => {
-              const isDayActive = activeDayDate === g.date;
-              const isDryGroup = g.precipSumMm < 0.08 && g.snowAirSumCm < 0.1;
-              const safeGroupCode =
-                isDryGroup &&
-                g.dominantCode >= 51 &&
-                !(g.dominantCode >= 95 && g.maxLightningProbPct >= 48)
-                  ? g.maxPopPct >= 35
-                    ? 3
-                    : 2
-                  : g.dominantCode;
-              return (
-                <button
-                  key={g.date}
-                  ref={(el) => {
-                    if (el) dayButtonRefs.current.set(g.date, el);
-                    else dayButtonRefs.current.delete(g.date);
-                  }}
-                  type="button"
-                  onClick={() => {
-                    lastHandledFocusedDateRef.current = g.date;
-                    setPrevFocusedDateProp(g.date);
-                    onFocusDate?.(g.date);
-                    jumpToHour(g.startIndex, true);
-                  }}
-                  className={`atmos-btn group flex min-w-[122px] shrink-0 flex-col justify-between rounded-xl border px-3 py-1.5 text-left transition-all tabular ${
-                    isDayActive
-                      ? "border-[rgba(var(--atmos-rim-rgb),0.38)] bg-white/[0.09] text-ink-primary shadow-[0_0_18px_-8px_rgba(var(--atmos-accent-rgb),0.6)]"
-                      : "border-white/[0.07] bg-obsidian-950/55 text-ink-secondary hover:border-white/15 hover:text-ink-primary"
-                  }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <AnimatedWeatherIcon
-                      code={safeGroupCode}
-                      precipPhase={isDryGroup ? "none" : g.dominantPhase}
-                      intensityMm={isDryGroup ? 0 : g.precipSumMm / Math.max(1, g.hourCount)}
-                      phaseSeed={dIdx * 11 + 3}
-                      className="h-4 w-4 shrink-0"
-                    />
-                    <div className="min-w-0 flex-1 leading-tight">
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="text-xs font-semibold truncate">{g.dayName}</span>
-                        <span className="font-mono text-[10px] text-ink-muted shrink-0">
-                          {g.shortDate}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 flex items-center gap-1 font-mono text-[10px]">
-                        <span className="text-ink-muted">
-                          {formatTemperature(g.tempMin, unit)}
-                        </span>
-                        <span className="text-white/25">/</span>
-                        <span className="font-medium text-ink-primary">
-                          {formatTemperature(g.tempMax, unit)}
-                        </span>
-                        {!isDryGroup && g.snowAirSumCm >= 0.2 ? (
-                          <span className="text-sky-200">
-                            · ❄{formatSnowDepth(g.snowAirSumCm, unit)}
-                          </span>
-                        ) : g.maxPopPct >= 20 ? (
-                          <span className="text-[var(--atmos-accent)]">
-                            · %{g.maxPopPct}
-                          </span>
-                        ) : null}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 24-Saatlik Mikro-Faz İmza Çubuğu */}
-                  <div
-                    aria-hidden="true"
-                    className="mt-1.5 flex h-[3px] w-full overflow-hidden rounded-full bg-white/[0.04] gap-[1px]"
-                  >
-                    {g.microSlots.map((slot, sIdx) => (
-                      <span
-                        key={sIdx}
-                        className={`h-full flex-1 ${microSlotColor(slot)}`}
-                      />
-                    ))}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="hidden sm:flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={() => scrollByHours(-8)}
-            aria-label="8 saat geri kaydır"
-            className="atmos-btn flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-obsidian-950/65 text-ink-secondary hover:text-ink-primary"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => scrollByHours(8)}
-            aria-label="8 saat ileri kaydır"
-            className="atmos-btn flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-obsidian-950/65 text-ink-secondary hover:text-ink-primary"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* 3. 6'LI MİKRO-ENSTRÜMAN SEÇİLİ SAAT KOKPİTİ */}
-      <div className="rounded-2xl border border-white/[0.08] bg-obsidian-950/70 p-3 space-y-2.5 tabular">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
-          <div className="flex flex-wrap items-center gap-2.5">
-            {isPreviewingOther ? (
-              <span className="inline-flex items-center gap-1 rounded-md border border-dashed border-sky-300/55 bg-sky-400/10 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-200">
-                ÖNİZLEME · Sabitlemek İçin Tıkla
-              </span>
-            ) : clampedSelected > 0 ? (
-              <span className="inline-flex items-center gap-1 rounded-md border border-[rgba(var(--atmos-accent-rgb),0.48)] bg-[rgba(var(--atmos-accent-rgb),0.18)] px-2 py-0.5 font-mono text-[10px] font-semibold text-white">
-                <Lock className="h-2.5 w-2.5 text-[var(--atmos-accent)]" />
-                <span>SAHNE KİLİTLİ (+{clampedSelected}s)</span>
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-signal-emerald/35 bg-signal-emerald/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-signal-emerald">
-                <span className="h-1.5 w-1.5 rounded-full bg-signal-emerald animate-pulse" />
-                <span>CANLI ŞİMDİ</span>
-              </span>
-            )}
-
-            <AnimatedWeatherIcon
-              code={inspectedSem.effectiveCode}
-              isNight={inspected.solarElevationDeg < -3}
-              precipPhase={inspectedSem.iconPhase}
-              intensityMm={inspectedSplit.isWetActive ? inspected.precipitation : 0}
-              windSpeedKmh={inspected.windSpeed}
-              phaseSeed={inspectedIdx}
-              className="h-6 w-6 shrink-0"
-            />
-            <span className="font-mono text-xs sm:text-sm font-semibold text-white">
-              {inspectedIdx === 0
-                ? `Şimdi (${inspected.hourLabel})`
-                : `${inspected.dayLabel} · ${inspected.hourLabel}`}
-            </span>
-            <span className="text-xs sm:text-sm font-medium text-ink-primary">
-              {inspectedStatusText}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
-            {inspected.stabilityGrade && (
-              <span
-                title="Ardışık model koşuları (dProg/dt) arasındaki sinoptik tutarlılık derecesi"
-                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${stabMeta.cls}`}
-              >
-                <ShieldCheck className="h-2.5 w-2.5" />
-                <span>{stabMeta.text}</span>
-              </span>
-            )}
-            <span className="hidden md:inline text-ink-muted">
-              {lens === "synoptic"
-                ? `Eğri: ${unit === "imperial" ? "Yüzey (6.5ft) Sıcaklık" : "2m Sıcaklık"} + P10–P90 Olasılık Tüneli`
-                : lens === "snow"
-                  ? "Kesikli: Islak Hazne Tw · Alt: Havada vs. Zeminde Kar"
-                  : lens === "thermo"
-                    ? "Kesikli: Hissedilen · Alt: Tw & Bağıl Nem"
-                    : lens === "wind"
-                      ? "Zarf: P90 Hamle · Alt: MSL Basınç"
-                      : "Eğri: CAPE (J/kg) · Alt: Şimşek & LPI"}
-            </span>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6 font-mono text-xs">
-          {/* Pod 1: 2m / Yüzey (6.5ft) Sıcaklık & P10-P90 */}
-          <div className="rounded-xl border border-white/[0.06] bg-white/[0.025] px-2.5 py-2">
-            <div className="flex items-center justify-between text-[10px] text-ink-muted">
-              <span>{unit === "imperial" ? "Yüzey (6.5ft) Sıcaklık" : "2m Sıcaklık"}</span>
-              <Thermometer className="h-3 w-3 text-[var(--atmos-accent)]" />
-            </div>
-            <p className="mt-0.5 text-sm font-bold text-white">
-              {hoverIdx !== null ? (
-                <span>{formatTemperature(inspected.temperature, unit)}</span>
-              ) : (
-                <AnimatedNumber value={formatTemperature(inspected.temperature, unit)} />
-              )}
-              {inspected.tempP10 !== undefined && inspected.tempP90 !== undefined && (
-                <span className="ml-1 text-[10px] font-normal text-sky-200/80">
-                  [{formatTemperature(inspected.tempP10, unit)}..
-                  {formatTemperature(inspected.tempP90, unit)}]
-                </span>
-              )}
-            </p>
-          </div>
-
-          {/* Pod 2: Hissedilen & Islak Hazne Tw */}
-          <div className="rounded-xl border border-white/[0.06] bg-white/[0.025] px-2.5 py-2">
-            <div className="flex items-center justify-between text-[10px] text-ink-muted">
-              <span>Hissedilen & Tw</span>
-              <span className="text-ink-secondary">%{inspected.humidity}</span>
-            </div>
-            <p className="mt-0.5 text-xs font-semibold text-ink-primary">
-              {formatTemperature(inspected.apparentTemperature, unit)}
-              {inspected.wetBulbC !== undefined && (
-                <span className="text-sky-200">
-                  {" "}
-                  · Tw {formatTemperature(inspected.wetBulbC, unit, { decimals: 1, showUnit: true })}
-                </span>
-              )}
-            </p>
-          </div>
-
-          {/* Pod 3: SLR-Tutarlı Yağmur / Kar SWE & Model Uzlaşısı */}
-          <div className="rounded-xl border border-white/[0.06] bg-white/[0.025] px-2.5 py-2">
-            <div className="flex items-center justify-between text-[10px] text-ink-muted">
-              <span>Yağış & Uzlaşı</span>
-              <Droplets className="h-3 w-3 text-sky-300" />
-            </div>
-            <p className={`mt-0.5 text-xs font-semibold ${inspectedPhaseVis.badgeTextClass}`}>
-              %{inspected.precipProbability} ·{" "}
-              {formatPrecip(inspectedSplit.isWetActive ? inspected.precipitation : 0, unit)}
-              {inspected.precipConsensus.totalModels > 0 && (
-                <span className="ml-1 text-[10px] font-normal text-ink-muted">
-                  ({inspected.precipConsensus.agreeingModels}/
-                  {inspected.precipConsensus.totalModels})
-                </span>
-              )}
-            </p>
-            {inspectedSplit.isWetActive && inspectedSplit.snowSweMm > 0 && (
-              <p className="mt-0.5 text-[10px] text-sky-200/90 truncate">
-                {inspectedSplit.liquidRainMm > 0
-                  ? `Yğm ${formatPrecip(inspectedSplit.liquidRainMm, unit)} · Kar SWE ${formatPrecip(inspectedSplit.snowSweMm, unit)}`
-                  : `Kar SWE ${formatPrecip(inspectedSplit.snowSweMm, unit)} · SLR ${Math.round(inspectedSplit.effectiveSlr * 10) / 10}:1`}
-              </p>
-            )}
-          </div>
-
-          {/* Pod 4: Havada/Zeminde Saatlik Kar & Fiziksel Kar Sınırı Kapısı */}
-          <div className="rounded-xl border border-white/[0.06] bg-white/[0.025] px-2.5 py-2">
-            <div className="flex items-center justify-between text-[10px] text-ink-muted">
-              <span>Kar & Sınır</span>
-              <Snowflake className="h-3 w-3 text-sky-200" />
-            </div>
-            {inspectedSplit.isWetActive &&
-            (inspectedSplit.airSnowCm > 0 || inspectedSplit.groundSnowCm > 0) ? (
-              <>
-                <p className="mt-0.5 text-xs font-semibold text-white">
-                  Saatlik: H {formatSnowDepth(inspectedSplit.airSnowCm, unit, { showUnit: false })} · Y{" "}
-                  {formatSnowDepth(inspectedSplit.groundSnowCm, unit)}
-                </p>
-                {inspectedSnowLineRelevant && (
-                  <p className="mt-0.5 text-[10px] text-sky-200/90 truncate">
-                    Kar Sınırı: {formatElevation(inspected.snowLineElevationM, unit)}
-                  </p>
-                )}
-              </>
-            ) : inspectedEffectiveSnowProbPct >= 15 ? (
-              <p className="mt-0.5 text-xs font-semibold text-sky-200">
-                Saatlik: %{inspectedEffectiveSnowProbPct} · {formatSnowDepth(0, unit)}
-              </p>
-            ) : (inspected.snowpackDepthCm ?? 0) >= 0.2 ? (
-              <p className="mt-0.5 text-xs font-semibold text-sky-100">
-                Örtü: {formatSnowDepth(inspected.snowpackDepthCm, unit)}
-              </p>
-            ) : inspectedSnowLineRelevant ? (
-              <p className="mt-0.5 text-xs font-semibold text-sky-200">
-                Kar Sınırı: {formatElevation(inspected.snowLineElevationM, unit)}
-              </p>
-            ) : inspected.icingRisk === "black_ice" || inspected.icingRisk === "high" ? (
-              <p className="mt-0.5 text-xs font-semibold text-rose-200">
-                Gizli Buzlanma / Don Riski
-              </p>
-            ) : inspected.temperature <= 0.5 ? (
-              <p className="mt-0.5 text-xs font-medium text-ink-secondary">
-                Yağışsız Kuru Soğuk
-              </p>
-            ) : (
-              <p className="mt-0.5 text-xs font-medium text-ink-muted">
-                Kar / Don Riski Yok
-              </p>
-            )}
-          </div>
-
-          {/* Pod 5: Rüzgar & Hamle */}
-          <div className="rounded-xl border border-white/[0.06] bg-white/[0.025] px-2.5 py-2">
-            <div className="flex items-center justify-between text-[10px] text-ink-muted">
-              <span>Rüzgar & Hamle</span>
-              <Wind className="h-3 w-3 text-signal-sky" />
-            </div>
-            <p className="mt-0.5 text-xs font-semibold text-ink-primary">
-              {windDirectionToCompass(inspected.windDirection)}{" "}
-              {formatWindSpeed(inspected.windSpeed, unit)}
-              {inspected.windGusts >= inspected.windSpeed + 7 && (
-                <span className="ml-1 text-[10px] text-amber-200">
-                  (G {formatWindSpeed(inspected.windGusts, unit, { showUnit: false })})
-                </span>
-              )}
-            </p>
-          </div>
-
-          {/* Pod 6: Basınç & Elektriksel / CAPE */}
-          <div className="rounded-xl border border-white/[0.06] bg-white/[0.025] px-2.5 py-2">
-            <div className="flex items-center justify-between text-[10px] text-ink-muted">
-              <span>Basınç & Oraj</span>
-              {(inspected.lightningProbPct ?? 0) >= 20 ? (
-                <Zap className="h-3 w-3 text-signal-amber" />
-              ) : (
-                <Gauge className="h-3 w-3 text-ink-muted" />
-              )}
-            </div>
-            <p className="mt-0.5 text-xs font-semibold text-ink-primary">
-              {formatPressure(inspected.pressure, unit)}
-              {(inspected.lightningProbPct ?? 0) >= 15 ? (
-                <span className="ml-1 text-amber-200">
-                  · ⚡%{inspected.lightningProbPct}
-                </span>
-              ) : inspected.cape !== null && inspected.cape >= 80 ? (
-                <span className="ml-1 text-[10px] text-ink-muted">
-                  · {inspected.cape}J
-                </span>
-              ) : null}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* 4. 8-ŞERİTLİ SİNOPTİK METEOGRAM TUVALİ + SABİT SOL Y-EKSENİ CETVELİ */}
-      <div className="relative rounded-2xl border border-white/[0.08] bg-[#060a13]/92 overflow-hidden">
-        {/* SABİT SOL Y-EKSENİ CETVELİ (Kaydırmadan bağımsız referans dereceleri) */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 left-0 z-30 w-12 bg-gradient-to-r from-[#060a13] via-[#060a13]/92 to-transparent"
-        >
-          <span className="absolute left-2 top-[96px] font-mono text-[8px] tracking-wider text-slate-500">
-            {curveTopUnitLabel}
-          </span>
-          {geometry.ticks.map((tk) => (
-            <span
-              key={`ytick-${tk.value}`}
-              style={{ top: `${tk.y}px` }}
-              className={`absolute left-2 -translate-y-1/2 font-mono text-[9px] tabular ${
-                tk.isZero
-                  ? "font-semibold text-sky-300"
-                  : "text-slate-400/80"
-              }`}
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollByColumns(6)}
+              disabled={!canScrollRight}
+              aria-label="Sonraki saatlere kaydır"
+              className="atmos-btn flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-ink-secondary hover:text-ink-primary disabled:opacity-35 disabled:pointer-events-none"
             >
-              {tk.label}
-            </span>
-          ))}
-          <span className="absolute left-2 top-[232px] font-mono text-[8px] tracking-wider text-slate-500">
-            {band6AxisLabel}
-          </span>
-          <span className="absolute left-2 bottom-3 font-mono text-[8px] tracking-wider text-slate-500">
-            {windStripUnitLabel}
-          </span>
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
         </div>
+      </div>
 
-        {/* Sağ Kenar Optik Yumuşatma Maskesi */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 right-0 z-20 w-7 bg-gradient-to-l from-[#060a13] to-transparent"
-        />
-
+      {/* Saatlik Sütun Kartları & Pürüzsüz Sıcaklık Eğrisi (Sıfır Çakışma Mimarisi) */}
+      <div className="relative" style={scrollerMaskStyle}>
         <div
           ref={scrollerRef}
+          role="listbox"
           tabIndex={0}
-          role="region"
-          aria-label="Saatlik etkileşimli hava durumu meteogram şeridi"
+          aria-label="Saatlik hava durumu zaman çizelgesi"
           onScroll={handleScroll}
           onKeyDown={handleKeyDown}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
-          onPointerLeave={(e) => {
-            if (e.pointerType === "mouse") {
-              setHoverIdx((prev) => (prev === null ? prev : null));
-            }
-          }}
-          onMouseLeave={() => setHoverIdx((prev) => (prev === null ? prev : null))}
-          className="no-scrollbar relative overflow-x-auto overflow-y-hidden pl-4 cursor-grab active:cursor-grabbing select-none focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--atmos-accent)]"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUpOrCancel}
+          onPointerCancel={handlePointerUpOrCancel}
+          className="overflow-x-auto overscroll-x-contain select-none focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--atmos-accent)]/50 rounded-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden cursor-grab active:cursor-grabbing"
         >
           <div
             className="relative"
-            style={{ width: `${totalW}px`, height: `${STAGE_H}px` }}
+            style={{
+              width: `${totalW}px`,
+              height: `${HOURLY_STAGE_H}px`
+            }}
           >
-            {/* KATMAN A (SVG): Gökyüzü Kuşağı, İzotermler, Konturlu P10–P90 Tüneli, Eğriler ve P50+P90/Hayalet Hyetograf */}
+            {/* Ayrı Dikey Kanalda (136px..196px) Pürüzsüz Sıcaklık Eğrisi — Yazı ve İkonlarla Sıfır Çakışma */}
             <svg
               width={totalW}
-              height={STAGE_H}
-              viewBox={`0 0 ${totalW} ${STAGE_H}`}
-              className="pointer-events-none absolute inset-0 block"
+              height={HOURLY_STAGE_H}
+              viewBox={`0 0 ${totalW} ${HOURLY_STAGE_H}`}
               aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-10"
             >
               <defs>
-                <linearGradient id="meteogramShroudGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-                  <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.28" />
-                  <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.08" />
-                </linearGradient>
-                <linearGradient id="meteogramUnderGlow" x1="0%" y1="0%" x2="0%" y2="100%">
+                <linearGradient id="atmosHourlyTempArea" x1="0%" y1="0%" x2="0%" y2="100%">
                   <stop
                     offset="0%"
                     stopColor="var(--atmos-accent)"
-                    stopOpacity="0.15"
+                    stopOpacity="0.24"
                   />
                   <stop
                     offset="100%"
                     stopColor="var(--atmos-accent)"
-                    stopOpacity="0"
+                    stopOpacity="0.0"
                   />
                 </linearGradient>
               </defs>
 
-              {/* Şerit 1 (y=0..6px): Gökyüzü Işık Kuşağı + Saat Meridyenleri */}
-              {visibleIndices.map((i) => {
-                const h = visibleHours[i];
-                const xLeft = i * COL_W;
-                const isMidnight = i > 0 && h.hourLabel === "00:00";
-                const isSelected = i === clampedSelected;
-                const isHovered = i === hoverIdx;
-                return (
-                  <g key={`col-bg-${h.time}`}>
-                    <rect
-                      x={xLeft}
-                      y={0}
-                      width={COL_W}
-                      height={6}
-                      fill={skyBandColor(h.solarElevationDeg)}
-                    />
-                    {(isSelected || isHovered) && (
-                      <rect
-                        x={xLeft + 1}
-                        y={6}
-                        width={COL_W - 2}
-                        height={STAGE_H - 6}
-                        fill={
-                          isSelected
-                            ? "rgba(var(--atmos-accent-rgb), 0.09)"
-                            : "rgba(255, 255, 255, 0.032)"
-                        }
-                      />
-                    )}
-                    <line
-                      x1={xLeft}
-                      y1={6}
-                      x2={xLeft}
-                      y2={STAGE_H}
-                      stroke={
-                        isMidnight
-                          ? "rgba(125, 211, 252, 0.28)"
-                          : "rgba(255, 255, 255, 0.038)"
-                      }
-                      strokeWidth={isMidnight ? 1.25 : 1}
-                      strokeDasharray={isMidnight ? undefined : "2 4"}
-                    />
-                  </g>
-                );
-              })}
-
-              {/* 8-Şerit Katman Ayırıcı Yatay Çizgiler */}
-              <line x1={0} y1={53} x2={totalW} y2={53} stroke="rgba(255, 255, 255, 0.06)" />
-              <line x1={0} y1={220} x2={totalW} y2={220} stroke="rgba(255, 255, 255, 0.05)" />
-              <line
-                x1={0}
-                y1={HYETO_BASE_Y}
-                x2={totalW}
-                y2={HYETO_BASE_Y}
-                stroke="rgba(255, 255, 255, 0.085)"
-              />
-              <line x1={0} y1={322} x2={totalW} y2={322} stroke="rgba(255, 255, 255, 0.06)" />
-
-              {/* Adaptif Y-Ekseni Yatay Kılavuz Çizgileri */}
-              {geometry.ticks.map((tk) => (
+              {curveGeometry.zeroTempY !== null && (
                 <line
-                  key={`grid-y-${tk.value}`}
                   x1={0}
-                  y1={tk.y}
+                  y1={curveGeometry.zeroTempY}
                   x2={totalW}
-                  y2={tk.y}
-                  stroke={
-                    tk.isZero
-                      ? "rgba(125, 211, 252, 0.46)"
-                      : "rgba(255, 255, 255, 0.042)"
-                  }
-                  strokeWidth={tk.isZero ? 1.15 : 1}
-                  strokeDasharray={tk.isZero ? "4 4" : "2 6"}
-                />
-              ))}
-
-              {/* 0°C / 32°F Donma İzotermi (tick üstüne düşmemişse ayrıca çiz) */}
-              {geometry.zeroTempY !== null &&
-                !geometry.ticks.some((tk) => tk.isZero) && (
-                  <line
-                    x1={0}
-                    y1={geometry.zeroTempY}
-                    x2={totalW}
-                    y2={geometry.zeroTempY}
-                    stroke="rgba(125, 211, 252, 0.45)"
-                    strokeWidth={1.15}
-                    strokeDasharray="4 4"
-                  />
-                )}
-
-              {/* Astronomik Gün Doğumu / Gün Batımı Dikey Çizgileri */}
-              {solarMarkers.map((mk) => {
-                const mx = mk.fractionalIndex * COL_W + COL_W / 2;
-                const strokeCol =
-                  mk.kind === "sunrise"
-                    ? "rgba(251, 191, 36, 0.38)"
-                    : "rgba(249, 115, 22, 0.34)";
-                return (
-                  <line
-                    key={mk.id}
-                    x1={mx}
-                    y1={46}
-                    x2={mx}
-                    y2={HYETO_BASE_Y}
-                    stroke={strokeCol}
-                    strokeWidth={1}
-                    strokeDasharray="2 3"
-                  />
-                );
-              })}
-
-              {/* Otomatik Sinoptik Cephe & Kar Dönüşüm İşaret Çizgileri */}
-              {synopticEvents.map((ev) => {
-                const ex = ev.hourIndex * COL_W + COL_W / 2;
-                return (
-                  <line
-                    key={`ev-line-${ev.id}`}
-                    x1={ex}
-                    y1={46}
-                    x2={ex}
-                    y2={HYETO_BASE_Y}
-                    stroke={ev.lineStroke}
-                    strokeOpacity={0.35}
-                    strokeWidth={1.1}
-                    strokeDasharray="3 3"
-                  />
-                );
-              })}
-
-              {/* P10–P90 Olasılık Zarfı Dolgusu + Üst/Alt Kontur Çizgileri */}
-              {geometry.bandPath && (
-                <path d={geometry.bandPath} fill="url(#meteogramShroudGrad)" />
-              )}
-              {geometry.bandHighPath && (
-                <path
-                  d={geometry.bandHighPath}
-                  fill="none"
-                  stroke="#7dd3fc"
-                  strokeOpacity={0.42}
-                  strokeWidth={1}
-                  strokeDasharray="3 3"
-                />
-              )}
-              {geometry.bandLowPath && (
-                <path
-                  d={geometry.bandLowPath}
-                  fill="none"
-                  stroke="#7dd3fc"
-                  strokeOpacity={0.36}
-                  strokeWidth={1}
-                  strokeDasharray="3 3"
-                />
-              )}
-
-              {/* Ana Eğri Altı Hafif Işık Dolgusu */}
-              {geometry.primaryPath && (
-                <path
-                  d={`${geometry.primaryPath} L${totalW - COL_W / 2},${CURVE_BOT + 10} L${COL_W / 2},${CURVE_BOT + 10} Z`}
-                  fill="url(#meteogramUnderGlow)"
-                />
-              )}
-
-              {/* İkincil Kesikli Eğri (Tw, Hissedilen veya Rüzgar Hamlesi) */}
-              {geometry.secondaryPath && (
-                <path
-                  d={geometry.secondaryPath}
-                  fill="none"
-                  stroke={
-                    lens === "wind"
-                      ? "#f59e0b"
-                      : lens === "snow"
-                        ? "#38bdf8"
-                        : "var(--atmos-accent)"
-                  }
-                  strokeOpacity={0.82}
-                  strokeWidth={1.55}
+                  y2={curveGeometry.zeroTempY}
+                  stroke="rgba(186, 230, 253, 0.22)"
+                  strokeWidth="1"
                   strokeDasharray="4 4"
-                  strokeLinecap="round"
                 />
               )}
 
-              {/* Ana Sürekli Monoton Kübik Bezier Eğri */}
-              {geometry.primaryPath && (
+              {curveGeometry.areaPath && (
+                <path d={curveGeometry.areaPath} fill="url(#atmosHourlyTempArea)" />
+              )}
+
+              {curveGeometry.linePath && (
                 <path
-                  d={geometry.primaryPath}
+                  d={curveGeometry.linePath}
                   fill="none"
-                  stroke={
-                    lens === "wind"
-                      ? "var(--atmos-accent)"
-                      : lens === "convective"
-                        ? "#fbbf24"
-                        : "#f8fafc"
-                  }
-                  strokeWidth={2.45}
+                  stroke="var(--atmos-accent)"
+                  strokeWidth="2.4"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
               )}
 
-              {/* Şerit 7 (y=258..316px): SLR-Tabanlı P50 Yağmur/Kar SWE Bar + P90 Bıyık Çizgisi VEYA Kesikli Olasılık Hayalet Çerçevesi */}
-              {visibleIndices.map((i) => {
-                const h = visibleHours[i];
-                const split = precipSplits[i] ?? computeHourlyStripPrecipSplit(h);
-                const sem = semanticsList[i] ?? resolveHourlyDisplaySemantics(h);
-                const cx = i * COL_W + COL_W / 2;
-                const isFocus = i === clampedSelected || i === hoverIdx;
+              {/* Seçili saat dikey kılavuz çizgisi ve parlayan aktif düğüm */}
+              <line
+                x1={selectedCenterX}
+                y1={50}
+                x2={selectedCenterX}
+                y2={HOURLY_CURVE_FLOOR_Y}
+                stroke="var(--atmos-accent)"
+                strokeOpacity="0.32"
+                strokeWidth="1.2"
+                strokeDasharray="3 3"
+              />
 
-                // Mercek 5: Oraj & CAPE Şimşek Olasılık Barları
-                if (lens === "convective") {
-                  const ltP = h.lightningProbPct ?? 0;
-                  if (ltP < 10) return null;
-                  const ltBarH = Math.max(4, Math.round((ltP / 100) * HYETO_MAX_H));
-                  return (
-                    <rect
-                      key={`hyeto-lt-${h.time}`}
-                      x={cx - 11}
-                      y={HYETO_BASE_Y - ltBarH}
-                      width={22}
-                      height={ltBarH}
-                      rx={3.5}
-                      fill={
-                        h.isThundersnow
-                          ? "#38bdf8"
-                          : ltP >= 55
-                            ? "#fb7185"
-                            : isFocus
-                              ? "#fbbf24"
-                              : "rgba(251, 191, 36, 0.52)"
-                      }
-                    />
-                  );
-                }
-
-                // Mercek 2: Kar & Tutma (Havada vs Zeminde Çift Katmanlı Kar Barı — Kuru Saat Korumalı)
-                if (lens === "snow") {
-                  const airCm = split.isWetActive ? split.airSnowCm : 0;
-                  const gndCm = split.isWetActive ? split.groundSnowCm : 0;
-                  const sProb = resolveHourlyEffectiveSnowProbPct(h, split.isWetActive);
-                  if (airCm < 0.05 && sProb < 15) return null;
-
-                  if (airCm < 0.05) {
-                    const ghostH = Math.max(5, Math.round((sProb / 100) * HYETO_MAX_H * 0.55));
-                    return (
-                      <rect
-                        key={`hyeto-sghost-${h.time}`}
-                        x={cx - 11}
-                        y={HYETO_BASE_Y - ghostH}
-                        width={22}
-                        height={ghostH}
-                        rx={3.5}
-                        fill="rgba(125, 211, 252, 0.06)"
-                        stroke="rgba(125, 211, 252, 0.45)"
-                        strokeWidth={1}
-                        strokeDasharray="2.5 2.5"
-                      />
-                    );
-                  }
-
-                  const snowBarH = Math.max(
-                    5,
-                    Math.round(Math.min(1, Math.sqrt(airCm / 4.5)) * HYETO_MAX_H)
-                  );
-                  const gndBarH =
-                    gndCm >= 0.05
-                      ? Math.max(3, Math.round(snowBarH * Math.min(1, gndCm / airCm)))
-                      : 0;
-                  return (
-                    <g key={`hyeto-snow-${h.time}`}>
-                      <rect
-                        x={cx - 11}
-                        y={HYETO_BASE_Y - snowBarH}
-                        width={22}
-                        height={snowBarH}
-                        rx={3.5}
-                        fill={isFocus ? "rgba(125, 211, 252, 0.72)" : "rgba(56, 189, 248, 0.42)"}
-                      />
-                      {gndBarH > 0 && (
-                        <rect
-                          x={cx - 8}
-                          y={HYETO_BASE_Y - gndBarH}
-                          width={16}
-                          height={gndBarH}
-                          rx={2.5}
-                          fill="#f8fafc"
-                        />
-                      )}
-                    </g>
-                  );
-                }
-
-                // Standart Yağış Hyetografı:
-                // 1) Kuru ama olasılık >= %20 -> Kesikli Hayalet Olasılık Çerçevesi
-                if (!sem.isWetActive || !split.isWetActive) {
-                  if (!sem.isProbabilisticGhost) return null;
-                  const potVis = getPrecipPhaseVisual(sem.potentialPhase, h.precipType);
-                  const ghostH = Math.max(
-                    5,
-                    Math.round((h.precipProbability / 100) * HYETO_MAX_H * 0.52)
-                  );
-                  return (
-                    <rect
-                      key={`hyeto-ghost-${h.time}`}
-                      x={cx - 11}
-                      y={HYETO_BASE_Y - ghostH}
-                      width={22}
-                      height={ghostH}
-                      rx={3.5}
-                      fill={potVis.stroke}
-                      fillOpacity={isFocus ? 0.13 : 0.06}
-                      stroke={potVis.stroke}
-                      strokeOpacity={isFocus ? 0.72 : 0.45}
-                      strokeWidth={1.1}
-                      strokeDasharray="2.5 2.5"
-                    />
-                  );
-                }
-
-                // 2) Gerçek Aktif Yağış (`>= 0.05 mm`): SLR-Tabanlı Sıvı Yağmur + Kar SWE Barı + P90 Bıyık Çizgisi
-                const phaseVis = getPrecipPhaseVisual(sem.iconPhase, h.precipType);
-                const mmRatio = Math.min(1, Math.sqrt(Math.max(0, h.precipitation) / 9));
-                const barH = Math.max(5, Math.round(mmRatio * HYETO_MAX_H));
-                const p90Mm = h.precipConsensus.p90Mm ?? h.precipitation;
-                const p90Ratio = Math.min(1, Math.sqrt(Math.max(0, p90Mm) / 9));
-                const p90H = Math.round(p90Ratio * HYETO_MAX_H);
-                const showWhisker = p90Mm > h.precipitation + 0.25 && p90H > barH + 3;
-
-                const hasMixedRainAndSnow =
-                  split.liquidRainMm > 0 && split.snowSweMm > 0 && barH >= 5;
-                const sweTotal = split.liquidRainMm + split.snowSweMm;
-                const snowPartH = hasMixedRainAndSnow
-                  ? Math.max(2, Math.min(barH - 2, Math.round((split.snowSweMm / sweTotal) * barH)))
-                  : 0;
-                const rainPartH = hasMixedRainAndSnow ? Math.max(2, barH - snowPartH) : barH;
-
+              {visibleIndices.map((idx) => {
+                if (idx === clampedSelected) return null;
+                const y = curveGeometry.ys[idx];
+                if (y === undefined) return null;
                 return (
-                  <g
-                    key={`hyeto-wet-${h.time}`}
-                    data-rain-swe={split.liquidRainMm}
-                    data-snow-swe={split.snowSweMm}
-                  >
-                    {showWhisker && (
-                      <>
-                        <line
-                          x1={cx}
-                          y1={HYETO_BASE_Y - barH}
-                          x2={cx}
-                          y2={HYETO_BASE_Y - p90H}
-                          stroke={phaseVis.stroke}
-                          strokeOpacity={0.68}
-                          strokeWidth={1.2}
-                        />
-                        <line
-                          x1={cx - 4.5}
-                          y1={HYETO_BASE_Y - p90H}
-                          x2={cx + 4.5}
-                          y2={HYETO_BASE_Y - p90H}
-                          stroke={phaseVis.stroke}
-                          strokeOpacity={0.78}
-                          strokeWidth={1.2}
-                        />
-                      </>
-                    )}
-                    {hasMixedRainAndSnow ? (
-                      <>
-                        <rect
-                          x={cx - 11}
-                          y={HYETO_BASE_Y - rainPartH}
-                          width={22}
-                          height={rainPartH}
-                          rx={2.5}
-                          fill={isFocus ? "#38bdf8" : "rgba(56, 189, 248, 0.52)"}
-                        />
-                        <rect
-                          x={cx - 11}
-                          y={HYETO_BASE_Y - barH}
-                          width={22}
-                          height={snowPartH}
-                          rx={2.5}
-                          fill={isFocus ? "#f8fafc" : "rgba(226, 232, 240, 0.72)"}
-                        />
-                      </>
-                    ) : (
-                      <rect
-                        x={cx - 11}
-                        y={HYETO_BASE_Y - barH}
-                        width={22}
-                        height={barH}
-                        rx={3.5}
-                        fill={isFocus ? phaseVis.barFocusFill : phaseVis.barFill}
-                      />
-                    )}
-                  </g>
+                  <circle
+                    key={`node-${idx}`}
+                    cx={idx * HOURLY_COL_W + HOURLY_COL_W / 2}
+                    cy={y}
+                    r="2.4"
+                    fill="rgba(241, 245, 249, 0.72)"
+                  />
                 );
               })}
 
-              {/* Sütun Merkez Düğümleri ve Seçili Saat Odak Halkası */}
-              {visibleIndices.map((i) => {
-                const h = visibleHours[i];
-                const cx = i * COL_W + COL_W / 2;
-                const cy = geometry.primaryYs[i] ?? (CURVE_TOP + CURVE_BOT) / 2;
-                const isSelected = i === clampedSelected;
-                const isHovered = i === hoverIdx;
-                const ext =
-                  lens !== "wind" && lens !== "convective"
-                    ? diurnalExtrema.get(i)
-                    : undefined;
-
-                return (
-                  <g key={`node-${h.time}`}>
-                    {isSelected && (
-                      <>
-                        <line
-                          x1={cx}
-                          y1={6}
-                          x2={cx}
-                          y2={STAGE_H}
-                          stroke="var(--atmos-accent)"
-                          strokeOpacity={0.38}
-                          strokeWidth={1}
-                        />
-                        <circle
-                          cx={cx}
-                          cy={cy}
-                          r={9.5}
-                          fill="var(--atmos-accent)"
-                          fillOpacity={0.24}
-                        />
-                      </>
-                    )}
-                    <circle
-                      cx={cx}
-                      cy={cy}
-                      r={isSelected ? 4.5 : isHovered ? 3.8 : ext ? 3.3 : 2.3}
-                      fill={
-                        isSelected
-                          ? "var(--atmos-accent)"
-                          : ext === "max"
-                            ? "#fbbf24"
-                            : ext === "min"
-                              ? "#7dd3fc"
-                              : "#f1f5f9"
-                      }
-                      stroke="#060a13"
-                      strokeWidth={isSelected ? 2 : 1.3}
-                    />
-                  </g>
-                );
-              })}
+              <circle
+                cx={selectedCenterX}
+                cy={selectedCurveY}
+                r="8.5"
+                fill="var(--atmos-accent)"
+                fillOpacity="0.22"
+              />
+              <circle
+                cx={selectedCenterX}
+                cy={selectedCurveY}
+                r="4.5"
+                fill="#f8fafc"
+                stroke="var(--atmos-accent)"
+                strokeWidth="2.2"
+              />
             </svg>
 
-            {/* KATMAN B (Şerit 3 · top=29px): Kenar Korumalı Güneş Doğumu/Batımı ve Sinoptik Olay Rozetleri */}
-            {solarMarkers
-              .filter(
-                (mk) =>
-                  mk.fractionalIndex >= virtWin.startIdx - 0.5 &&
-                  mk.fractionalIndex <= virtWin.endIdx + 0.5
-              )
-              .map((mk) => {
-                const leftPx = mk.fractionalIndex * COL_W + COL_W / 2;
-                const edgeOpacity = computePillEdgeOpacity(leftPx);
-                if (edgeOpacity <= 0.04) return null;
-                const isRise = mk.kind === "sunrise";
-                return (
-                  <div
-                    key={`lbl-${mk.id}`}
-                    style={{ left: `${leftPx}px`, opacity: edgeOpacity }}
-                    className="pointer-events-none absolute top-[29px] z-20 -translate-x-1/2 flex items-center gap-0.5 whitespace-nowrap rounded-full border border-amber-400/38 bg-[#090e1a]/95 px-1.5 py-[1px] font-mono text-[9px] text-amber-200 shadow-md tabular transition-opacity duration-150"
-                  >
-                    {isRise ? (
-                      <Sunrise className="h-2.5 w-2.5 text-amber-300" />
-                    ) : (
-                      <Sunset className="h-2.5 w-2.5 text-orange-300" />
-                    )}
-                    <span>{mk.timeLabel}</span>
-                  </div>
-                );
-              })}
+            {/* Sanallaştırılmış Saatlik Sütun Kartları (COL_W = 84px) */}
+            {visibleIndices.map((idx) => {
+              const pt = visibleHours[idx];
+              const sem = semanticsList[idx];
+              const split = precipSplits[idx];
+              const isSelected = idx === clampedSelected;
+              const curDate = pt.time.slice(0, 10);
+              const prevDate = idx > 0 ? visibleHours[idx - 1].time.slice(0, 10) : curDate;
+              const isMidnightDivider = idx > 0 && (curDate !== prevDate || pt.hourLabel === "00:00");
 
-            {synopticEvents
-              .filter(
-                (ev) =>
-                  ev.hourIndex >= virtWin.startIdx &&
-                  ev.hourIndex <= virtWin.endIdx &&
-                  solarMarkers.every(
-                    (mk) => Math.abs(mk.fractionalIndex - ev.hourIndex) >= 1.25
-                  )
-              )
-              .map((ev) => {
-                const leftPx = ev.hourIndex * COL_W + COL_W / 2;
-                const edgeOpacity = computePillEdgeOpacity(leftPx);
-                if (edgeOpacity <= 0.04) return null;
-                return (
-                  <div
-                    key={`ev-pill-${ev.id}`}
-                    style={{ left: `${leftPx}px`, opacity: edgeOpacity }}
-                    className={`pointer-events-none absolute top-[29px] z-20 -translate-x-1/2 whitespace-nowrap rounded-full border px-1.5 py-[1px] font-mono text-[9px] font-medium shadow-md tabular transition-opacity duration-150 ${ev.badgeClass}`}
-                  >
-                    {ev.labelTr}
-                  </div>
-                );
-              })}
+              const solarMarker = solarByHourIdx.get(idx) ?? null;
+              const matchedDaily = dailyByDate.get(curDate);
+              const dividerDayLabel = isMidnightDivider
+                ? shortenDayDividerLabel(matchedDaily?.dayName ?? pt.dayLabel)
+                : idx === 0 && !solarMarker
+                  ? "Bugün"
+                  : null;
 
-            {/* KATMAN C: Sanallaştırılmış Tıklanabilir Sütunlar (TÜM ALT KATMANLAR MUTLAK KONUMLU -> SIFIR ÇAKIŞMA!) */}
-            <div
-              className="relative z-10 flex h-full will-change-transform"
-              style={{ transform: `translate3d(${virtWin.offsetLeftPx}px, 0, 0)` }}
-            >
-              {visibleIndices.map((i) => {
-                const h = visibleHours[i];
-                const split = precipSplits[i] ?? computeHourlyStripPrecipSplit(h);
-                const sem = semanticsList[i] ?? resolveHourlyDisplaySemantics(h);
-                const effectiveSnowProbPct = resolveHourlyEffectiveSnowProbPct(
-                  h,
-                  split.isWetActive
-                );
-                const isSelected = i === clampedSelected;
-                const isMidnight = i > 0 && h.hourLabel === "00:00";
-                const ext =
-                  lens !== "wind" && lens !== "convective"
-                    ? diurnalExtrema.get(i)
-                    : undefined;
-                const nodeY = geometry.primaryYs[i] ?? 160;
-                const phaseVis = getPrecipPhaseVisual(
-                  sem.isWetActive ? sem.iconPhase : sem.potentialPhase,
-                  h.precipType
-                );
-                const windVis = beaufortWindVisual(h.windSpeed, h.windGusts, isSelected);
-                const snowLineRelevant = isHourlySnowLineRelevantConsistent(
-                  h,
-                  split,
-                  resolvedBaseElevationM
-                );
-                const colStatusLabel = sanitizeForeignBursaLeakText(
-                  sem.statusLabelTr,
-                  locMeta.isBursa,
-                  locMeta.label
-                );
+              const isNight =
+                pt.solarElevationDeg !== undefined
+                  ? pt.solarElevationDeg <= -0.8
+                  : pt.daylight !== undefined
+                    ? pt.daylight <= 0.05
+                    : false;
 
-                const primaryReadout =
-                  lens === "wind"
-                    ? formatWindSpeed(h.windSpeed, unit, { showUnit: false })
-                    : lens === "convective"
-                      ? `${Math.round(h.cape ?? 0)}`
-                      : formatTemperature(h.temperature, unit);
+              const extrema = diurnalExtrema.get(idx);
+              const popRounded = Math.max(
+                0,
+                Math.min(100, Math.round(pt.precipProbability ?? 0))
+              );
+              const isWet = sem.isWetActive && sem.precipIntensity.tier !== "none";
+              const windTone = windToneClasses(pt.windSpeed, pt.windGusts, isSelected);
+              const compass = windDirectionToCompass(pt.windDirection);
 
-                // Düğüm etiketi: Eğri tavanına çok yaklaşırsa altına, aksi halde üstüne yerleşir (ikon şeridine asla değmez)
-                const labelTopPx =
-                  nodeY < CURVE_TOP + 10
-                    ? Math.min(CURVE_BOT - 4, nodeY + 9)
-                    : Math.max(93, Math.min(188, nodeY - 21));
-
-                return (
-                  <button
-                    key={h.time}
-                    type="button"
-                    onPointerEnter={(e) => {
-                      if (
-                        e.pointerType !== "mouse" ||
-                        dragRef.current.active ||
-                        dragRef.current.moved
-                      ) {
-                        return;
-                      }
-                      setHoverIdx(i);
-                    }}
-                    onClick={() => handleColumnClick(i)}
-                    aria-pressed={isSelected}
-                    aria-label={`${h.dayLabel} ${h.hourLabel}, ${colStatusLabel}, ${formatTemperature(h.temperature, unit)}, yağış olasılığı yüzde ${h.precipProbability}`}
-                    style={{ width: `${COL_W}px` }}
-                    className="group relative block h-full shrink-0 p-0 text-center focus:outline-none tabular"
-                  >
-                    {/* Seçili Sütun Üst Işık Çizgisi */}
-                    {isSelected && (
+              return (
+                <button
+                  key={pt.time || idx}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  onClick={() => handleColumnClick(idx)}
+                  style={{
+                    left: `${idx * HOURLY_COL_W}px`,
+                    width: `${HOURLY_COL_W}px`,
+                    height: `${HOURLY_STAGE_H}px`
+                  }}
+                  className={`group absolute top-0 rounded-xl border transition-colors tabular focus:outline-none ${
+                    isSelected
+                      ? "z-20 border-[var(--atmos-accent)]/50 bg-white/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+                      : "border-transparent hover:border-white/10 hover:bg-white/[0.03]"
+                  } ${isMidnightDivider && !isSelected ? "border-l-white/[0.12] rounded-l-none" : ""}`}
+                >
+                  {/* Katman 1 (top-[6px]): Gece Yarısı Gün Ayracı ve Gün Doğumu / Batımı İşaretçisi */}
+                  <div className="absolute inset-x-1 top-[6px] h-[20px] flex items-center justify-center gap-1">
+                    {dividerDayLabel && (
                       <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-x-2 top-0 h-[2px] rounded-full"
-                        style={{
-                          backgroundColor: "var(--atmos-accent)",
-                          boxShadow: "0 0 10px var(--atmos-accent)"
-                        }}
-                      />
+                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold leading-none tracking-tight ${
+                          idx === 0
+                            ? "bg-[var(--atmos-accent)]/18 text-[var(--atmos-accent)]"
+                            : "bg-white/[0.08] text-ink-primary"
+                        }`}
+                      >
+                        {dividerDayLabel}
+                      </span>
                     )}
-
-                    {/* Şerit 2 (MUTLAK top=8px..26px): Saat Etiketi veya Gece Yarısı Gün Dönümü Rozeti */}
-                    <div className="pointer-events-none absolute inset-x-0 top-[8px] flex h-[18px] items-center justify-center">
-                      {isMidnight ? (
-                        <span className="rounded-md border border-sky-400/30 bg-sky-400/16 px-1.5 py-[1px] font-mono text-[10px] font-semibold text-sky-100">
-                          {h.dayLabel}
-                        </span>
-                      ) : (
-                        <span
-                          className={`font-mono text-[11px] leading-none transition-colors ${
-                            isSelected
-                              ? "font-semibold text-white"
-                              : i === 0
-                                ? "font-semibold text-[var(--atmos-accent)]"
-                                : "text-ink-muted group-hover:text-ink-primary"
-                          }`}
-                        >
-                          {i === 0 ? "Şimdi" : h.hourLabel}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Şerit 4 (MUTLAK top=58px..88px): Dürüst Fazlı Meteoroloji İkonu */}
-                    <div className="pointer-events-none absolute inset-x-0 top-[58px] flex justify-center">
-                      <div className="relative">
-                        <AnimatedWeatherIcon
-                          code={sem.effectiveCode}
-                          isNight={h.solarElevationDeg < -3}
-                          precipPhase={sem.iconPhase}
-                          intensityMm={split.isWetActive ? h.precipitation : 0}
-                          windSpeedKmh={h.windSpeed}
-                          phaseSeed={i}
-                          className={`h-7 w-7 transition-transform duration-200 ${
-                            isSelected ? "scale-110" : "group-hover:scale-105"
-                          }`}
-                        />
-                        {(h.lightningProbPct ?? 0) >= 35 && sem.effectiveCode < 95 && (
-                          <span
-                            aria-hidden="true"
-                            className="absolute -right-1.5 -top-1 text-[9px] text-amber-300"
-                          >
-                            ⚡
-                          </span>
+                    {solarMarker && !dividerDayLabel && (
+                      <span
+                        title={
+                          solarMarker.kind === "sunrise"
+                            ? `Gün doğumu ${solarMarker.timeLabel}`
+                            : `Gün batımı ${solarMarker.timeLabel}`
+                        }
+                        className="inline-flex items-center gap-0.5 font-mono text-[10px] leading-none text-amber-200/90"
+                      >
+                        {solarMarker.kind === "sunrise" ? (
+                          <Sunrise className="h-3 w-3 shrink-0 text-amber-300" />
+                        ) : (
+                          <Sunset className="h-3 w-3 shrink-0 text-orange-300" />
                         )}
-                      </div>
-                    </div>
+                        <span>{solarMarker.timeLabel}</span>
+                      </span>
+                    )}
+                  </div>
 
-                    {/* Şerit 5 (MUTLAK top=93..188px): Eğri Düğümü Değer Etiketi */}
+                  {/* Katman 2 (top-[28px]): Saat Etiketi */}
+                  <div className="absolute inset-x-1 top-[28px] h-[20px] flex items-center justify-center">
                     <span
-                      style={{ top: `${labelTopPx}px` }}
-                      className={`pointer-events-none absolute inset-x-0 flex items-center justify-center gap-0.5 font-mono text-xs leading-none transition-colors ${
-                        isSelected
-                          ? "font-bold text-white"
-                          : ext === "max"
-                            ? "font-semibold text-amber-200"
-                            : ext === "min"
-                              ? "font-semibold text-sky-200"
-                              : "font-medium text-ink-primary"
+                      className={`font-mono text-xs leading-none ${
+                        idx === 0
+                          ? "font-semibold text-[var(--atmos-accent)]"
+                          : isSelected
+                            ? "font-semibold text-ink-primary"
+                            : "text-ink-secondary"
                       }`}
                     >
-                      {ext === "max" && (
-                        <span className="text-[8px] text-amber-300">▲</span>
-                      )}
-                      {ext === "min" && (
-                        <span className="text-[8px] text-sky-300">▼</span>
-                      )}
-                      <span>{primaryReadout}</span>
+                      {idx === 0 ? "Şimdi" : pt.hourLabel}
                     </span>
+                  </div>
 
-                    {/* Şerit 6 (MUTLAK top=225px..253px): Hyetograf Üstü İkili Sayısal Okuma */}
-                    <div className="pointer-events-none absolute inset-x-0 top-[225px] flex h-[28px] flex-col items-center justify-center leading-tight font-mono">
-                      {lens === "convective" ? (
-                        (h.lightningProbPct ?? 0) >= 10 || (h.lpiJkg ?? 0) >= 0.2 ? (
-                          <>
-                            <span className="text-[10px] font-semibold text-amber-300">
-                              ⚡%{h.lightningProbPct ?? 0}
-                            </span>
-                            <span className="text-[9px] text-ink-muted">
-                              {(h.lpiJkg ?? 0) > 0 ? `${(h.lpiJkg ?? 0).toFixed(1)}J` : "LPI"}
-                            </span>
-                          </>
-                        ) : (
-                          <span className="text-[9px] text-white/25">—</span>
-                        )
-                      ) : lens === "snow" ? (
-                        (split.isWetActive && split.airSnowCm >= 0.05) ||
-                        effectiveSnowProbPct >= 15 ? (
-                          <>
-                            <span className="text-[10px] font-semibold text-sky-200">
-                              H {formatSnowDepth(split.isWetActive ? split.airSnowCm : 0, unit, { showUnit: false })}
-                            </span>
-                            <span className="text-[9px] font-semibold text-white">
-                              Y {formatSnowDepth(split.isWetActive ? split.groundSnowCm : 0, unit, { showUnit: false })}
-                            </span>
-                          </>
-                        ) : h.icingRisk === "black_ice" ? (
-                          <span className="text-[9px] font-semibold text-rose-300">
-                            Buz!
-                          </span>
-                        ) : snowLineRelevant ? (
-                          <>
-                            <span className="text-[9px] text-sky-300">
-                              ❄{formatElevation(h.snowLineElevationM, unit)}
-                            </span>
-                            <span className="text-[9px] text-ink-muted">
-                              Tw{" "}
-                              {formatTemperature(h.wetBulbC ?? h.dewPoint, unit, {
-                                decimals: 0,
-                                showUnit: false
-                              })}
-                            </span>
-                          </>
-                        ) : (
-                          <span className="text-[9px] text-ink-muted">
-                            Tw{" "}
-                            {formatTemperature(h.wetBulbC ?? h.dewPoint, unit, {
-                              decimals: 0,
-                              showUnit: false
-                            })}
-                          </span>
-                        )
-                      ) : lens === "thermo" ? (
-                        <>
-                          <span className="text-[10px] text-ink-secondary">
-                            Tw{" "}
-                            {formatTemperature(h.wetBulbC ?? h.dewPoint, unit, {
-                              decimals: 0,
-                              showUnit: false
-                            })}
-                          </span>
-                          <span className="text-[9px] text-ink-muted">%{h.humidity}</span>
-                        </>
-                      ) : lens === "wind" ? (
-                        <>
-                          <span className="text-[10px] text-ink-secondary">
-                            {formatPressure(h.pressure, unit, { showUnit: false })}
-                          </span>
-                          <span className="text-[9px] text-ink-muted">
-                            {unit === "imperial" ? "inHg" : "hPa"}
-                          </span>
-                        </>
-                      ) : sem.isWetActive && split.isWetActive ? (
-                        <>
-                          <span className={`text-[10px] font-semibold ${phaseVis.badgeTextClass}`}>
-                            %{h.precipProbability}
-                          </span>
-                          {split.airSnowCm >= 0.1 ? (
-                            <span className="text-[9px] text-sky-200">
-                              ❄
-                              {formatSnowDepth(
-                                split.groundSnowCm >= 0.1 ? split.groundSnowCm : split.airSnowCm,
-                                unit
-                              )}
-                            </span>
-                          ) : (
-                            <span className="text-[9px] text-ink-secondary">
-                              {formatPrecip(split.liquidRainMm > 0 ? split.liquidRainMm : h.precipitation, unit, { showUnit: false })}
-                            </span>
-                          )}
-                        </>
-                      ) : sem.isProbabilisticGhost ? (
-                        <>
-                          <span className="text-[10px] text-ink-muted">
-                            %{h.precipProbability}
-                          </span>
-                          <span className="text-[9.5px] text-white/55">iz</span>
-                        </>
-                      ) : null}
-                    </div>
+                  {/* Katman 3 (top-[52px]): Canlı Hava İkonu (h-8 w-8) */}
+                  <div className="absolute inset-x-0 top-[52px] h-[38px] flex items-center justify-center">
+                    <AnimatedWeatherIcon
+                      code={sem.effectiveCode}
+                      isNight={isNight}
+                      precipPhase={sem.iconPhase}
+                      intensityMm={isWet ? pt.precipitation : 0}
+                      windSpeedKmh={pt.windSpeed}
+                      phaseSeed={idx}
+                      className="h-8 w-8"
+                    />
+                  </div>
 
-                    {/* Şerit 8 (MUTLAK top=327px..368px): Beaufort Renkli Rüzgar Vektör Rayı */}
-                    <div
-                      title={`Rüzgar: ${windDirectionToCompass(h.windDirection)} (${h.windDirection}°) · Hamle ${formatWindSpeed(h.windGusts, unit)}`}
-                      className="pointer-events-none absolute inset-x-0 top-[327px] flex flex-col items-center gap-0.5 font-mono leading-none"
+                  {/* Katman 4 (top-[94px]): Küsüratlı Sıcaklık (14.6°, -2.3°) */}
+                  <div className="absolute inset-x-1 top-[94px] h-[26px] flex items-center justify-center">
+                    <span
+                      title={
+                        extrema === "max"
+                          ? "Günün en yüksek sıcaklığı"
+                          : extrema === "min"
+                            ? "Günün en düşük sıcaklığı"
+                            : undefined
+                      }
+                      className={`font-display text-[15px] font-semibold leading-none whitespace-nowrap ${
+                        extrema === "max"
+                          ? "text-amber-200"
+                          : extrema === "min"
+                            ? "text-sky-200"
+                            : "text-ink-primary"
+                      }`}
                     >
-                      <svg
-                        viewBox="0 0 16 16"
-                        className={`h-3.5 w-3.5 transition-transform duration-300 ${windVis.arrowCls}`}
-                        style={{
-                          transform: `rotate(${(h.windDirection + 180) % 360}deg)`
-                        }}
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M8 2.2 12.2 12.8 8 10.4 3.8 12.8Z"
-                          fill="currentColor"
-                        />
-                      </svg>
-                      <span className={`text-[10px] ${windVis.speedCls}`}>
-                        {formatWindSpeed(h.windSpeed, unit, { showUnit: false })}
-                        {h.windGusts >= h.windSpeed + 12 && (
-                          <span className="text-[8px] opacity-75">
-                            ·{formatWindSpeed(h.windGusts, unit, { showUnit: false })}
-                          </span>
+                      {formatTemperature(pt.temperature, unit)}
+                    </span>
+                  </div>
+
+                  {/* Katman 5 (top-[202px]): Yağış Tipi & Şiddeti + Olasılık / Miktar */}
+                  <div className="absolute inset-x-1 top-[202px] h-[54px] flex flex-col items-center justify-center gap-0.5">
+                    {isWet ? (
+                      <>
+                        <span
+                          title={sem.precipIntensity.fullLabelTr}
+                          className={`max-w-full truncate rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none ${resolvePrecipBadgeClass(
+                            sem
+                          )}`}
+                        >
+                          {sem.precipIntensity.shortBadgeTr}
+                        </span>
+                        <span className="font-mono text-[10px] font-semibold leading-tight text-sky-200">
+                          %{popRounded}
+                        </span>
+                        <span className="font-mono text-[10px] leading-tight text-ink-secondary whitespace-nowrap">
+                          {formatColumnPrecipAmount(pt, sem, split, unit)}
+                        </span>
+                      </>
+                    ) : popRounded >= 20 ? (
+                      <span className="inline-flex items-center gap-0.5 font-mono text-[11px] font-medium text-sky-300/85">
+                        {sem.potentialPhase === "snow" ? (
+                          <Snowflake className="h-2.5 w-2.5 shrink-0 text-sky-200/80" />
+                        ) : (
+                          <Droplets className="h-2.5 w-2.5 shrink-0 text-sky-300/80" />
                         )}
+                        <span>%{popRounded}</span>
                       </span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className="font-mono text-[11px] text-white/20"
+                      >
+                        ·
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Katman 6 (top-[262px]): Rüzgar Yön Oku + Kısaltma + Hız */}
+                  <div className="absolute inset-x-0.5 top-[262px] h-[36px] flex items-center justify-center gap-1">
+                    <svg
+                      viewBox="0 0 12 12"
+                      aria-hidden="true"
+                      className={`h-3 w-3 shrink-0 ${windTone.arrowCls}`}
+                      style={{
+                        transform: `rotate(${(pt.windDirection + 180) % 360}deg)`
+                      }}
+                    >
+                      <path
+                        d="M6 1.5L9.2 9.5L6 7.7L2.8 9.5L6 1.5Z"
+                        fill="currentColor"
+                      />
+                    </svg>
+                    <span
+                      className={`font-mono text-[10px] tracking-tighter whitespace-nowrap ${windTone.textCls}`}
+                    >
+                      {compass} {formatWindSpeed(pt.windSpeed, unit)}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
 
-      {/* 5. KOMPAKT FİZİKSEL FAZ & ENSTRÜMAN LEJANTI */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 font-mono text-[10px] text-ink-muted">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-sm bg-sky-400/80" />
-            Yağmur
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-sm bg-teal-300/80" />
-            Karla Karışık
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-sm bg-amber-400/85" />
-            Donan Yağmur
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-sm bg-slate-100/85" />
-            Kar
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2.5 rounded-sm border border-dashed border-sky-300/65 bg-sky-400/10" />
-            Olasılık İzi ({formatPrecip(0, unit)})
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-[1.5px] bg-sky-300/80" />
-            P90 Üst Sınır
+      {/* Seçili Saat İçin Tek Satır Yalın Detay Özeti */}
+      <div
+        data-testid="hourly-selected-summary"
+        className="surface-tile px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs tabular"
+      >
+        <div className="flex items-center gap-2 font-medium text-ink-primary">
+          <AnimatedWeatherIcon
+            code={activeSem.effectiveCode}
+            isNight={activeIsNight}
+            precipPhase={activeSem.iconPhase}
+            intensityMm={activeSem.isWetActive ? activePt.precipitation : 0}
+            windSpeedKmh={activePt.windSpeed}
+            phaseSeed={clampedSelected}
+            className="h-5 w-5 shrink-0"
+          />
+          <span>
+            <strong className="font-mono text-[var(--atmos-accent)]">
+              {clampedSelected === 0
+                ? `Şimdi (${activePt.hourLabel})`
+                : `${activeDayTitleTr} ${activePt.hourLabel}`}
+            </strong>{" "}
+            · {activeConditionClean}
           </span>
         </div>
 
-        <div className="flex items-center gap-3">
-          <span>▲/▼ Ekstremum</span>
-          <span className="hidden sm:inline">←/→ Klavye ile Saat Adımlama</span>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-ink-secondary">
+          <span className="inline-flex items-center gap-1">
+            <Thermometer className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
+            <span>
+              Hissedilen{" "}
+              <strong className="font-mono text-ink-primary">
+                {formatTemperature(activePt.apparentTemperature, unit, {
+                  showUnit: true
+                })}
+              </strong>
+            </span>
+          </span>
+
+          <span className="inline-flex items-center gap-1">
+            <Droplets className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
+            <span>
+              Nem{" "}
+              <strong className="font-mono text-ink-primary">
+                %{Math.round(activePt.humidity)}
+              </strong>
+            </span>
+          </span>
+
+          <span className="inline-flex items-center gap-1">
+            {activeSem.iconPhase === "snow" ? (
+              <Snowflake className="h-3.5 w-3.5 shrink-0 text-sky-200" />
+            ) : (
+              <Droplets className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+            )}
+            <strong className="font-mono text-ink-primary">{activePrecipSummary}</strong>
+          </span>
+
+          <span className="inline-flex items-center gap-1">
+            <Wind className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
+            <span className="font-mono text-ink-primary">
+              {windDirectionToCompass(activePt.windDirection)}{" "}
+              {formatWindSpeed(activePt.windSpeed, unit)} · Hamle{" "}
+              {formatWindSpeed(activePt.windGusts, unit)}
+            </span>
+          </span>
+
+          {activeGroundSnowActive && (
+            <span className="inline-flex items-center gap-1 rounded-md border border-sky-300/30 bg-sky-400/12 px-2 py-0.5 font-mono text-[11px] text-sky-100">
+              <Snowflake className="h-3 w-3 shrink-0 text-sky-200" />
+              <span>
+                Kar Tutma {formatSnowDepth(activeSplit.groundSnowCm, unit, { per: "hour" })}
+              </span>
+            </span>
+          )}
+
+          {showActiveLightningBadge && (
+            <span className="inline-flex items-center gap-1 rounded-md border border-signal-amber/35 bg-signal-amber/12 px-2 py-0.5 font-mono text-[11px] text-amber-100">
+              <Zap className="h-3 w-3 shrink-0 text-signal-amber" />
+              <span>Şimşek Riski %{activeLightningRiskPct}</span>
+            </span>
+          )}
         </div>
       </div>
     </div>

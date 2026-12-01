@@ -63,7 +63,6 @@ import ExtendedDailyForecastPanel from "./ExtendedDailyForecastPanel";
 import HourlyForecastStrip from "./HourlyForecastStrip";
 import RadarNowcastRibbon from "./RadarNowcastRibbon";
 import SnowAndLightningObservatory from "./SnowAndLightningObservatory";
-import TimeScrubber from "./TimeScrubber";
 
 export function localizeMetricProse(text: string, unit: UnitSystem): string {
   if (unit !== "imperial" || !text) return text;
@@ -1246,7 +1245,7 @@ export default function HeroSceneView() {
   return (
     <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-8">
       {/* KATMAN 1: HERO ÜST KOKPİT & ZAMAN KAYDIRICISI */}
-      <section className="flex min-h-[calc(100svh-11.25rem-env(safe-area-inset-bottom,0px))] sm:min-h-[calc(100svh-9rem-env(safe-area-inset-bottom,0px))] lg:min-h-[calc(100svh-5.75rem)] flex-col justify-between gap-6 py-2">
+      <section className="py-2">
         <div className="grid gap-7 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:items-end">
           {/* Sol: Seçili Konum, Küsüratlı Odometre Sıcaklık ve Aktif Hava Uyarıları */}
           <div className="atmos-enter-1 min-w-0 space-y-4">
@@ -1565,24 +1564,30 @@ export default function HeroSceneView() {
           </div>
         </div>
 
-        {/* Kanonik 3D Gökyüzü Zaman Kaydırıcısı */}
-        <div className="atmos-enter-3">
-          <TimeScrubber
-            hourly={bundle.hourly}
-            frameIndex={frameIndex}
-            onChange={setFrameIndex}
-            unit={unit}
-            horizonHours={hourlyHorizon}
-            onHorizonChange={setHourlyHorizon}
-            canonicalNow={bundle.current}
-            bundle={bundle}
-            temporalView={temporalView}
-            baseElevationM={locElevM}
-          />
-        </div>
       </section>
 
-      {/* KATMAN 2: TEKİL KANONİK 15DK RADAR NOWCAST ŞERİDİ */}
+      {/* KATMAN 2: BİRLEŞİK SAATLİK HAVA DURUMU & 3D ZAMAN OYNATICISI */}
+      <section id="saatlik" className="atmos-enter-3 scroll-mt-28 sm:scroll-mt-20 atmos-cv-auto">
+        <HourlyForecastStrip
+          hourly={bundle.hourly}
+          daily={bundle.daily}
+          minutely15={bundle.minutely15}
+          unit={unit}
+          selectedIndex={frameIndex}
+          onSelectIndex={setFrameIndex}
+          onSelectHour={setFrameIndex}
+          horizonHours={hourlyHorizon}
+          onHorizonChange={setHourlyHorizon}
+          canonicalNow={bundle.current}
+          focusedDate={focusedDate}
+          onFocusDate={setFocusedDate}
+          baseElevationM={locElevM}
+          subHourOffsetFrac={bundle.current.subHourOffsetFrac}
+          location={bundle.location}
+        />
+      </section>
+
+      {/* KATMAN 3: TEKİL KANONİK 15DK RADAR NOWCAST ŞERİDİ */}
       <RadarNowcastRibbon
         minutely15={bundle.minutely15}
         hourly={bundle.hourly}
@@ -1591,7 +1596,7 @@ export default function HeroSceneView() {
         unit={unit}
       />
 
-      {/* AKTİF ALARM TERFİSİ: Seçili konumda aktif fırtına/kar/şimşek varsa Meteogram üstüne çıkar */}
+      {/* AKTİF ALARM TERFİSİ: Seçili konumda aktif fırtına/kar/şimşek varsa Günlük Tahmin üstüne çıkar */}
       {isObservatoryPromoted && bundle.snowAndLightning && (
         <SnowAndLightningObservatory
           cityName={bundle.location.name}
@@ -1607,24 +1612,6 @@ export default function HeroSceneView() {
           unit={unit}
         />
       )}
-
-      {/* KATMAN 3: BİRLEŞİK SAATLİK METEOGRAM & İKON ŞERİDİ */}
-      <section id="saatlik" className="scroll-mt-28 sm:scroll-mt-20 atmos-cv-auto">
-        <HourlyForecastStrip
-          hourly={bundle.hourly}
-          daily={bundle.daily}
-          minutely15={bundle.minutely15}
-          unit={unit}
-          selectedIndex={frameIndex}
-          onSelectIndex={setFrameIndex}
-          horizonHours={hourlyHorizon}
-          onHorizonChange={setHourlyHorizon}
-          focusedDate={focusedDate}
-          onFocusDate={setFocusedDate}
-          baseElevationM={locElevM}
-          subHourOffsetFrac={bundle.current.subHourOffsetFrac}
-        />
-      </section>
 
       {/* KATMAN 4: 7–30 GÜNLÜK TAHMİN + GÜNEŞ/UV & HAVA KALİTESİ */}
       <section

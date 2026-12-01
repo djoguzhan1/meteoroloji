@@ -2171,15 +2171,19 @@ describe("ATMOS v5.0 Red-Team RED-04-05 — 5 Sekme 1-e-1 Sayısal SSOT Paritesi
         })
       );
 
-      // Sekme 1 HTML sayısal parite kontrolleri
+      // Sekme 1 HTML sayısal parite kontrolleri (Faz 3 birleşik saatlik + tekil kokpit sözleşmesi)
       expect(tab1HeroFullHtml).toContain(sc.location.name);
       expect(tab1HeroFullHtml).toContain(roundedTempStr);
-      expect(tab1HeroFullHtml).toContain(precipStr);
-      expect(tab1HeroFullHtml).toContain(`PoP %${tel.precipProbability}`);
+      expect(tab1HeroFullHtml).toContain("Saatlik Hava Durumu");
       expect(tab1HeroFullHtml).toContain("Yağış Durumu");
-      expect(tab1HeroFullHtml).toContain(
-        tel.isWetActive ? tel.precipIntensity.shortBadgeTr : "Yağış Yok"
-      );
+      if (tel.isWetActive) {
+        expect(tab1HeroFullHtml).toContain(tel.precipIntensity.fullLabelTr);
+        expect(tab1HeroFullHtml).toContain(tel.precipIntensity.shortBadgeTr);
+        expect(tab1HeroFullHtml).toContain(tel.precipIntensity.rateLabelTr);
+        expect(tab1HeroFullHtml).toContain(`Olasılık %${tel.precipProbability}`);
+      } else {
+        expect(tab1HeroFullHtml).toContain("Yağış Yok");
+      }
       expect(timeScrubberHtml).toContain(roundedTempStr);
       expect(timeScrubberHtml).toContain(`PoP %${tel.precipProbability}`);
       expect(hourlyStripSynopticHtml).toContain(roundedTempStr);
@@ -2360,12 +2364,16 @@ describe("ATMOS v5.0 Red-Team RED-04-05 — 5 Sekme 1-e-1 Sayısal SSOT Paritesi
       // ARKETİPE ÖZEL KESKİN KAR SINIRI, SU KÜTLESİ VE KURU AYAZ KONTROLLERİ
       // ======================================================================
       if (sc.key === "erciyes") {
-        // Karlı Erciyes'te (2215 m, -5.2°C, 4.4 mm/sa, SLR 14:1) tüm ilgili sekmelerde 1380 m / 1.380 m görünür!
+        // Karlı Erciyes'te (2215 m, -5.2°C, 4.4 mm/sa, SLR 14:1) Faz 3 jargonsuz `/` + ilgili sekmelerde 1380 m / 1.380 m paritesi!
         const erciyesSnowLineRe = /1\.?380\s*m/;
         expect(tab1HeroFullHtml).toMatch(erciyesSnowLineRe);
-        expect(tab1HeroFullHtml).toContain("SWE 4.4 mm");
-        expect(tab1HeroFullHtml).toContain("Kar İhtimali %96");
+        expect(tab1HeroFullHtml).toContain(tel.precipIntensity.fullLabelTr);
+        expect(tab1HeroFullHtml).toContain(tel.precipIntensity.rateLabelTr);
+        expect(tab1HeroFullHtml).toContain("Kar Tutma");
+        expect(tab1HeroFullHtml).not.toContain("SWE 4.4 mm");
+        expect(hourlyStripSynopticHtml).not.toContain("SWE");
         expect(timeScrubberHtml).toMatch(erciyesSnowLineRe);
+        expect(timeScrubberHtml).toContain("SWE 4.4 mm");
         expect(timeScrubberHtml).toContain("Kar İhtimali %96");
         expect(radarRibbonHtml).toContain("Faz: Kar");
         expect(extendedDailyHtml).toMatch(erciyesSnowLineRe);
@@ -2380,17 +2388,19 @@ describe("ATMOS v5.0 Red-Team RED-04-05 — 5 Sekme 1-e-1 Sayısal SSOT Paritesi
       }
 
       if (sc.key === "trabzon") {
-        // Kıyı yağmurlu Trabzon'da (+11.4°C, 39 m) Doğu Karadeniz · 15.2°C ve 1850 m kar sınırı paritesi!
+        // Kıyı yağmurlu Trabzon'da (+11.4°C, 39 m) `/` tek-konum kıyı netliği + diğer sekmelerde 1850 m kar sınırı paritesi!
         const trabzonSnowLineRe = /1\.?850\s*m/;
         expect(heroWaterBadge).not.toBeNull();
         expect(heroWaterBadge!.shortLabelTr).toBe("Doğu Karadeniz");
         expect(heroWaterBadge!.tempC).toBe(15.2);
         expect(tab1HeroFullHtml).toContain("Doğu Karadeniz");
         expect(tab1HeroFullHtml).toContain("15.2°C");
-        expect(tab1HeroFullHtml).toMatch(trabzonSnowLineRe);
+        expect(tab1HeroFullHtml).toContain(tel.precipIntensity.fullLabelTr);
+        expect(tab1HeroFullHtml).toContain(tel.precipIntensity.rateLabelTr);
         expect(timeScrubberHtml).toMatch(trabzonSnowLineRe);
         expect(radarRibbonHtml).toContain("Faz: Yağmur");
-        expect(hourlyStripSnowHtml).toMatch(trabzonSnowLineRe);
+        expect(hourlyStripSnowHtml).toContain(tel.precipIntensity.shortBadgeTr);
+        expect(hourlyStripSnowHtml).toContain(tel.precipIntensity.fullLabelTr);
         expect(observatoryExpandedHtml).toMatch(trabzonSnowLineRe);
         expect(tab2WorldFullHtml).toContain("Doğu Karadeniz");
         expect(tab2WorldFullHtml).toMatch(trabzonSnowLineRe);
