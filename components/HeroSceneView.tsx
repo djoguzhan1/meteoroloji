@@ -839,7 +839,7 @@ function WeatherGlyph({
 function WindCompassMini({ deg, beaufort = 2 }: { deg: number; beaufort?: number }) {
   const arcLen = Math.min(100, Math.max(12, (beaufort / 10) * 100));
   return (
-    <svg viewBox="0 0 42 42" className="h-9 w-9 sm:h-10 sm:w-10 shrink-0" aria-hidden="true">
+    <svg viewBox="0 0 42 42" className="hidden sm:block h-9 w-9 sm:h-10 sm:w-10 shrink-0" aria-hidden="true">
       <circle
         cx="21"
         cy="21"
@@ -909,7 +909,7 @@ function BarometerDialMini({
     delta3h >= 0.8 ? "#10b981" : delta3h <= -0.8 ? "#f59e0b" : "var(--atmos-accent)";
 
   return (
-    <svg viewBox="0 0 46 38" className="h-8 w-9 sm:h-9 sm:w-11 shrink-0" aria-hidden="true">
+    <svg viewBox="0 0 46 38" className="hidden sm:block h-8 w-9 sm:h-9 sm:w-11 shrink-0" aria-hidden="true">
       <path
         d="M 7.5 30 A 16.5 16.5 0 1 1 38.5 30"
         fill="none"
@@ -1434,7 +1434,7 @@ export default function HeroSceneView() {
                   <Wind className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
                 </div>
                 <div className="flex items-center justify-between gap-1.5 sm:gap-2">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <p className="font-mono text-base sm:text-lg font-semibold tracking-tight sm:tracking-normal text-ink-primary whitespace-nowrap truncate">
                       <AnimatedNumber value={formatWindSpeed(telemetry.windSpeed, unit)} />
                     </p>
@@ -1474,7 +1474,7 @@ export default function HeroSceneView() {
                   <Gauge className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
                 </div>
                 <div className="flex items-center justify-between gap-1">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <p className="font-mono text-base sm:text-lg font-semibold tracking-tight sm:tracking-normal text-ink-primary whitespace-nowrap truncate">
                       <AnimatedNumber value={formatPressure(telemetry.pressure, unit)} />
                     </p>
@@ -1544,7 +1544,7 @@ export default function HeroSceneView() {
                 </div>
                 <div className="min-w-0">
                   <p
-                    className={`font-display text-sm sm:text-base font-semibold leading-snug truncate ${
+                    className={`font-display text-sm sm:text-base font-semibold leading-snug line-clamp-2 break-words ${
                       isWetTile ? "text-[var(--atmos-accent)]" : "text-ink-primary"
                     }`}
                     title={

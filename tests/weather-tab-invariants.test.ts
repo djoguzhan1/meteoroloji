@@ -1201,9 +1201,10 @@ describe("ATMOS v5.0 — Hava Sekmesi 10/10 Değişmezlik & Hibrit Ekran Kalkan�
       expect(scrubberSrc).toContain("whitespace-normal sm:whitespace-nowrap");
       expect(ribbonSrc).toContain("max-w-[calc(100%-1rem)]");
       expect(ribbonSrc).toContain("whitespace-normal sm:whitespace-nowrap");
-      expect(dailySrc).toContain("minmax(44px,1fr)");
-      expect(dailySrc).toContain("sm:grid-cols-[88px_28px_44px_minmax(68px,1fr)_auto]");
-      expect(dailySrc).toContain("min-w-[44px] sm:min-w-[68px]");
+      expect(dailySrc).toContain("grid-cols-[56px_20px_30px_minmax(0,1fr)_auto]");
+      expect(dailySrc).toContain("sm:grid-cols-[88px_28px_44px_minmax(100px,1fr)_auto]");
+      expect(dailySrc).toContain("min-w-[3.05rem] sm:min-w-[3.5rem]");
+      expect(dailySrc).not.toContain("-mx-1.5");
     });
   });
 

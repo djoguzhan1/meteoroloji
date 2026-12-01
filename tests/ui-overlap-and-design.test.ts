@@ -128,5 +128,29 @@ describe("Site Geneli Sekme Bazlı Çakışma Önleme & Rasathane Tasarım Doğr
     expect(cumulusSrc).not.toContain("onWheel={handleWheel}");
     expect(cumulusSrc).toContain('canvas.addEventListener("wheel", onWheel, { passive: false })');
     expect(cumulusSrc).toContain("100svh-196px");
+
+    // Faz 4: ExtendedDailyForecastPanel sıfır negatif marj taşması, HeroSceneView 360px kokpit kadran gizleme ve globals.css #hibrit temizliği
+    const dailySrc = fs.readFileSync(
+      path.join(repoRoot, "components/ExtendedDailyForecastPanel.tsx"),
+      "utf-8"
+    );
+    expect(dailySrc).not.toContain("-mx-1.5");
+    expect(dailySrc).toContain("min-w-[3.05rem] sm:min-w-[3.5rem]");
+
+    const heroSrc = fs.readFileSync(
+      path.join(repoRoot, "components/HeroSceneView.tsx"),
+      "utf-8"
+    );
+    expect(heroSrc).toContain("line-clamp-2 break-words");
+
+    const globalsCss = fs.readFileSync(
+      path.join(repoRoot, "app/globals.css"),
+      "utf-8"
+    );
+    expect(globalsCss).not.toContain("#hibrit");
+    expect(globalsCss).toContain("#kar-simsek");
+    expect(globalsCss).toContain("#saatlik");
+    expect(globalsCss).toContain("#haftalik");
+    expect(globalsCss).toContain("#hava-kalitesi");
   });
 });

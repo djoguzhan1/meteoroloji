@@ -499,10 +499,11 @@ describe("FE-05-06 — Saatlik Meteogram SLR/SWE Ayrımı, Kuru Saat/Gün Kalkan
     // Birim-hatalı keyfi 0.85 SWE çarpanı asla bulunmamalı
     expect(stripSrc).not.toContain("* 0.85");
 
-    // 2. ExtendedDailyForecastPanel.tsx zorunlu mobil/sm grid kilitleri
-    expect(dailySrc).toContain("minmax(44px,1fr)");
-    expect(dailySrc).toContain("sm:grid-cols-[88px_28px_44px_minmax(68px,1fr)_auto]");
-    expect(dailySrc).toContain("min-w-[44px] sm:min-w-[68px]");
+    // 2. ExtendedDailyForecastPanel.tsx zorunlu mobil/sm grid ve 360px taşmazlık kilitleri
+    expect(dailySrc).toContain("grid-cols-[56px_20px_30px_minmax(0,1fr)_auto]");
+    expect(dailySrc).toContain("sm:grid-cols-[88px_28px_44px_minmax(100px,1fr)_auto]");
+    expect(dailySrc).toContain("min-w-[3.05rem] sm:min-w-[3.5rem]");
+    expect(dailySrc).not.toContain("-mx-1.5");
 
     // 3. İstemci paketi saflığı (sıfır sunucu spec/EMOS/katalog/weather importu)
     const forbiddenClientImports = [

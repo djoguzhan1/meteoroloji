@@ -2191,7 +2191,7 @@ describe("ATMOS v5.0 Red-Team RED-04-05 — 5 Sekme 1-e-1 Sayısal SSOT Paritesi
       expect(observatoryExpandedHtml).toContain(freezingStr);
 
       if (tel.isWetActive) {
-        expect(radarRibbonHtml).toContain("15dk Radar Nowcast");
+        expect(radarRibbonHtml).toContain("15 Dakikalık Yağış Takibi");
         expect(radarRibbonHtml).toContain(formatPrecip(radarModel.firstHourTotalMm, "metric"));
       } else {
         expect(radarRibbonHtml).toBe("");
@@ -2375,7 +2375,7 @@ describe("ATMOS v5.0 Red-Team RED-04-05 — 5 Sekme 1-e-1 Sayısal SSOT Paritesi
         expect(timeScrubberHtml).toMatch(erciyesSnowLineRe);
         expect(timeScrubberHtml).toContain("SWE 4.4 mm");
         expect(timeScrubberHtml).toContain("Kar İhtimali %96");
-        expect(radarRibbonHtml).toContain("Faz: Kar");
+        expect(radarRibbonHtml).toContain("Aşırı Yoğun Kar");
         expect(extendedDailyHtml).toMatch(erciyesSnowLineRe);
         expect(observatoryExpandedHtml).toMatch(erciyesSnowLineRe);
         expect(observatoryExpandedHtml).toContain("SLR 14:1");
@@ -2398,7 +2398,7 @@ describe("ATMOS v5.0 Red-Team RED-04-05 — 5 Sekme 1-e-1 Sayısal SSOT Paritesi
         expect(tab1HeroFullHtml).toContain(tel.precipIntensity.fullLabelTr);
         expect(tab1HeroFullHtml).toContain(tel.precipIntensity.rateLabelTr);
         expect(timeScrubberHtml).toMatch(trabzonSnowLineRe);
-        expect(radarRibbonHtml).toContain("Faz: Yağmur");
+        expect(radarRibbonHtml).toContain("Orta Şiddette Yağmur");
         expect(hourlyStripSnowHtml).toContain(tel.precipIntensity.shortBadgeTr);
         expect(hourlyStripSnowHtml).toContain(tel.precipIntensity.fullLabelTr);
         expect(observatoryExpandedHtml).toMatch(trabzonSnowLineRe);

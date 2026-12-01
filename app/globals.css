@@ -117,8 +117,7 @@
 #kar-simsek,
 #saatlik,
 #haftalik,
-#hava-kalitesi,
-#hibrit {
+#hava-kalitesi {
   scroll-margin-top: 7rem;
   content-visibility: visible;
   contain-intrinsic-size: none;
@@ -128,8 +127,7 @@
   #kar-simsek,
   #saatlik,
   #haftalik,
-  #hava-kalitesi,
-  #hibrit {
+  #hava-kalitesi {
     scroll-margin-top: 4.75rem;
   }
 }

@@ -1,8 +1,12 @@
 "use client";
 
 import { memo, useMemo, useState } from "react";
-import { CloudOff, CloudRain, Clock, Radar, Snowflake } from "lucide-react";
+import { CloudOff, CloudRain, Clock, Radar, Snowflake, Zap } from "lucide-react";
 import { getPrecipPhaseVisual } from "@/lib/hourly-meteogram";
+import {
+  classifyHourlyPrecipIntensity,
+  type PrecipIntensityInfo
+} from "@/lib/precip-intensity";
 import { computeCanonicalPrecipSplit } from "@/lib/temporal-view";
 import {
   formatPrecip,
@@ -32,6 +36,8 @@ export interface ResolvedRadarSlot {
   isWet: boolean;
   effectivePhase: PrecipPhase;
   phaseLabelTr: string;
+  intensity: PrecipIntensityInfo;
+  intensityLabelTr: string;
 }
 
 export interface RadarNowcastResolvedModel {
@@ -44,6 +50,8 @@ export interface RadarNowcastResolvedModel {
   peakMm: number;
   dominantPhase: PrecipPhase;
   presentPhases: PrecipPhase[];
+  peakIntensity: PrecipIntensityInfo;
+  peakIntensityBadgeTr: string;
 }
 
 export function formatRadarPhaseLabelTr(phase: PrecipPhase): string {
@@ -63,8 +71,27 @@ export function formatRadarPhaseLabelTr(phase: PrecipPhase): string {
   }
 }
 
+export function formatNowcastIntensityBadgeTr(info: PrecipIntensityInfo): string {
+  if (info.tier === "none") return "";
+  const shortLabel = info.shortBadgeTr;
+  if (shortLabel.endsWith("Oraj")) {
+    return `${info.severityLabelTr} Sağanak`;
+  }
+  if (
+    shortLabel.includes("Kar") ||
+    shortLabel.includes("Dolu") ||
+    shortLabel.includes("Donan") ||
+    shortLabel.includes("Çiseleme") ||
+    shortLabel.includes("Sağanak") ||
+    shortLabel.includes("Yağmur")
+  ) {
+    return shortLabel;
+  }
+  return info.fullLabelTr || shortLabel;
+}
+
 function formatSlotTemp(celsius: number, unit: UnitSystem): string {
-  return formatTemperature(celsius, unit, { showUnit: true });
+  return formatTemperature(celsius, unit);
 }
 
 function formatSlotPrecip(mm: number, unit: UnitSystem): string {
@@ -137,8 +164,46 @@ function selectDominantPhase(phases: ReadonlyArray<PrecipPhase>): PrecipPhase {
   return "rain";
 }
 
+function estimateSlotSnowRateCmHr(
+  rateMmHr: number,
+  phase: PrecipPhase,
+  rawSlotSnowfall15m: number | undefined,
+  matchedHour: HourlyPoint | null | undefined
+): number {
+  if (phase !== "snow") return 0;
+  const rawSnowHr = Math.max(0, Number(rawSlotSnowfall15m ?? 0) || 0) * 4;
+  if (rawSnowHr >= 0.05) return rawSnowHr;
+  const slr =
+    matchedHour?.snowSlr && Number.isFinite(matchedHour.snowSlr) && matchedHour.snowSlr > 0
+      ? matchedHour.snowSlr
+      : 10;
+  return Number(((rateMmHr * slr) / 10).toFixed(2));
+}
+
+function resolveNowcastBadgeTone(
+  info: PrecipIntensityInfo,
+  phase: PrecipPhase
+): string {
+  if (phase === "snow") {
+    return "border-sky-300/35 bg-sky-400/14 text-sky-100";
+  }
+  if (phase === "sleet") {
+    return "border-teal-300/35 bg-teal-400/14 text-teal-100";
+  }
+  if (phase === "freezing_rain" || phase === "hail") {
+    return "border-rose-400/40 bg-rose-500/15 text-rose-100";
+  }
+  if (info.tier === "violent" || info.tier === "extreme") {
+    return "border-rose-400/40 bg-rose-500/15 text-rose-100";
+  }
+  if (info.tier === "heavy" || info.tier === "very_heavy" || info.isConvective) {
+    return "border-amber-400/35 bg-amber-500/14 text-amber-100";
+  }
+  return "border-sky-300/30 bg-sky-400/12 text-sky-100";
+}
+
 /**
- * 15-dakikalık radar/nowcast dilimlerini `PRECIP_WETNESS_CONTRACT` (`>= 0.05 mm`),
+ * 15-dakikalık yağış dilimlerini `PRECIP_WETNESS_CONTRACT` (`>= 0.05 mm`),
  * `VIRGA_ALOFT` vetosu ve `hourly[0]` kütle/faz gerçekliği ile hizalar.
  */
 export function resolveRadarNowcastModel(params: {
@@ -241,16 +306,37 @@ export function resolveRadarNowcastModel(params: {
       }
     }
 
+    const slotRateMmHr = Number((effectivePrecipMm * 4).toFixed(2));
+    const slotSnowCmHr = isWet
+      ? estimateSlotSnowRateCmHr(slotRateMmHr, effectivePhase, pt.snowfall, matchedHour)
+      : 0;
+    const intensity = classifyHourlyPrecipIntensity({
+      precipMm: slotRateMmHr,
+      snowCm: slotSnowCmHr,
+      precipPhase: effectivePhase,
+      weatherCode: matchedHour?.weatherCode ?? pt.weatherCode,
+      capeJkg: (pt.cape ?? matchedHour?.cape) ?? undefined,
+      lightningProbPct: (pt.lightningPotential ?? matchedHour?.lightningProbPct) ?? undefined,
+      isThundersnow: matchedHour?.isThundersnow,
+      blowingSnowRisk: matchedHour?.blowingSnowRisk,
+      isWet
+    });
+
     return {
       raw: pt,
       effectivePrecipMm,
       isWet,
       effectivePhase,
-      phaseLabelTr: formatRadarPhaseLabelTr(effectivePhase)
+      phaseLabelTr: formatRadarPhaseLabelTr(effectivePhase),
+      intensity,
+      intensityLabelTr: isWet
+        ? formatNowcastIntensityBadgeTr(intensity) || formatRadarPhaseLabelTr(effectivePhase)
+        : "Yağış Yok"
     };
   });
 
   let maxPrecipMm = 0;
+  let peakSlotIdx = -1;
   let totalMm = 0;
   let firstHourTotalMm = 0;
   const presentPhaseSet = new Set<PrecipPhase>();
@@ -261,6 +347,7 @@ export function resolveRadarNowcastModel(params: {
     if (!slot.isWet) return;
     if (slot.effectivePrecipMm > maxPrecipMm) {
       maxPrecipMm = slot.effectivePrecipMm;
+      peakSlotIdx = idx;
     }
     totalMm += slot.effectivePrecipMm;
     if (idx < 4) {
@@ -280,6 +367,34 @@ export function resolveRadarNowcastModel(params: {
       ? selectDominantPhase(firstHourWetPhases)
       : selectDominantPhase(allWetPhases);
 
+  const peakSlot = peakSlotIdx >= 0 ? slots[peakSlotIdx] : null;
+  const matchedPeakHour = peakSlot
+    ? hourByPrefix.get(peakSlot.raw.time.slice(0, 13)) ?? (peakSlotIdx < 4 ? hour0 : null)
+    : hour0;
+  const peakPhaseForIntensity =
+    dominantPhase !== "none" ? dominantPhase : (peakSlot?.effectivePhase ?? "none");
+  const peakSnowCmHr =
+    maxPrecipMm >= PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM
+      ? estimateSlotSnowRateCmHr(
+          peakRateMmHr,
+          peakPhaseForIntensity,
+          peakSlot?.raw.snowfall,
+          matchedPeakHour
+        )
+      : 0;
+
+  const peakIntensity = classifyHourlyPrecipIntensity({
+    precipMm: peakRateMmHr,
+    snowCm: peakSnowCmHr,
+    precipPhase: peakPhaseForIntensity,
+    weatherCode: matchedPeakHour?.weatherCode ?? peakSlot?.raw.weatherCode,
+    capeJkg: (peakSlot?.raw.cape ?? matchedPeakHour?.cape) ?? undefined,
+    lightningProbPct: (peakSlot?.raw.lightningPotential ?? matchedPeakHour?.lightningProbPct) ?? undefined,
+    isThundersnow: matchedPeakHour?.isThundersnow,
+    blowingSnowRisk: matchedPeakHour?.blowingSnowRisk,
+    isWet: maxPrecipMm >= PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM
+  });
+
   return {
     slots,
     hasPrecipInSlots: slots.some((s) => s.isWet),
@@ -289,7 +404,9 @@ export function resolveRadarNowcastModel(params: {
     peakRateMmHr,
     peakMm,
     dominantPhase,
-    presentPhases: Array.from(presentPhaseSet)
+    presentPhases: Array.from(presentPhaseSet),
+    peakIntensity,
+    peakIntensityBadgeTr: formatNowcastIntensityBadgeTr(peakIntensity)
   };
 }
 
@@ -308,14 +425,18 @@ function RadarNowcastRibbonBase({
     [minutely15, hourly, engineMeta]
   );
 
-  const { slots, hasPrecipInSlots } = model;
+  const { slots } = model;
   const hasOnset = engineMeta?.nextRainOnsetMin != null;
   const hasCessation = engineMeta?.rainCessationMin != null;
   const isVirgaAloft = engineMeta?.radarSummaryCode === "VIRGA_ALOFT";
+  const hasActiveWindowPrecip =
+    model.hasPrecipInSlots &&
+    model.totalMm >= PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM;
 
+  // Tamamen kuru 0–6s penceresinde (totalMm < 0.05, yaklaşan başlangıç yok, yüksekte yağış yok) boş kutu çizme
   const isVisible =
     frameIndex <= 6 &&
-    (hasPrecipInSlots || hasOnset || hasCessation || isVirgaAloft);
+    (hasActiveWindowPrecip || hasOnset || isVirgaAloft);
 
   const lockedSlotIdx = useMemo<number | null>(() => {
     if (slots.length === 0) return null;
@@ -335,7 +456,6 @@ function RadarNowcastRibbonBase({
 
   if (!isVisible) return null;
 
-  const scaleCeilingLabel = formatPrecip(model.peakMm, unit, { per: "15m" });
   const firstHourWindowLabel = formatPrecip(model.firstHourTotalMm, unit);
   const peakHourlyRateLabel = formatPrecip(model.peakRateMmHr, unit, {
     per: "hour"
@@ -368,28 +488,32 @@ function RadarNowcastRibbonBase({
 
   return (
     <section
-      aria-label="15 dakikalık radar yağış nowcast şeridi"
+      aria-label="15 dakikalık yağış takibi"
       className={`surface-panel w-full px-3.5 py-3.5 sm:px-5 sm:py-4 space-y-2.5 ${className ?? ""}`}
     >
-      {/* Üst Rasathane Başlığı, Durum Rozetleri ve Adaptif Tavan Ölçeği */}
+      {/* Üst Başlık ve Yalın Yağış Şiddeti Rozetleri */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <span className="inline-flex items-center gap-1.5 font-display text-xs sm:text-sm font-semibold tracking-tight text-ink-primary">
             <Radar className="h-3.5 w-3.5 shrink-0 text-signal-sky" />
-            <span>15dk Radar Nowcast</span>
-          </span>
-          <span className="rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-ink-muted tabular">
-            0–6s · {slots.length || 24} Dilim
+            <span>15 Dakikalık Yağış Takibi</span>
           </span>
 
-          {model.dominantPhase !== "none" && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-sky-300/30 bg-sky-400/12 px-2 py-0.5 font-mono text-[11px] font-medium text-sky-100 tabular">
+          {model.peakIntensity.tier !== "none" && model.peakIntensityBadgeTr && (
+            <span
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium tabular ${resolveNowcastBadgeTone(
+                model.peakIntensity,
+                model.dominantPhase
+              )}`}
+            >
               {model.dominantPhase === "snow" ? (
                 <Snowflake className="h-3 w-3 shrink-0 text-sky-200" />
+              ) : model.peakIntensity.isConvective ? (
+                <Zap className="h-3 w-3 shrink-0 text-amber-300" />
               ) : (
                 <CloudRain className="h-3 w-3 shrink-0 text-sky-300" />
               )}
-              <span>Faz: {formatRadarPhaseLabelTr(model.dominantPhase)}</span>
+              <span>{model.peakIntensityBadgeTr}</span>
             </span>
           )}
 
@@ -402,7 +526,7 @@ function RadarNowcastRibbonBase({
             </span>
           )}
 
-          {hasCessation && (
+          {hasCessation && hasActiveWindowPrecip && (
             <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/35 bg-emerald-400/12 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-100 tabular">
               <Clock className="h-3 w-3 shrink-0 text-emerald-300" />
               <span>
@@ -414,7 +538,7 @@ function RadarNowcastRibbonBase({
           {isVirgaAloft && (
             <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-400/14 px-2 py-0.5 font-mono text-[11px] font-medium text-amber-100">
               <CloudOff className="h-3 w-3 shrink-0 text-signal-amber" />
-              <span>Üst Atmosfer Virga · Zemine Ulaşmıyor</span>
+              <span>Yüksekte Yağış · Yere Ulaşmıyor</span>
             </span>
           )}
         </div>
@@ -436,16 +560,10 @@ function RadarNowcastRibbonBase({
                 6s Toplam: <strong className="text-ink-primary">{totalWindowLabel}</strong>
               </span>
             )}
-          <span
-            title="15 dakikalık adaptif dikey ölçek tavanı"
-            className="rounded-md border border-[rgba(var(--atmos-accent-rgb),0.28)] bg-[rgba(var(--atmos-accent-rgb),0.10)] px-2 py-0.5 text-[var(--atmos-accent)]"
-          >
-            Tavan: {scaleCeilingLabel}
-          </span>
         </div>
       </div>
 
-      {/* 24 Adet 15-Dakikalık Faz-Duyarlı Hyetograf Çubuğu */}
+      {/* 24 Adet 15-Dakikalık Yağış Çubuğu */}
       {slots.length > 0 && (
         <div className="relative pt-6">
           {inspectedSlot && inspectedVis ? (
@@ -461,7 +579,7 @@ function RadarNowcastRibbonBase({
                 style={{ backgroundColor: inspectedVis.barFocusFill }}
               />
               <span className="min-w-0 break-words sm:truncate">
-                {inspectedSlot.raw.label} · {inspectedSlot.phaseLabelTr} ·{" "}
+                {inspectedSlot.raw.label} · {inspectedSlot.intensityLabelTr} ·{" "}
                 {formatSlotPrecip(inspectedSlot.effectivePrecipMm, unit)} ·{" "}
                 {formatSlotTemp(inspectedSlot.raw.temperature, unit)}
               </span>
@@ -470,10 +588,10 @@ function RadarNowcastRibbonBase({
             <div className="flex items-center justify-between font-mono text-[10px] text-ink-muted tabular">
               <span>
                 {frameIndex === 0
-                  ? "Canlı radar + NWP 15dk akışı (dokun/üzerine gel)"
+                  ? "15 dakikalık canlı yağış akışı (detay için dokun)"
                   : lockedSlotIdx !== null && slots[lockedSlotIdx]
                     ? `Seçili saat hizası: +${frameIndex}s (${slots[lockedSlotIdx].raw.label})`
-                    : "Canlı radar + NWP 15dk akışı (ilk dilimler)"}
+                    : "15 dakikalık canlı yağış akışı (detay için dokun)"}
               </span>
               {model.presentPhases.length > 0 && (
                 <span className="hidden sm:inline-flex items-center gap-2">
@@ -511,7 +629,13 @@ function RadarNowcastRibbonBase({
             />
 
             {slots.map((slot, idx) => {
-              const { raw: pt, isWet, effectivePrecipMm, effectivePhase, phaseLabelTr } = slot;
+              const {
+                raw: pt,
+                isWet,
+                effectivePrecipMm,
+                effectivePhase,
+                intensityLabelTr
+              } = slot;
               const phaseVis = getPrecipPhaseVisual(effectivePhase);
               const rawPct = (effectivePrecipMm / model.peakMm) * 100;
               const barPct = isWet ? Math.min(100, Math.max(10, rawPct)) : 4;
@@ -523,7 +647,7 @@ function RadarNowcastRibbonBase({
 
               const slotPrecipStr = formatSlotPrecip(effectivePrecipMm, unit);
               const slotTempStr = formatSlotTemp(pt.temperature, unit);
-              const tooltipStr = `${pt.label} · ${phaseLabelTr} · ${slotPrecipStr} · ${slotTempStr}`;
+              const tooltipStr = `${pt.label} · ${intensityLabelTr} · ${slotPrecipStr} · ${slotTempStr}`;
 
               return (
                 <button

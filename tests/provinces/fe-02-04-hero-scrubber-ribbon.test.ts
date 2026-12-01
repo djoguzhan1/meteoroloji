@@ -720,7 +720,9 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
         unit: "metric"
       })
     );
-    expect(virgaRibbonHtml).toContain("Üst Atmosfer Virga · Zemine Ulaşmıyor");
+    expect(virgaRibbonHtml).toContain("15 Dakikalık Yağış Takibi");
+    expect(virgaRibbonHtml).toContain("Yüksekte Yağış · Yere Ulaşmıyor");
+    expect(virgaRibbonHtml).not.toContain("Virga");
     expect(virgaRibbonHtml).not.toContain("Faz: Kar");
     expect(virgaRibbonHtml).not.toContain("Faz: Yağmur");
     expect(virgaRibbonHtml).not.toContain("1s Toplam:");
@@ -856,7 +858,9 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
     });
     expect(radarModel.dominantPhase).toBe("snow");
     expect(radarModel.firstHourTotalMm).toBeCloseTo(4.4, 2);
-    expect(ribbonHtml).toContain("Faz: Kar");
+    expect(ribbonHtml).toContain("15 Dakikalık Yağış Takibi");
+    expect(ribbonHtml).toContain("Aşırı Yoğun Kar");
+    expect(ribbonHtml).not.toContain("Faz:");
     expect(ribbonHtml).toContain("1s Toplam:");
     expect(ribbonHtml).toContain("4.4 mm");
     expect(ribbonHtml).toContain("Zirve Hız:");
@@ -1019,7 +1023,9 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
     expect(scrubberHtml).toContain("3.6 mm · PoP %92");
     expect(scrubberHtml).not.toContain("Kar Sınırı");
 
-    expect(ribbonHtml).toContain("Faz: Yağmur");
+    expect(ribbonHtml).toContain("15 Dakikalık Yağış Takibi");
+    expect(ribbonHtml).toContain("Orta Şiddette Yağmur");
+    expect(ribbonHtml).not.toContain("Faz:");
     expect(ribbonHtml).toContain("3.6 mm");
     expect(ribbonHtml).toContain("Zirve Hız: ");
     expect(ribbonHtml).not.toMatch(/Bursa|Uludağ|Marmara|LTBR/i);
@@ -1082,7 +1088,9 @@ describe("FE-02-04: HeroSceneView, TimeScrubber ve RadarNowcastRibbon SSOT & 81-
         unit: "metric"
       })
     );
-    expect(vanRibbonHtml).toContain("Faz: Karla Karışık");
+    expect(vanRibbonHtml).toContain("15 Dakikalık Yağış Takibi");
+    expect(vanRibbonHtml).toContain("Hafif Karla Karışık");
+    expect(vanRibbonHtml).not.toContain("Faz:");
 
     const izmirBundle = buildScenarioBundle({
       location: {
