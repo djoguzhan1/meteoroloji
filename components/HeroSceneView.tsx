@@ -1604,6 +1604,7 @@ export default function HeroSceneView() {
       {isObservatoryPromoted && bundle.snowAndLightning && (
         <SnowAndLightningObservatory
           cityName={bundle.location.name}
+          location={bundle.location}
           daily={bundle.daily}
           hourly={bundle.hourly}
           subseasonal={bundle.subseasonal}
@@ -1698,6 +1699,7 @@ export default function HeroSceneView() {
       {!isObservatoryPromoted && bundle.snowAndLightning && (
         <SnowAndLightningObservatory
           cityName={bundle.location.name}
+          location={bundle.location}
           daily={bundle.daily}
           hourly={bundle.hourly}
           subseasonal={bundle.subseasonal}

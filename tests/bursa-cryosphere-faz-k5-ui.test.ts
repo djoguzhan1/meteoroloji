@@ -376,8 +376,9 @@ describe("ATMOS CRYOSPHERE v6.2 — Faz K5 Observatory UI & Zero-Bleed Contract"
     expect(html).not.toContain("Domaniç Geçidi");
   });
 
-  it("3. supports imperial units cleanly and satisfies RED-05 zero server-module import invariant", () => {
+  it("3. supports imperial units cleanly (localized thresholds & ±0.9°F knife-edge), renders (Şimdi) at 0-min lead, and satisfies RED-05 zero server-module import invariant", () => {
     const cryosphere = makeCryosphereFixture();
+    cryosphere.quantumSnow.asphaltStickLeadMinutes = 0;
     const imperialHtml = renderToStaticMarkup(
       React.createElement(BursaCryosphereObservatoryPanel, {
         cryosphere,
@@ -386,6 +387,9 @@ describe("ATMOS CRYOSPHERE v6.2 — Faz K5 Observatory UI & Zero-Bleed Contract"
     );
     expect(imperialHtml).toContain("°F");
     expect(imperialHtml).toContain("ft");
+    expect(imperialHtml).toContain("±0.9°F Bıçak Sırtı");
+    expect(imperialHtml).toContain("/°F");
+    expect(imperialHtml).toContain("(Şimdi)");
 
     const obsSrc = fs.readFileSync(
       path.join(process.cwd(), "components", "SnowAndLightningObservatory.tsx"),
@@ -395,5 +399,13 @@ describe("ATMOS CRYOSPHERE v6.2 — Faz K5 Observatory UI & Zero-Bleed Contract"
     expect(obsSrc).not.toContain("bursa-cryosphere-ledger");
     expect(obsSrc).not.toContain("bursa-microgrid-2d");
     expect(obsSrc).not.toContain("cloud-kv");
+
+    const weatherSrc = fs.readFileSync(
+      path.join(process.cwd(), "lib", "weather.ts"),
+      "utf8"
+    );
+    expect(weatherSrc).toContain(
+      '(!isBursaDomain || cloudDiskHit.bundle.cryosphere?.version === "6.2")'
+    );
   });
 });

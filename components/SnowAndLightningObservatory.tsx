@@ -1938,13 +1938,13 @@ export function BursaCryosphereObservatoryPanel({
 
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 font-mono text-[10px]">
           {[
-            { label: "≥1 cm", pct: activeHorizon.probGe1CmPct },
-            { label: "≥5 cm", pct: activeHorizon.probGe5CmPct },
-            { label: "≥15 cm", pct: activeHorizon.probGe15CmPct },
-            { label: "≥30 cm", pct: activeHorizon.probGe30CmPct }
+            { key: "ge1", label: `≥${formatSnowDepth(1, unit)}`, pct: activeHorizon.probGe1CmPct },
+            { key: "ge5", label: `≥${formatSnowDepth(5, unit)}`, pct: activeHorizon.probGe5CmPct },
+            { key: "ge15", label: `≥${formatSnowDepth(15, unit)}`, pct: activeHorizon.probGe15CmPct },
+            { key: "ge30", label: `≥${formatSnowDepth(30, unit)}`, pct: activeHorizon.probGe30CmPct }
           ].map((thr) => (
             <div
-              key={thr.label}
+              key={thr.key}
               className="rounded-lg border border-white/[0.07] bg-white/[0.02] px-2.5 py-1.5 space-y-1"
             >
               <div className="flex items-center justify-between">
@@ -1973,7 +1973,7 @@ export function BursaCryosphereObservatoryPanel({
           }`}
         >
           <div className="flex items-center justify-between gap-1 text-[10px] text-ink-muted">
-            <span>±0.5°C Bıçak Sırtı</span>
+            <span>{unit === "imperial" ? "±0.9°F" : "±0.5°C"} Bıçak Sırtı</span>
             {q.knifeEdge72h.isKnifeEdge && (
               <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-100">
                 KRİTİK EŞİK
@@ -1981,11 +1981,16 @@ export function BursaCryosphereObservatoryPanel({
             )}
           </div>
           <p className="text-xs font-semibold text-ink-primary">
-            -0.5°C: {formatSnowDepth(q.knifeEdge72h.snowAtMinus05Cm, unit)} · +0.5°C:{" "}
+            {unit === "imperial" ? "-0.9°F" : "-0.5°C"}:{" "}
+            {formatSnowDepth(q.knifeEdge72h.snowAtMinus05Cm, unit)} ·{" "}
+            {unit === "imperial" ? "+0.9°F" : "+0.5°C"}:{" "}
             {formatSnowDepth(q.knifeEdge72h.snowAtPlus05Cm, unit)}
           </p>
           <p className="text-[10px] text-ink-secondary">
-            Duyarlılık: {q.knifeEdge72h.deltaCmPerDegC.toFixed(1)} cm/°C
+            Duyarlılık:{" "}
+            {unit === "imperial"
+              ? `${formatSnowDepth(q.knifeEdge72h.deltaCmPerDegC / 1.8, unit)}/°F`
+              : `${q.knifeEdge72h.deltaCmPerDegC.toFixed(1)} cm/°C`}
           </p>
         </div>
 
@@ -2023,7 +2028,9 @@ export function BursaCryosphereObservatoryPanel({
             {stickClock
               ? `Asfalt Tutma: ${stickClock}${
                   q.asphaltStickLeadMinutes !== null
-                    ? ` (+${q.asphaltStickLeadMinutes} dk)`
+                    ? q.asphaltStickLeadMinutes === 0
+                      ? " (Şimdi)"
+                      : ` (+${q.asphaltStickLeadMinutes} dk)`
                     : ""
                 }`
               : "Asfaltta kalıcı tutma sinyali yok"}

@@ -2202,7 +2202,8 @@ export async function fetchWeatherBundle(
         cloudDiskHit.fromCloud === true &&
         cloudLookupNowMs - cloudDiskHit.savedAtMs <= CLOUD_FRESH_SERVE_MAX_AGE_MS &&
         cloudDiskHit.bundle.hybrid.activeModels.length >= 4 &&
-        (cloudDiskHit.bundle.freshness?.status ?? "live") === "live"
+        (cloudDiskHit.bundle.freshness?.status ?? "live") === "live" &&
+        (!isBursaDomain || cloudDiskHit.bundle.cryosphere?.version === "6.2")
       ) {
         const cloudReanchored = reanchorWeatherBundleToNow(
           {
