@@ -1509,6 +1509,7 @@ export async function fetchRawSubseasonalEnsemble(params: {
   id?: string | null;
   district?: string | null;
   timeoutMs?: number;
+  bypassCache?: boolean;
 }): Promise<RawSubseasonalDailyPayload | null> {
   const elevSuffix =
     params.elevationM !== undefined && Number.isFinite(params.elevationM)
@@ -1521,7 +1522,7 @@ export async function fetchRawSubseasonalEnsemble(params: {
   const key = `${provPrefix}${params.lat.toFixed(3)},${params.lon.toFixed(3)}${elevSuffix}`;
   const nowMs = Date.now();
   const cached = subseasonalCache.get(key);
-  if (cached && cached.expiresAtMs > nowMs) {
+  if (!params.bypassCache && cached && cached.expiresAtMs > nowMs) {
     return cached.payload;
   }
 

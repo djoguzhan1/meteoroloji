@@ -34,6 +34,15 @@ import {
 } from "./extended-horizon";
 import { isCloudKvEnabled } from "./cloud-kv";
 import {
+  isSynopticCubeEnabled,
+  isValidSynopticPayload,
+  readSynopticCubeForLocation,
+  resetSynopticCubeForTests,
+  stageSynopticStreamWrite,
+  type SynopticLocationIdentity,
+  type SynopticStreamKind
+} from "./synoptic-cube";
+import {
   areLocationsEquivalent,
   buildFreshnessMeta,
   CLOUD_FRESH_SERVE_MAX_AGE_MS,
@@ -1037,6 +1046,7 @@ export function resetWeatherRuntimeCachesForTests(): void {
   modelCacheByProvince.clear();
   windGridCache.clear();
   radarCache = null;
+  resetSynopticCubeForTests();
   resetSubseasonalCacheForTests();
   resetMgmNationalCachesForTests();
   resetMetarCacheForTests();
@@ -1755,6 +1765,7 @@ function resolveSpecStationOverride(
 
 export interface WeatherBundleFetchOptions {
   forceFreshUpstream?: boolean;
+  forceSynopticStreams?: ReadonlyArray<SynopticStreamKind> | "all";
 }
 
 export async function fetchWeatherBundle(
@@ -1865,7 +1876,14 @@ export async function fetchWeatherBundle(
     location.elevation !== undefined && Number.isFinite(location.elevation)
       ? Math.round(location.elevation)
       : "auto";
-  const singleflightForceTag = options?.forceFreshUpstream ? "::force" : "";
+  const singleflightSynTag =
+    options?.forceSynopticStreams === "all"
+      ? "::syn=all"
+      : Array.isArray(options?.forceSynopticStreams) &&
+          options.forceSynopticStreams.length > 0
+        ? `::syn=${[...options.forceSynopticStreams].sort().join(",")}`
+        : "";
+  const singleflightForceTag = `${options?.forceFreshUpstream ? "::force" : ""}${singleflightSynTag}`;
   const singleflightKey = `${resolvedProvinceCode}::${key}::e${singleflightElevTag}${singleflightForceTag}`;
   const existingInFlight = inFlightWeatherByKey.get(singleflightKey);
   if (existingInFlight) {
@@ -2150,7 +2168,57 @@ export async function fetchWeatherBundle(
   );
   aqiUrl.searchParams.set("timezone", "auto");
 
-  // Stage 1: Paralel canlı veri akışı (Bursa Merkez vs 17 Bursa İlçesi vs 80-İl MGM/ALARO vs GLOBAL izole)
+  // Stage 1: Ayrıştırılmış Ham Sinoptik Küp (MGET) + Canlı 0-Kota MGM/METAR/Radar Paralel Akışı
+  const isStreamForced = (stream: SynopticStreamKind): boolean => {
+    if (!options?.forceSynopticStreams) return false;
+    if (options.forceSynopticStreams === "all") return true;
+    return options.forceSynopticStreams.includes(stream);
+  };
+
+  const synopticLocIdentity: SynopticLocationIdentity = {
+    provinceCode: resolvedProvinceCode,
+    id: isCanonicalBursaCenter ? (location.id || "bursa-tr") : location.id,
+    district: isCanonicalBursaCenter ? undefined : location.district,
+    lat: location.lat,
+    lon: location.lon,
+    elevationM: resolvedQueryElevationM,
+    isCanonicalBursaCenter,
+    isBursaDomain
+  };
+
+  const synopticCube = isSynopticCubeEnabled()
+    ? await readSynopticCubeForLocation(synopticLocIdentity, Date.now())
+    : null;
+
+  const useFreshForecastCube = Boolean(
+    !isStreamForced("forecast") && synopticCube?.forecast.fresh
+  );
+  const useFreshHybridCube = Boolean(
+    !isStreamForced("hybrid") && synopticCube?.hybrid.fresh
+  );
+  const useFreshEnsembleCube = Boolean(
+    !isStreamForced("ensemble") && synopticCube?.ensemble.fresh
+  );
+  const useFreshAqiCube = Boolean(
+    !isStreamForced("aqi") && synopticCube?.aqi.fresh
+  );
+  const useFreshMarmaraSstCube = Boolean(
+    isBursaDomain &&
+      !isStreamForced("marmara-sst") &&
+      synopticCube?.marmaraSst.fresh
+  );
+  const useFreshBursaStencilCube = Boolean(
+    isBursaDomain &&
+      !isStreamForced("bursa-stencil") &&
+      synopticCube?.bursaStencil.fresh
+  );
+  const useFreshLaggedCube = Boolean(
+    !isStreamForced("lagged") && synopticCube?.lagged.fresh
+  );
+  const useFreshSubseasonalCube = Boolean(
+    !isStreamForced("subseasonal") && synopticCube?.subseasonal.fresh
+  );
+
   const effectiveBursaRefElev =
     location.elevation ?? bursaDistrictProfile?.effectiveElevationM ?? 100;
   const [
@@ -2161,23 +2229,31 @@ export async function fetchWeatherBundle(
     metarNetwork,
     rawBursaMesh,
     mgmForecasts,
-    marmaraSstBundle,
-    bursaStencilMap,
+    fetchedMarmaraSst,
+    fetchedBursaStencil,
     rawNationalMgmMesh,
     nationalMgmForecasts,
-    laggedRunsMap,
-    rawSubseasonal,
+    fetchedLaggedRuns,
+    fetchedSubseasonal,
     bursaDistrictHourlyMgm,
     uludagSupplement
   ] = await Promise.all([
-    fetchWithRetry(forecastUrl.toString(), 8500, 1, 4500).catch(() => null),
-    fetchWithRetry(hybridUrl.toString(), 7500, 1, 4000).catch(() => null),
-    fetchWithRetry(ensembleUrl.toString(), 7000, 1, 3800).catch(() => null),
-    withBoundedSecondaryTimeout(
-      fetchWithRetry(aqiUrl.toString(), 5000, 0).catch(() => null),
-      5500,
-      null
-    ),
+    useFreshForecastCube
+      ? Promise.resolve(null)
+      : fetchWithRetry(forecastUrl.toString(), 8500, 1, 4500).catch(() => null),
+    useFreshHybridCube
+      ? Promise.resolve(null)
+      : fetchWithRetry(hybridUrl.toString(), 7500, 1, 4000).catch(() => null),
+    useFreshEnsembleCube
+      ? Promise.resolve(null)
+      : fetchWithRetry(ensembleUrl.toString(), 7000, 1, 3800).catch(() => null),
+    useFreshAqiCube
+      ? Promise.resolve(null)
+      : withBoundedSecondaryTimeout(
+          fetchWithRetry(aqiUrl.toString(), 5000, 0).catch(() => null),
+          5500,
+          null
+        ),
     fetchMetarNetworkHistory(location.lat, location.lon, 4, 85, {
       provinceCode: resolvedProvinceCode
     }).catch(() => []),
@@ -2195,8 +2271,16 @@ export async function fetchWeatherBundle(
           () => null
         )
       : Promise.resolve(null),
-    isBursaDomain ? withBoundedSecondaryTimeout(fetchMarmaraLiveSst().catch(() => null), 5500, null) : Promise.resolve(null),
-    isBursaDomain ? fetchBursa9PointStencil().catch(() => new Map()) : Promise.resolve(new Map()),
+    !isBursaDomain
+      ? Promise.resolve(null)
+      : useFreshMarmaraSstCube
+        ? Promise.resolve(synopticCube!.marmaraSst.fresh)
+        : withBoundedSecondaryTimeout(fetchMarmaraLiveSst().catch(() => null), 5500, null),
+    !isBursaDomain
+      ? Promise.resolve(new Map())
+      : useFreshBursaStencilCube
+        ? Promise.resolve(synopticCube!.bursaStencil.fresh!)
+        : fetchBursa9PointStencil().catch(() => new Map()),
     nationalProvinceCode
       ? fetchProvinceMgmMesh(nationalProvinceCode, {
           targetLat: location.lat,
@@ -2221,31 +2305,36 @@ export async function fetchWeatherBundle(
           stationOverrides: provinceSpec?.stationOverrides
         }).catch(() => null)
       : Promise.resolve(null),
-    withBoundedSecondaryTimeout(
-      fetchOpenMeteoLaggedRuns({
-        lat: location.lat,
-        lon: location.lon,
-        elevationM: resolvedQueryElevationM,
-        forecastDays: 15,
-        timeoutMs: 5200
-      }).catch(() => new Map()),
-      5500,
-      new Map()
-    ),
-    withBoundedSecondaryTimeout(
-      fetchRawSubseasonalEnsemble({
-        lat: location.lat,
-        lon: location.lon,
-        elevationM: resolvedQueryElevationM,
-        provinceCode: resolvedProvinceCode,
-        id: location.id,
-        district: location.district,
-        timeoutMs: 5200,
-        ...(location.name ? { name: location.name } : {})
-      } as Parameters<typeof fetchRawSubseasonalEnsemble>[0]).catch(() => null),
-      5500,
-      null
-    ),
+    useFreshLaggedCube
+      ? Promise.resolve(synopticCube!.lagged.fresh!)
+      : withBoundedSecondaryTimeout(
+          fetchOpenMeteoLaggedRuns({
+            lat: location.lat,
+            lon: location.lon,
+            elevationM: resolvedQueryElevationM,
+            forecastDays: 15,
+            timeoutMs: 5200
+          }).catch(() => new Map()),
+          5500,
+          new Map()
+        ),
+    useFreshSubseasonalCube
+      ? Promise.resolve(synopticCube!.subseasonal.fresh)
+      : withBoundedSecondaryTimeout(
+          fetchRawSubseasonalEnsemble({
+            lat: location.lat,
+            lon: location.lon,
+            elevationM: resolvedQueryElevationM,
+            provinceCode: resolvedProvinceCode,
+            id: location.id,
+            district: location.district,
+            timeoutMs: 5200,
+            bypassCache: isStreamForced("subseasonal"),
+            ...(location.name ? { name: location.name } : {})
+          } as Parameters<typeof fetchRawSubseasonalEnsemble>[0]).catch(() => null),
+          5500,
+          null
+        ),
     isBursaDistrictMode && bursaDistrictProfile
       ? fetchBursaDistrictHourlyMgm(bursaDistrictProfile).catch(() => null)
       : Promise.resolve(null),
@@ -2277,7 +2366,106 @@ export async function fetchWeatherBundle(
     reconciledBursaDistrict?.liveSnowpackCm ?? uludagSupplement?.liveSnowpackCm ?? null;
   const nationalMgmMesh = normalizeNationalMeshPrimaryCenterQc(rawNationalMgmMesh);
 
-  if (!forecastRes || !forecastRes.ok) {
+  const stageSaveNowMs = Date.now();
+  let forecastFromSynopticCube = false;
+  let forecastUsedStaleSynoptic = false;
+  let hybridUsedStaleSynoptic = false;
+
+  const marmaraSstBundle = isBursaDomain
+    ? useFreshMarmaraSstCube
+      ? fetchedMarmaraSst
+      : fetchedMarmaraSst !== null
+        ? (stageSynopticStreamWrite(
+            synopticLocIdentity,
+            "marmara-sst",
+            fetchedMarmaraSst,
+            stageSaveNowMs
+          ),
+          fetchedMarmaraSst)
+        : (synopticCube?.marmaraSst.stale ?? null)
+    : null;
+
+  const bursaStencilMap = isBursaDomain
+    ? useFreshBursaStencilCube
+      ? fetchedBursaStencil
+      : fetchedBursaStencil.size > 0
+        ? (stageSynopticStreamWrite(
+            synopticLocIdentity,
+            "bursa-stencil",
+            fetchedBursaStencil,
+            stageSaveNowMs
+          ),
+          fetchedBursaStencil)
+        : (synopticCube?.bursaStencil.stale ?? fetchedBursaStencil)
+    : fetchedBursaStencil;
+
+  const laggedRunsMap = useFreshLaggedCube
+    ? fetchedLaggedRuns
+    : fetchedLaggedRuns.size > 0
+      ? (stageSynopticStreamWrite(
+          synopticLocIdentity,
+          "lagged",
+          fetchedLaggedRuns,
+          stageSaveNowMs
+        ),
+        fetchedLaggedRuns)
+      : (synopticCube?.lagged.stale ?? fetchedLaggedRuns);
+
+  const rawSubseasonal = useFreshSubseasonalCube
+    ? fetchedSubseasonal
+    : fetchedSubseasonal && isValidSynopticPayload("subseasonal", fetchedSubseasonal)
+      ? (stageSynopticStreamWrite(
+          synopticLocIdentity,
+          "subseasonal",
+          fetchedSubseasonal,
+          stageSaveNowMs
+        ),
+        fetchedSubseasonal)
+      : (synopticCube?.subseasonal.stale ?? fetchedSubseasonal);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let fJson: any = null;
+  if (useFreshForecastCube && synopticCube?.forecast.fresh) {
+    fJson = synopticCube.forecast.fresh;
+    forecastFromSynopticCube = true;
+  } else if (forecastRes && forecastRes.ok) {
+    const parsedFJson = await forecastRes.json().catch(() => null);
+    if (
+      parsedFJson &&
+      Array.isArray(parsedFJson?.hourly?.time) &&
+      parsedFJson.hourly.time.length > 0
+    ) {
+      fJson = parsedFJson;
+      stageSynopticStreamWrite(
+        synopticLocIdentity,
+        "forecast",
+        fJson,
+        stageSaveNowMs
+      );
+    } else if (synopticCube?.forecast.stale) {
+      fJson = synopticCube.forecast.stale;
+      forecastFromSynopticCube = true;
+      forecastUsedStaleSynoptic = true;
+    } else {
+      const staleBundle = resolveStaleWeatherFallback(
+        resolvedProvinceCode,
+        location,
+        key,
+        "Ana model verisi eksik veya kesik alındı",
+        Date.now(),
+        {
+          elevationM: resolvedQueryElevationM,
+          isCanonicalBursaCenter
+        }
+      );
+      if (staleBundle) return staleBundle;
+      throw new Error("Open-Meteo forecast payload invalid");
+    }
+  } else if (synopticCube?.forecast.stale) {
+    fJson = synopticCube.forecast.stale;
+    forecastFromSynopticCube = true;
+    forecastUsedStaleSynoptic = true;
+  } else {
     const failReason = forecastRes
       ? `Ana model servisi HTTP ${forecastRes.status} yanıtı verdi`
       : "Ana model servisine bağlantı kurulamadı";
@@ -2300,30 +2488,78 @@ export async function fetchWeatherBundle(
     );
   }
 
-  const fJson = await forecastRes.json().catch(() => null);
-  if (!fJson || !Array.isArray(fJson?.hourly?.time) || fJson.hourly.time.length === 0) {
-    const staleBundle = resolveStaleWeatherFallback(
-      resolvedProvinceCode,
-      location,
-      key,
-      "Ana model verisi eksik veya kesik alındı",
-      Date.now(),
-      {
-        elevationM: resolvedQueryElevationM,
-        isCanonicalBursaCenter
-      }
-    );
-    if (staleBundle) return staleBundle;
-    throw new Error("Open-Meteo forecast payload invalid");
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let hJson: any = null;
+  if (useFreshHybridCube && synopticCube?.hybrid.fresh) {
+    hJson = synopticCube.hybrid.fresh;
+  } else {
+    const parsedHJson =
+      hybridRes && hybridRes.ok
+        ? await hybridRes.json().catch(() => null)
+        : null;
+    if (parsedHJson && isValidSynopticPayload("hybrid", parsedHJson)) {
+      hJson = parsedHJson;
+      stageSynopticStreamWrite(
+        synopticLocIdentity,
+        "hybrid",
+        hJson,
+        stageSaveNowMs
+      );
+    } else if (synopticCube?.hybrid.stale) {
+      hJson = synopticCube.hybrid.stale;
+      hybridUsedStaleSynoptic = true;
+    } else {
+      hJson = parsedHJson;
+    }
   }
 
-  const hJson = hybridRes && hybridRes.ok ? await hybridRes.json().catch(() => null) : null;
-  const eJson = ensRes && ensRes.ok ? await ensRes.json().catch(() => null) : null;
-  const aJson = aqiRes && aqiRes.ok ? await aqiRes.json().catch(() => null) : null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let eJson: any = null;
+  if (useFreshEnsembleCube && synopticCube?.ensemble.fresh) {
+    eJson = synopticCube.ensemble.fresh;
+  } else {
+    const parsedEJson =
+      ensRes && ensRes.ok ? await ensRes.json().catch(() => null) : null;
+    if (parsedEJson && isValidSynopticPayload("ensemble", parsedEJson)) {
+      eJson = parsedEJson;
+      stageSynopticStreamWrite(
+        synopticLocIdentity,
+        "ensemble",
+        eJson,
+        stageSaveNowMs
+      );
+    } else if (synopticCube?.ensemble.stale) {
+      eJson = synopticCube.ensemble.stale;
+    } else {
+      eJson = parsedEJson;
+    }
+  }
 
-  const cur = fJson.current ?? {};
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let aJson: any = null;
+  if (useFreshAqiCube && synopticCube?.aqi.fresh) {
+    aJson = synopticCube.aqi.fresh;
+  } else {
+    const parsedAJson =
+      aqiRes && aqiRes.ok ? await aqiRes.json().catch(() => null) : null;
+    if (parsedAJson && isValidSynopticPayload("aqi", parsedAJson)) {
+      aJson = parsedAJson;
+      stageSynopticStreamWrite(
+        synopticLocIdentity,
+        "aqi",
+        aJson,
+        stageSaveNowMs
+      );
+    } else if (synopticCube?.aqi.stale) {
+      aJson = synopticCube.aqi.stale;
+    } else {
+      aJson = parsedAJson;
+    }
+  }
+
+  const rawCurFromForecast = fJson.current ?? {};
   const hourlyRaw = fJson.hourly ?? {};
-  const dailyRaw = fJson.daily ?? {};
+  let dailyRaw = fJson.daily ?? {};
   const min15Raw = fJson.minutely_15 ?? null;
   const times: string[] = hourlyRaw.time ?? [];
   const utcOffsetSeconds = Number(fJson.utc_offset_seconds ?? 0);
@@ -2367,12 +2603,18 @@ export async function fetchWeatherBundle(
 
   const ensIndex = buildEnsembleIndex(eJson);
 
-  const curTimeRaw = typeof cur.time === "string" ? cur.time.trim() : "";
+  const rawCurTimeRaw =
+    typeof rawCurFromForecast.time === "string"
+      ? rawCurFromForecast.time.trim()
+      : "";
   const nowRefForStartMs = Date.now();
+  const liveLocalIsoMinute =
+    tzResolver.epochMsToLocalParts(nowRefForStartMs).isoMinute;
+  const curTimeRaw = forecastFromSynopticCube
+    ? liveLocalIsoMinute
+    : rawCurTimeRaw;
   const curTimeStr =
-    curTimeRaw.length > 0
-      ? curTimeRaw
-      : tzResolver.epochMsToLocalParts(nowRefForStartMs).isoMinute;
+    curTimeRaw.length > 0 ? curTimeRaw : liveLocalIsoMinute;
   const startIdx = resolveDstSafeStartHourIndex({
     times,
     timesUtcMs: timesUtcDates.map((d) => d.getTime()),
@@ -2382,7 +2624,73 @@ export async function fetchWeatherBundle(
     nowEpochMs: nowRefForStartMs
   });
 
+  const cur =
+    forecastFromSynopticCube &&
+    rawCurTimeRaw.slice(0, 13) !== String(times[startIdx] ?? "").slice(0, 13)
+      ? {
+          ...rawCurFromForecast,
+          time: curTimeStr,
+          temperature_2m:
+            hourlyRaw.temperature_2m?.[startIdx] ??
+            rawCurFromForecast.temperature_2m,
+          apparent_temperature:
+            hourlyRaw.apparent_temperature?.[startIdx] ??
+            rawCurFromForecast.apparent_temperature,
+          relative_humidity_2m:
+            hourlyRaw.relative_humidity_2m?.[startIdx] ??
+            rawCurFromForecast.relative_humidity_2m,
+          dew_point_2m:
+            hourlyRaw.dew_point_2m?.[startIdx] ??
+            rawCurFromForecast.dew_point_2m,
+          pressure_msl:
+            hourlyRaw.pressure_msl?.[startIdx] ??
+            rawCurFromForecast.pressure_msl,
+          cloud_cover:
+            hourlyRaw.cloud_cover?.[startIdx] ??
+            rawCurFromForecast.cloud_cover,
+          wind_speed_10m:
+            hourlyRaw.wind_speed_10m?.[startIdx] ??
+            rawCurFromForecast.wind_speed_10m,
+          wind_gusts_10m:
+            hourlyRaw.wind_gusts_10m?.[startIdx] ??
+            rawCurFromForecast.wind_gusts_10m,
+          wind_direction_10m:
+            hourlyRaw.wind_direction_10m?.[startIdx] ??
+            rawCurFromForecast.wind_direction_10m,
+          precipitation:
+            hourlyRaw.precipitation?.[startIdx] ??
+            rawCurFromForecast.precipitation,
+          rain: hourlyRaw.rain?.[startIdx] ?? rawCurFromForecast.rain,
+          snowfall:
+            hourlyRaw.snowfall?.[startIdx] ?? rawCurFromForecast.snowfall,
+          weather_code:
+            hourlyRaw.weather_code?.[startIdx] ??
+            rawCurFromForecast.weather_code,
+          is_day: undefined
+        }
+      : rawCurFromForecast;
+
   const originTodayYmd = String(times[startIdx] ?? curTimeStr).slice(0, 10);
+
+  if (
+    forecastFromSynopticCube &&
+    Array.isArray(dailyRaw?.time) &&
+    dailyRaw.time.length > 1 &&
+    String(dailyRaw.time[0]) < originTodayYmd
+  ) {
+    const dayShiftIdx = (dailyRaw.time as string[]).findIndex(
+      (d) => String(d) >= originTodayYmd
+    );
+    if (dayShiftIdx > 0) {
+      const shiftedDaily: Record<string, unknown> = {};
+      for (const [dKey, dVal] of Object.entries(dailyRaw)) {
+        shiftedDaily[dKey] = Array.isArray(dVal)
+          ? dVal.slice(dayShiftIdx)
+          : dVal;
+      }
+      dailyRaw = shiftedDaily;
+    }
+  }
 
   // Sub-hourly exact timestamp fraction [0..1]
   const parsedCurMinutes = Number(curTimeStr.slice(14, 16));
@@ -6649,16 +6957,29 @@ export async function fetchWeatherBundle(
   if (min15Raw && Array.isArray(min15Raw.time)) {
     const mTimes: string[] = min15Raw.time;
     const baseHour0 = nominalHour0 ?? hourly[0];
-    for (let j = 0; j < Math.min(24, mTimes.length); j++) {
+    const min15StartIdx = (() => {
+      if (!forecastFromSynopticCube) return 0;
+      const qMin = Math.floor(
+        (Number.isFinite(parsedCurMinutes) ? parsedCurMinutes : 0) / 15
+      ) * 15;
+      const curQuarterIso = `${curTimeStr.slice(0, 14)}${String(qMin).padStart(2, "0")}`;
+      return mTimes.findIndex((t) => String(t) >= curQuarterIso);
+    })();
+    const min15EndIdx =
+      min15StartIdx >= 0
+        ? Math.min(mTimes.length, min15StartIdx + 24)
+        : 0;
+    for (let j = Math.max(0, min15StartIdx); j < min15EndIdx; j++) {
+      const relJ = j - Math.max(0, min15StartIdx);
       const tStr = String(mTimes[j]);
       const mTemp = Number(
         (
           Number(min15Raw.temperature_2m?.[j] ?? baseHour0?.temperature ?? 0) +
-          firstHourTempShiftC * Math.exp(-j / 16)
+          firstHourTempShiftC * Math.exp(-relJ / 16)
         ).toFixed(1)
       );
       const raw15Mm = Math.max(0, Number(min15Raw.precipitation?.[j] ?? 0));
-      const offsetMin = j * 15;
+      const offsetMin = relJ * 15;
       const radarSlice15 =
         offsetMin < 180 && radarNowcast.radarAvailable
           ? radarNowcast.steps5Min.filter(
@@ -8297,6 +8618,9 @@ export async function fetchWeatherBundle(
   const degradedStreams: string[] = [];
   if (hybridFailed) degradedStreams.push("8-Model NWP Havuzu");
   if (ensembleFailed) degradedStreams.push("212-Üye Ensemble");
+  if (forecastUsedStaleSynoptic || hybridUsedStaleSynoptic) {
+    degradedStreams.push("Sinoptik Küp Yedek Akışı");
+  }
 
   // Anti-Downgrade Guard (strictly province-scoped!)
   if (hybridFailed || activeModels.length < 4) {

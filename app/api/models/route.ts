@@ -8,6 +8,7 @@ import {
   flushAllPendingLedgersSync,
   flushPendingLedgersToCloud
 } from "@/lib/state-ledger";
+import { flushPendingSynopticWritesToCloud } from "@/lib/synoptic-cube";
 import {
   resolveProvinceCode,
   TR_PROVINCE_NAMES_BY_CODE
@@ -215,7 +216,8 @@ export async function GET(request: NextRequest) {
       flushAllPendingLedgersSync();
       return Promise.allSettled([
         flushPendingSnapshotsToCloud(),
-        flushPendingLedgersToCloud()
+        flushPendingLedgersToCloud(),
+        flushPendingSynopticWritesToCloud()
       ]);
     };
     try {

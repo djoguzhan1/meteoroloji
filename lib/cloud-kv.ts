@@ -2,9 +2,10 @@
  * ATMOS v5.0 — Zero-Dependency Upstash Redis REST + Gzip ("gz1:") Cloud KV Adapter
  * File: lib/cloud-kv.ts
  *
- * Provides strictly isolated, fault-tolerant L3/L4 cloud persistence over Upstash Redis REST API:
+ * Provides strictly isolated, fault-tolerant L3/L4 & Synoptic Cube cloud persistence over Upstash Redis REST API:
  *  - Zero external npm packages (native `fetch` + dynamic `process.getBuiltinModule("node:zlib")`)
  *  - Level-6 Gzip + Base64 `"gz1:"` envelope with automatic plain-JSON backward/fallback support
+ *  - Single-round-trip batch reads (`MGET` via `cloudKvMgetJson`) and batch writes (`/pipeline` via `cloudKvSetManyJson`)
  *  - Bounded `AbortSignal.timeout` (`1800 ms` read / `3000 ms` write) and zero-throw error isolation
  *  - Dedicated physical shard keys separating canonical Bursa (`TR-16`), Bursa districts (`TR-16-DIST`),
  *    all 80 national provinces (`TR-XX`), and `GLOBAL`
@@ -38,6 +39,12 @@ export const CLOUD_KV_GZIP_PREFIX = "gz1:" as const;
 export const CLOUD_BURSA_DISTRICT_LEDGER_KEY =
   "atmos:v5:ledger:bursa-tr16-dist" as const;
 
+export interface CloudKvBatchWriteItem {
+  key: string;
+  encodedValue: string;
+  ttlSeconds: number;
+}
+
 export interface CloudKvTransport {
   get(key: string): Promise<string | null> | string | null;
   set(
@@ -45,6 +52,10 @@ export interface CloudKvTransport {
     encodedValue: string,
     ttlSeconds: number
   ): Promise<boolean> | boolean;
+  mget?(
+    keys: string[]
+  ): Promise<Array<string | null>> | Array<string | null>;
+  mset?(entries: CloudKvBatchWriteItem[]): Promise<number> | number;
 }
 
 let customTestTransport: CloudKvTransport | null = null;
@@ -179,7 +190,10 @@ export async function cloudKvSetJson<T>(
   ttlSeconds: number
 ): Promise<boolean> {
   if (!key || !isCloudKvEnabled()) return false;
-  const ttlSec = Math.max(1, Math.round(Number.isFinite(ttlSeconds) ? ttlSeconds : 3600));
+  const ttlSec = Math.max(
+    1,
+    Math.round(Number.isFinite(ttlSeconds) ? ttlSeconds : 3600)
+  );
 
   try {
     const encoded = encodeCloudKvPayload(value);
@@ -212,5 +226,161 @@ export async function cloudKvSetJson<T>(
     return payload.result === "OK" || Boolean(payload.result);
   } catch {
     return false;
+  }
+}
+
+export async function cloudKvMgetJson<T = unknown>(
+  keys: readonly string[]
+): Promise<Array<T | null>> {
+  if (keys.length === 0) return [];
+  if (!isCloudKvEnabled()) return keys.map(() => null);
+
+  try {
+    if (customTestTransport !== null) {
+      if (typeof customTestTransport.mget === "function") {
+        const rawList = await customTestTransport.mget([...keys]);
+        if (!Array.isArray(rawList)) {
+          return keys.map(() => null);
+        }
+        return keys.map((_, idx) => {
+          const item = rawList[idx];
+          return typeof item === "string" && item.length > 0
+            ? decodeCloudKvPayload<T>(item)
+            : null;
+        });
+      }
+      const out: Array<T | null> = [];
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (!k) {
+          out.push(null);
+          continue;
+        }
+        const raw = await customTestTransport.get(k);
+        out.push(
+          typeof raw === "string" && raw.length > 0
+            ? decodeCloudKvPayload<T>(raw)
+            : null
+        );
+      }
+      return out;
+    }
+
+    const cfg = readUpstashEnvConfig();
+    if (!cfg) return keys.map(() => null);
+
+    const res = await fetch(cfg.restUrl, {
+      method: "POST",
+      cache: "no-store",
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(["MGET", ...keys]),
+      signal: AbortSignal.timeout(CLOUD_KV_READ_TIMEOUT_MS)
+    });
+
+    if (!res.ok) return keys.map(() => null);
+    const payload = (await res.json()) as {
+      result?: unknown;
+      error?: unknown;
+    } | null;
+    if (!payload || payload.error !== undefined || !Array.isArray(payload.result)) {
+      return keys.map(() => null);
+    }
+    const resultArr = payload.result as unknown[];
+    return keys.map((_, idx) => {
+      const item = resultArr[idx];
+      return typeof item === "string" && item.length > 0
+        ? decodeCloudKvPayload<T>(item)
+        : null;
+    });
+  } catch {
+    return keys.map(() => null);
+  }
+}
+
+export async function cloudKvSetManyJson(
+  entries: ReadonlyArray<{ key: string; value: unknown; ttlSeconds: number }>
+): Promise<number> {
+  if (entries.length === 0 || !isCloudKvEnabled()) return 0;
+
+  try {
+    const encodedEntries: CloudKvBatchWriteItem[] = [];
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!entry || !entry.key) continue;
+      const ttlSeconds = Math.max(
+        1,
+        Math.round(Number.isFinite(entry.ttlSeconds) ? entry.ttlSeconds : 3600)
+      );
+      encodedEntries.push({
+        key: entry.key,
+        encodedValue: encodeCloudKvPayload(entry.value),
+        ttlSeconds
+      });
+    }
+    if (encodedEntries.length === 0) return 0;
+
+    if (customTestTransport !== null) {
+      if (typeof customTestTransport.mset === "function") {
+        const count = await customTestTransport.mset(encodedEntries);
+        return typeof count === "number" && Number.isFinite(count)
+          ? Math.max(0, Math.min(encodedEntries.length, Math.round(count)))
+          : 0;
+      }
+      let written = 0;
+      for (let i = 0; i < encodedEntries.length; i++) {
+        const item = encodedEntries[i];
+        const ok = await customTestTransport.set(
+          item.key,
+          item.encodedValue,
+          item.ttlSeconds
+        );
+        if (ok) written += 1;
+      }
+      return written;
+    }
+
+    const cfg = readUpstashEnvConfig();
+    if (!cfg) return 0;
+
+    const commands = encodedEntries.map((item) => [
+      "SET",
+      item.key,
+      item.encodedValue,
+      "EX",
+      String(item.ttlSeconds)
+    ]);
+
+    const res = await fetch(`${cfg.restUrl}/pipeline`, {
+      method: "POST",
+      cache: "no-store",
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(commands),
+      signal: AbortSignal.timeout(CLOUD_KV_WRITE_TIMEOUT_MS)
+    });
+
+    if (!res.ok) return 0;
+    const payload = (await res.json()) as unknown;
+    if (!Array.isArray(payload)) return 0;
+
+    let writtenCount = 0;
+    for (let i = 0; i < payload.length; i++) {
+      const item = payload[i] as { result?: unknown; error?: unknown } | null;
+      if (
+        item &&
+        item.error === undefined &&
+        (item.result === "OK" || Boolean(item.result))
+      ) {
+        writtenCount += 1;
+      }
+    }
+    return writtenCount;
+  } catch {
+    return 0;
   }
 }
