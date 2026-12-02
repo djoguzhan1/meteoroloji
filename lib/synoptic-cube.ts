@@ -1,18 +1,12 @@
 /**
- * ATMOS v5.0 — Faz B: Decoupled Raw Synoptic Cube (RAM + Upstash Redis MGET/Pipeline)
+ * ATMOS v5.0 — Faz B & Faz E: Decoupled Raw Synoptic Cube (RAM + Upstash Redis MGET/Pipeline)
  * File: lib/synoptic-cube.ts
  *
- * Decouples the 8 heavy Open-Meteo synoptic streams (`forecast`, `hybrid`, `ensemble`,
- * `subseasonal`, `lagged`, `aqi`, plus Bursa-only `marmara-sst` & `bursa-stencil`) at their
- * true meteorological publication cadences while keeping 0-quota live MGM, METAR, and
- * Doppler Radar executing fresh on every 5-minute physical solver pass:
- *  - Strictly province-, district-, curated-ID-, coordinate-, and elevation-isolated keys
- *  - Physical separation of Bursa domain (`bursa-tr16` for `marmara-sst` / `bursa-stencil`)
- *    so none of the other 80 provinces or `GLOBAL` ever touch Bursa synoptic keys
- *  - Lossless nested `Map` serialization for `LaggedModelSeries.utcTimeIndex`,
- *    `bursaStencilMap`, and `MarmaraSstBundle.hourlySstByUtc`
- *  - Zero-compromise validation shield (`hybrid` with `< 4` models or empty `hourly.time`
- *    is NEVER staged to RAM or Upstash)
+ * Decouples heavy Open-Meteo synoptic streams (`forecast`, `hybrid`, `ensemble`,
+ * `subseasonal`, `lagged`, `aqi`, Bursa-only `marmara-sst` & `bursa-stencil`, plus
+ * Faz E shared 80-province `province-stencil`) at their true meteorological publication
+ * cadences while keeping 0-quota live MGM, METAR, and Doppler Radar executing fresh on
+ * every 5-minute physical solver pass.
  */
 
 import {
@@ -23,7 +17,11 @@ import {
 import type { RawSubseasonalDailyPayload } from "./extended-horizon";
 import { CORE_MODEL_KEYS, CORE_MODEL_META } from "./model-registry";
 import { cloneIsolatedValue } from "./provinces/isolation/namespaced-cache";
-import type { ProvinceCode } from "./provinces/types";
+import {
+  isProvinceStencilEnabledForCode,
+  type ProvinceStencilHourSlice
+} from "./provinces/province-stencil";
+import { isTrProvinceCode, type ProvinceCode } from "./provinces/types";
 import type { LaggedModelSeries } from "./run-consistency";
 import {
   canonicalizeProvinceCenterIdAlias,
@@ -43,7 +41,8 @@ export type SynopticStreamKind =
   | "lagged"
   | "aqi"
   | "marmara-sst"
-  | "bursa-stencil";
+  | "bursa-stencil"
+  | "province-stencil";
 
 export interface SynopticStreamEnvelope<T> {
   version: 5;
@@ -101,6 +100,11 @@ export const SYNOPTIC_STREAM_POLICY: Readonly<
     freshMs: 3 * 3600_000,
     staleMs: 12 * 3600_000,
     bursaOnly: true
+  },
+  "province-stencil": {
+    freshMs: 3 * 3600_000,
+    staleMs: 12 * 3600_000,
+    bursaOnly: false
   }
 });
 
@@ -239,6 +243,21 @@ export function buildSynopticStreamKey(
     if (!inBursa) return null;
     return `atmos:v5:syn:${stream}:bursa-tr16`;
   }
+  if (stream === "province-stencil") {
+    const rawProv =
+      typeof params.provinceCode === "string"
+        ? params.provinceCode.trim().toUpperCase()
+        : "";
+    if (
+      !rawProv ||
+      rawProv === "TR-16" ||
+      rawProv === "GLOBAL" ||
+      !isTrProvinceCode(rawProv)
+    ) {
+      return null;
+    }
+    return `atmos:v5:syn:province-stencil:${rawProv.toLowerCase()}`;
+  }
   const locToken = buildSynopticLocationToken(params);
   return `atmos:v5:syn:${stream}:${locToken}`;
 }
@@ -311,34 +330,54 @@ export function serializeLaggedRunsMap(
 export function deserializeLaggedRunsMap(
   raw: unknown
 ): Map<CoreModelKey, LaggedModelSeries> {
-  const result = new Map<CoreModelKey, LaggedModelSeries>();
+  const out = new Map<CoreModelKey, LaggedModelSeries>();
   if (raw instanceof Map) {
     for (const [k, v] of raw.entries()) {
       const series = v as LaggedModelSeries;
-      result.set(k as CoreModelKey, {
+      out.set(k as CoreModelKey, {
         ...series,
         utcTimeIndex:
           series.utcTimeIndex instanceof Map
             ? new Map(series.utcTimeIndex)
             : undefined,
-        run0TempC: Array.isArray(series.run0TempC) ? [...series.run0TempC] : []
+        run0TempC: Array.isArray(series.run0TempC) ? [...series.run0TempC] : [],
+        runMinus1TempC: Array.isArray(series.runMinus1TempC)
+          ? [...series.runMinus1TempC]
+          : undefined,
+        runMinus2TempC: Array.isArray(series.runMinus2TempC)
+          ? [...series.runMinus2TempC]
+          : undefined,
+        runMinus3TempC: Array.isArray(series.runMinus3TempC)
+          ? [...series.runMinus3TempC]
+          : undefined,
+        run0PrecipMm: Array.isArray(series.run0PrecipMm)
+          ? [...series.run0PrecipMm]
+          : undefined,
+        runMinus1PrecipMm: Array.isArray(series.runMinus1PrecipMm)
+          ? [...series.runMinus1PrecipMm]
+          : undefined,
+        runMinus2PrecipMm: Array.isArray(series.runMinus2PrecipMm)
+          ? [...series.runMinus2PrecipMm]
+          : undefined
       });
     }
-    return result;
+    return out;
   }
 
-  if (!Array.isArray(raw)) return result;
+  if (!Array.isArray(raw)) return out;
 
   for (let i = 0; i < raw.length; i++) {
     const pair = raw[i];
     if (!Array.isArray(pair) || pair.length < 2) continue;
     const coreKey = pair[0] as CoreModelKey;
     const item = pair[1] as SerializedLaggedModelSeries | null;
-    if (!coreKey || !item || !Array.isArray(item.run0TempC)) continue;
+    if (!coreKey || !item || typeof item !== "object" || !Array.isArray(item.run0TempC)) {
+      continue;
+    }
 
-    let restoredUtcMap: Map<string, number> | undefined;
+    let utcMap: Map<string, number> | undefined;
     if (Array.isArray(item.utcTimeIndex)) {
-      restoredUtcMap = new Map<string, number>();
+      utcMap = new Map<string, number>();
       for (let j = 0; j < item.utcTimeIndex.length; j++) {
         const entry = item.utcTimeIndex[j];
         if (
@@ -347,15 +386,15 @@ export function deserializeLaggedRunsMap(
           typeof entry[1] === "number" &&
           Number.isFinite(entry[1])
         ) {
-          restoredUtcMap.set(entry[0], entry[1]);
+          utcMap.set(entry[0], entry[1]);
         }
       }
     }
 
-    result.set(coreKey, {
+    out.set(coreKey, {
       modelKey: item.modelKey ?? coreKey,
-      family: String(item.family ?? ""),
-      ...(restoredUtcMap ? { utcTimeIndex: restoredUtcMap } : {}),
+      family: item.family ?? "",
+      ...(utcMap ? { utcTimeIndex: utcMap } : {}),
       run0TempC: [...item.run0TempC],
       ...(Array.isArray(item.runMinus1TempC)
         ? { runMinus1TempC: [...item.runMinus1TempC] }
@@ -375,12 +414,12 @@ export function deserializeLaggedRunsMap(
       ...(Array.isArray(item.runMinus2PrecipMm)
         ? { runMinus2PrecipMm: [...item.runMinus2PrecipMm] }
         : {}),
-      ...(typeof item.initCycleUtcHour === "number"
+      ...(item.initCycleUtcHour !== undefined
         ? { initCycleUtcHour: item.initCycleUtcHour }
         : {})
     });
   }
-  return result;
+  return out;
 }
 
 export type SerializedBursaStencilMap = Array<[string, BursaStencilHourSlice]>;
@@ -443,6 +482,75 @@ export function deserializeBursaStencilMap(
         typeof v.orhaneliTemp2mC === "number" &&
         Number.isFinite(v.orhaneliTemp2mC)
           ? v.orhaneliTemp2mC
+          : null
+    });
+  }
+  return out;
+}
+
+export type SerializedProvinceStencilMap = Array<
+  [string, ProvinceStencilHourSlice]
+>;
+
+export function serializeProvinceStencilMap(
+  map: ReadonlyMap<string, ProvinceStencilHourSlice>
+): SerializedProvinceStencilMap {
+  const out: SerializedProvinceStencilMap = [];
+  for (const [utcKey, slice] of map.entries()) {
+    out.push([
+      utcKey,
+      {
+        windwardFoehnRh850Pct: slice.windwardFoehnRh850Pct,
+        marineUpwindPrecipMmHr: slice.marineUpwindPrecipMmHr,
+        orographicWallPrecipMmHr: slice.orographicWallPrecipMmHr,
+        leeShadowPrecipMmHr: slice.leeShadowPrecipMmHr,
+        spatialNeighborhoodMm: Array.isArray(slice.spatialNeighborhoodMm)
+          ? [...slice.spatialNeighborhoodMm]
+          : [],
+        targetTemp2mC: slice.targetTemp2mC,
+        upwindTemp2mC: slice.upwindTemp2mC
+      }
+    ]);
+  }
+  return out;
+}
+
+export function deserializeProvinceStencilMap(
+  raw: unknown
+): Map<string, ProvinceStencilHourSlice> {
+  const out = new Map<string, ProvinceStencilHourSlice>();
+  if (raw instanceof Map) {
+    for (const [k, v] of raw.entries()) {
+      out.set(String(k), cloneIsolatedValue(v as ProvinceStencilHourSlice));
+    }
+    return out;
+  }
+  if (!Array.isArray(raw)) return out;
+  for (let i = 0; i < raw.length; i++) {
+    const pair = raw[i];
+    if (!Array.isArray(pair) || pair.length < 2) continue;
+    const k = pair[0];
+    const v = pair[1] as ProvinceStencilHourSlice | null;
+    if (typeof k !== "string" || !v || typeof v !== "object") continue;
+    out.set(k, {
+      windwardFoehnRh850Pct:
+        typeof v.windwardFoehnRh850Pct === "number" &&
+        Number.isFinite(v.windwardFoehnRh850Pct)
+          ? v.windwardFoehnRh850Pct
+          : null,
+      marineUpwindPrecipMmHr: Number(v.marineUpwindPrecipMmHr ?? 0),
+      orographicWallPrecipMmHr: Number(v.orographicWallPrecipMmHr ?? 0),
+      leeShadowPrecipMmHr: Number(v.leeShadowPrecipMmHr ?? 0),
+      spatialNeighborhoodMm: Array.isArray(v.spatialNeighborhoodMm)
+        ? [...v.spatialNeighborhoodMm]
+        : [],
+      targetTemp2mC:
+        typeof v.targetTemp2mC === "number" && Number.isFinite(v.targetTemp2mC)
+          ? v.targetTemp2mC
+          : null,
+      upwindTemp2mC:
+        typeof v.upwindTemp2mC === "number" && Number.isFinite(v.upwindTemp2mC)
+          ? v.upwindTemp2mC
           : null
     });
   }
@@ -612,7 +720,8 @@ export function isValidSynopticPayload(
       const parsed = deserializeMarmaraSstBundle(payload);
       return parsed !== null;
     }
-    case "bursa-stencil": {
+    case "bursa-stencil":
+    case "province-stencil": {
       if (payload instanceof Map) {
         return payload.size > 0;
       }
@@ -638,6 +747,12 @@ function encodeStreamPayloadForStorage(
             payload as ReadonlyMap<string, BursaStencilHourSlice>
           )
         : cloneIsolatedValue(payload);
+    case "province-stencil":
+      return payload instanceof Map
+        ? serializeProvinceStencilMap(
+            payload as ReadonlyMap<string, ProvinceStencilHourSlice>
+          )
+        : cloneIsolatedValue(payload);
     case "marmara-sst":
       return serializeMarmaraSstBundle(payload as MarmaraSstBundle);
     default:
@@ -656,6 +771,10 @@ function decodeStreamPayloadFromStorage(
     }
     case "bursa-stencil": {
       const map = deserializeBursaStencilMap(storedPayload);
+      return map.size > 0 ? map : null;
+    }
+    case "province-stencil": {
+      const map = deserializeProvinceStencilMap(storedPayload);
       return map.size > 0 ? map : null;
     }
     case "marmara-sst": {
@@ -719,6 +838,7 @@ export interface SynopticCubeSnapshot {
   aqi: SynopticStreamSlot<Record<string, any>>;
   marmaraSst: SynopticStreamSlot<MarmaraSstBundle>;
   bursaStencil: SynopticStreamSlot<Map<string, BursaStencilHourSlice>>;
+  provinceStencil: SynopticStreamSlot<Map<string, ProvinceStencilHourSlice>>;
 }
 
 function createEmptyCubeSnapshot(): SynopticCubeSnapshot {
@@ -730,7 +850,8 @@ function createEmptyCubeSnapshot(): SynopticCubeSnapshot {
     lagged: emptySlot(),
     aqi: emptySlot(),
     marmaraSst: emptySlot(),
-    bursaStencil: emptySlot()
+    bursaStencil: emptySlot(),
+    provinceStencil: emptySlot()
   };
 }
 
@@ -746,9 +867,13 @@ export async function readSynopticCubeForLocation(
 
   const inBursaDomain =
     params.provinceCode === "TR-16" && params.isBursaDomain !== false;
-  const baseStreams = inBursaDomain
+  const includeProvinceStencil =
+    !inBursaDomain && isProvinceStencilEnabledForCode(params.provinceCode);
+  const baseStreams: ReadonlyArray<SynopticStreamKind> = inBursaDomain
     ? BURSA_DOMAIN_SYNOPTIC_STREAMS
-    : STANDARD_SYNOPTIC_STREAMS;
+    : includeProvinceStencil
+      ? [...STANDARD_SYNOPTIC_STREAMS, "province-stencil"]
+      : STANDARD_SYNOPTIC_STREAMS;
   const activeStreams =
     Array.isArray(requestedStreams) && requestedStreams.length > 0
       ? baseStreams.filter((s) => requestedStreams.includes(s))
@@ -855,6 +980,8 @@ export async function readSynopticCubeForLocation(
   if (inBursaDomain) {
     snapshot.marmaraSst = assignSlot("marmara-sst");
     snapshot.bursaStencil = assignSlot("bursa-stencil");
+  } else if (includeProvinceStencil) {
+    snapshot.provinceStencil = assignSlot("province-stencil");
   }
 
   return snapshot;

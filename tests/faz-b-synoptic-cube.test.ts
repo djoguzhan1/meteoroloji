@@ -490,7 +490,9 @@ function buildFazBMockFetch(opts: FazBMockOptions) {
     if (parsed.hostname.includes("api.open-meteo.com")) {
       const latRaw = parsed.searchParams.get("latitude") ?? "40";
       if (latRaw.includes(",")) {
-        recordOpenMeteo("bursa-stencil");
+        recordOpenMeteo(
+          latRaw.startsWith("40.23") ? "bursa-stencil" : "province-stencil"
+        );
         if (opts.failAllOpenMeteo) {
           return new Response("Upstream 503", { status: 503 });
         }
@@ -939,11 +941,19 @@ describe("ATMOS v5 — Faz B: Ayrıştırılmış Ham Sinoptik Küp (lib/synopti
     expect(initialRun.hybrid.activeModels.length).toBeGreaterThanOrEqual(8);
     expect(initialRun.hourly[0].time).toBe("2026-12-02T12:00");
     expect(streamCalls.sort()).toEqual(
-      ["aqi", "ensemble", "forecast", "hybrid", "lagged", "subseasonal"].sort()
+      [
+        "aqi",
+        "ensemble",
+        "forecast",
+        "hybrid",
+        "lagged",
+        "province-stencil",
+        "subseasonal"
+      ].sort()
     );
 
     const synFlushed = await flushPendingSynopticWritesToCloud();
-    expect(synFlushed).toBe(6);
+    expect(synFlushed).toBe(7);
     expect(cloud.msetBatches).toHaveLength(1); // Tek /pipeline isteği!
     await flushPendingSnapshotsToCloud();
     await flushPendingLedgersToCloud();
@@ -981,7 +991,7 @@ describe("ATMOS v5 — Faz B: Ayrıştırılmış Ham Sinoptik Küp (lib/synopti
     // 0 adet Open-Meteo çağrısı! Tek MGET ile 6 sinoptik akış çekildi!
     expect(streamCalls).toEqual([]);
     expect(cloud.mgetBatches).toHaveLength(1);
-    expect(cloud.mgetBatches[0]).toHaveLength(6);
+    expect(cloud.mgetBatches[0]).toHaveLength(7);
 
     expect(zeroQuotaLiveRun.freshness?.status).toBe("live");
     expect(zeroQuotaLiveRun.hybrid.activeModels.length).toBeGreaterThanOrEqual(8);

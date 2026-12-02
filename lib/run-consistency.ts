@@ -31,6 +31,14 @@ export interface LaggedModelSeries {
   initCycleUtcHour?: number;
 }
 
+export interface PreBimodalTrendInput {
+  candidateTempC: number;
+  previousLockedTempC?: number | null;
+  utcHourKey?: string;
+  hourIndex: number;
+  laggedModels: ReadonlyArray<LaggedModelSeries>;
+}
+
 export interface LiveAnchorVerification {
   liveObsTempC?: number | null;
   liveRadarRainMmHr?: number | null;
@@ -81,10 +89,99 @@ export interface ForecastStabilitySummary {
   badgeLabelTr: string;
 }
 
+const MODEL_RELIABILITY: Readonly<Record<string, number>> = Object.freeze({
+  ecmwfIfs: 1.28,
+  ecmwfAifs: 1.18,
+  icon: 1.14,
+  ukmo: 1.06,
+  meteofrance: 1.02,
+  gfs: 0.94,
+  gem: 0.88,
+  jma: 0.84
+});
+
 export function getSynopticCycleReliabilityWeight(initCycleUtcHour?: number): number {
   if (initCycleUtcHour === 0 || initCycleUtcHour === 12) return 1.3;
   if (initCycleUtcHour === 6 || initCycleUtcHour === 18) return 0.82;
   return 1.0;
+}
+
+/**
+ * Faz E: İki-modlu (bimodal) çözücülerden ÖNCE gerçek dProg/dt momentum trendini (°C)
+ * L4 kalibreli geçmiş kilit (`previousLockedTempC`) ve `laggedModels` (`R0 - R-1`)
+ * çiftlerinden güvenli biçimde (`[-4.0, +4.0]` sıkıştırmalı) hesaplar.
+ */
+export function estimatePreBimodalDProgDtTrendC(
+  input: PreBimodalTrendInput
+): number {
+  if (
+    typeof input.candidateTempC !== "number" ||
+    !Number.isFinite(input.candidateTempC)
+  ) {
+    return 0;
+  }
+
+  const ledgerDelta =
+    typeof input.previousLockedTempC === "number" &&
+    Number.isFinite(input.previousLockedTempC)
+      ? input.candidateTempC - input.previousLockedTempC
+      : null;
+
+  let sumWeightedDiff = 0;
+  let wPair = 0;
+  const safeHourIndex =
+    typeof input.hourIndex === "number" &&
+    Number.isFinite(input.hourIndex) &&
+    input.hourIndex >= 0
+      ? Math.floor(input.hourIndex)
+      : 0;
+
+  if (Array.isArray(input.laggedModels)) {
+    for (let i = 0; i < input.laggedModels.length; i++) {
+      const m = input.laggedModels[i];
+      if (!m || !Array.isArray(m.run0TempC)) continue;
+      const idx =
+        input.utcHourKey && m.utcTimeIndex instanceof Map
+          ? (m.utcTimeIndex.get(input.utcHourKey) ?? safeHourIndex)
+          : safeHourIndex;
+      if (idx < 0) continue;
+
+      const r0 = m.run0TempC[idx] ?? null;
+      const r1 = m.runMinus1TempC?.[idx] ?? null;
+      if (
+        typeof r0 === "number" &&
+        typeof r1 === "number" &&
+        Number.isFinite(r0) &&
+        Number.isFinite(r1)
+      ) {
+        const modelW = MODEL_RELIABILITY[m.modelKey] ?? 1.0;
+        const cycleW = getSynopticCycleReliabilityWeight(m.initCycleUtcHour);
+        const relW = modelW * cycleW;
+        if (Number.isFinite(relW) && relW > 0) {
+          sumWeightedDiff += relW * (r0 - r1);
+          wPair += relW;
+        }
+      }
+    }
+  }
+
+  const laggedDelta = wPair > 0 ? sumWeightedDiff / wPair : null;
+
+  let raw: number;
+  if (ledgerDelta !== null && laggedDelta !== null) {
+    raw = 0.65 * ledgerDelta + 0.35 * laggedDelta;
+  } else if (ledgerDelta !== null) {
+    raw = ledgerDelta;
+  } else if (laggedDelta !== null) {
+    raw = laggedDelta;
+  } else {
+    return 0;
+  }
+
+  if (!Number.isFinite(raw)) return 0;
+  const clamped = Math.max(-4.0, Math.min(4.0, raw));
+  const rounded = Number(clamped.toFixed(3));
+  return Object.is(rounded, -0) ? 0 : rounded;
 }
 
 /**

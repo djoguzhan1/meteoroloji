@@ -178,6 +178,14 @@ import {
   type RadarMinuteStep
 } from "./radar-nowcast";
 import {
+  applyProvinceStencilPhysicsRefinement,
+  fetchProvince9PointStencil,
+  isProvinceStencilEnabledForCode,
+  type ProvinceStencilHourSlice,
+  resetProvinceStencilCacheForTests
+} from "./provinces/province-stencil";
+import {
+  estimatePreBimodalDProgDtTrendC,
   evaluateHourlyRunConsistency,
   fetchOpenMeteoLaggedRuns,
   type HourlyConsistencyOutput,
@@ -1137,6 +1145,7 @@ export function resetWeatherRuntimeCachesForTests(): void {
   resetSynopticCubeForTests();
   resetSubseasonalCacheForTests();
   resetMgmNationalCachesForTests();
+  resetProvinceStencilCacheForTests();
   resetMetarCacheForTests();
   resetBursaDistrictEngineCachesForTests();
 }
@@ -2352,6 +2361,16 @@ export async function fetchWeatherBundle(
   const useFreshSubseasonalCube = Boolean(
     !isStreamForced("subseasonal") && synopticCube?.subseasonal.fresh
   );
+  const useProvinceStencil = Boolean(
+    isNationalTrProvince &&
+      provinceSpec &&
+      isProvinceStencilEnabledForCode(nationalProvinceCode)
+  );
+  const useFreshProvinceStencilCube = Boolean(
+    useProvinceStencil &&
+      !isStreamForced("province-stencil") &&
+      synopticCube?.provinceStencil.fresh
+  );
 
   const effectiveBursaRefElev =
     location.elevation ?? bursaDistrictProfile?.effectiveElevationM ?? 100;
@@ -2370,7 +2389,8 @@ export async function fetchWeatherBundle(
     fetchedLaggedRuns,
     fetchedSubseasonal,
     bursaDistrictHourlyMgm,
-    uludagSupplement
+    uludagSupplement,
+    fetchedProvinceStencil
   ] = await Promise.all([
     useFreshForecastCube
       ? Promise.resolve(null)
@@ -2476,7 +2496,20 @@ export async function fetchWeatherBundle(
     bursaDistrictProfile &&
     (bursaDistrictProfile.subBasin === "SOUTH_ULUDAG_MOUNTAIN" || effectiveBursaRefElev >= 1200)
       ? supplementUludag17676LiveAndForecast().catch(() => null)
-      : Promise.resolve(null)
+      : Promise.resolve(null),
+    !useProvinceStencil
+      ? Promise.resolve(new Map<string, ProvinceStencilHourSlice>())
+      : useFreshProvinceStencilCube
+        ? Promise.resolve(synopticCube!.provinceStencil.fresh!)
+        : withBoundedSecondaryTimeout(
+            fetchProvince9PointStencil(
+              provinceSpec!,
+              4800,
+              isStreamForced("province-stencil")
+            ).catch(() => new Map<string, ProvinceStencilHourSlice>()),
+            5200,
+            new Map<string, ProvinceStencilHourSlice>()
+          )
   ]);
 
   // Strict TR-16 perimeter guard: strip LTFJ, LTBG & cross-border Yalova/Kocaeli PWS from Bursa mesh
@@ -2532,6 +2565,21 @@ export async function fetchWeatherBundle(
           fetchedBursaStencil)
         : (synopticCube?.bursaStencil.stale ?? fetchedBursaStencil)
     : fetchedBursaStencil;
+
+  const provinceStencilMap: Map<string, ProvinceStencilHourSlice> =
+    useProvinceStencil
+      ? useFreshProvinceStencilCube
+        ? fetchedProvinceStencil
+        : fetchedProvinceStencil.size > 0
+          ? (stageSynopticStreamWrite(
+              synopticLocIdentity,
+              "province-stencil",
+              fetchedProvinceStencil,
+              stageSaveNowMs
+            ),
+            fetchedProvinceStencil)
+          : (synopticCube?.provinceStencil.stale ?? fetchedProvinceStencil)
+      : new Map();
 
   const laggedRunsMap = useFreshLaggedCube
     ? fetchedLaggedRuns
@@ -4692,6 +4740,9 @@ export async function fetchWeatherBundle(
     const sstHourC =
       marmaraSstBundle?.hourlySstByUtc.get(utcKey) ?? marmaraSstBundle?.currentSstC ?? undefined;
     const stencilSlice = bursaStencilMap.get(utcKey) ?? null;
+    const provinceStencilSlice = isNationalTrProvince
+      ? (provinceStencilMap.get(utcKey) ?? null)
+      : null;
 
     const localDistrictMgmStep =
       isBursaDistrictMode && activeDistrictMgmHourlyMap
@@ -5099,12 +5150,15 @@ export async function fetchWeatherBundle(
         drivers: stepAmbientDrivers
       });
 
+      const isCoastalTarget =
+        resolvedNationalTargetMeta.targetSeaMaritimityIndex >= 0.55;
+
       const customHook = runProvinceCustomColumnPhysicsHook(provinceSpec, {
         targetLat: location.lat,
         targetLon: location.lon,
         targetElevationM: cityElevationM,
         subBasinId: resolvedNationalTargetMeta.subBasinId,
-        isCoastal: resolvedNationalTargetMeta.targetSeaMaritimityIndex >= 0.55,
+        isCoastal: isCoastalTarget,
         coastalDistanceKm: resolvedNationalTargetMeta.coastalDistanceKm,
         localHour,
         month: stepMonth,
@@ -5124,7 +5178,7 @@ export async function fetchWeatherBundle(
         hasSnowpack: hasStepSnowpack
       });
 
-      nationalBarrierPrecipMult = customHook.hookApplied
+      const baseBarrierPrecipMult = customHook.hookApplied
         ? mergeEnvelopeMultiplier(
             stepBarrier.precipMultiplier,
             customHook.precipMultiplier,
@@ -5132,6 +5186,22 @@ export async function fetchWeatherBundle(
             2.4
           )
         : stepBarrier.precipMultiplier;
+      const stencilRefinement = applyProvinceStencilPhysicsRefinement({
+        slice: provinceStencilSlice,
+        isGenuineLeeFoehn: stepBarrier.isGenuineLeeFoehn,
+        foehnTempDeltaC: stepBarrier.foehnTempDeltaC,
+        barrierPrecipMultiplier: baseBarrierPrecipMult,
+        isCoastal: isCoastalTarget
+      });
+      const effectiveFoehnTempDeltaC = stencilRefinement.adjustedFoehnTempDeltaC;
+      nationalBarrierPrecipMult = stencilRefinement.adjustedPrecipMultiplier;
+      if (stencilRefinement.stencilApplied) {
+        nationalStepBarrier = {
+          ...stepBarrier,
+          foehnTempDeltaC: effectiveFoehnTempDeltaC,
+          precipMultiplier: nationalBarrierPrecipMult
+        };
+      }
       nationalVenturiSpeedMult = customHook.hookApplied
         ? mergeEnvelopeMultiplier(
             Math.min(1.48, stepVenturi.speedMultiplier),
@@ -5211,7 +5281,7 @@ export async function fetchWeatherBundle(
         : 0;
 
       const baseMicroTemp =
-        0.55 * stepBarrier.foehnTempDeltaC +
+        0.55 * effectiveFoehnTempDeltaC +
         stepMicro.seaBreezeOffsetC +
         stratusSolarPenalty;
       const mergedMicroclimateOffsetC = customHook.hookApplied
@@ -5298,6 +5368,17 @@ export async function fetchWeatherBundle(
         ).toFixed(1)
       );
 
+      const nationalPreBimodalTrendC =
+        leadHour >= 54
+          ? estimatePreBimodalDProgDtTrendC({
+              candidateTempC: kalmanFallbackTemp,
+              previousLockedTempC: priorRun1?.hours[utcKey]?.tempC ?? null,
+              utcHourKey: utcKey,
+              hourIndex: leadHour,
+              laggedModels: laggedSeriesList
+            })
+          : 0;
+
       nationalCalHour = evaluateProvinceCalibratedHour({
         leadHours: leadHour,
         localHour,
@@ -5312,7 +5393,7 @@ export async function fetchWeatherBundle(
         drivers: {
           radiativeClearNight: radNightSignal,
           solarHeating: Math.min(1.2, swEst / 750),
-          foehnProjection: stepBarrier.foehnTempDeltaC / 4.0,
+          foehnProjection: effectiveFoehnTempDeltaC / 4.0,
           onshoreSstDeltaC: onshoreSstDelta,
           windDirDeg: rawWindDir,
           windSpeedKmh: fusedWindSpeed,
@@ -5337,7 +5418,7 @@ export async function fetchWeatherBundle(
         },
         centerElevationM: provinceSpec.primaryCenter.demVerifiedElevationM,
         distFromCenterKm: resolvedNationalTargetMeta?.distFromPrimaryCenterKm,
-        externalFoehnDeltaC: Math.max(0, stepBarrier.foehnTempDeltaC),
+        externalFoehnDeltaC: Math.max(0, effectiveFoehnTempDeltaC),
         targetElevationM: cityElevationM,
         referenceElevationM: cityElevationM,
         microclimateOffsetC: mergedMicroclimateOffsetC,
@@ -5345,6 +5426,7 @@ export async function fetchWeatherBundle(
         liveKalmanMos: mos,
         liveOriginResidualC: nationalLiveOriginResidualC,
         targetSynopticContext: targetSynopticCtx,
+        dProgDtTrendC: nationalPreBimodalTrendC,
         ensembleTempMembersC: ensTempWeighted?.values ?? null,
         ensembleTempWeights: ensTempWeighted?.weights ?? null,
         ensemblePopPct: baseFusedPrecip.precipProbabilityPct
@@ -5375,7 +5457,13 @@ export async function fetchWeatherBundle(
         emosTempC: physAdjustedTemp,
         ensembleMembersC: ensTempWeighted.values,
         ensembleWeights: ensTempWeighted.weights,
-        dProgDtTrendC: 0
+        dProgDtTrendC: estimatePreBimodalDProgDtTrendC({
+          candidateTempC: physAdjustedTemp,
+          previousLockedTempC: priorRun1?.hours[utcKey]?.tempC ?? null,
+          utcHourKey: utcKey,
+          hourIndex: leadHour,
+          laggedModels: laggedSeriesList
+        })
       });
       if (bimodal.isBimodal) {
         physAdjustedTemp = bimodal.adjustedTempC;
@@ -5543,7 +5631,9 @@ export async function fetchWeatherBundle(
         precipMmHr: Math.max(0, precipSnap[mk] ?? 0) * effOroPrecipMult,
         weight: leadPrecipW[mk] ?? 0.06
       })),
-      spatialNeighborhoodMm: stencilSlice?.spatialNeighborhoodMm,
+      spatialNeighborhoodMm: isBursaDomain
+        ? stencilSlice?.spatialNeighborhoodMm
+        : provinceStencilSlice?.spatialNeighborhoodMm,
       temporalWindowPopPct: Math.round(precipWin.windowMaxWetFrac * 100),
       mgmOfficialWet: mgmWetFlag,
       ensemblePopPct: baseFusedPrecip.precipProbabilityPct,
@@ -6306,10 +6396,13 @@ export async function fetchWeatherBundle(
 
       const prevLock1 = priorRun1?.hours[utcKey] ?? null;
       const prevLock2 = priorRun2?.hours[utcKey] ?? null;
-      const prelimTrend =
-        prevLock1 && bursaExtendedCandidate !== null
-          ? bursaExtendedCandidate - prevLock1.tempC
-          : 0;
+      const prelimTrend = estimatePreBimodalDProgDtTrendC({
+        candidateTempC: bursaExtendedCandidate ?? rawTemp,
+        previousLockedTempC: prevLock1?.tempC ?? null,
+        utcHourKey: utcKey,
+        hourIndex: i,
+        laggedModels: laggedSeriesList
+      });
 
       const extCal = calibrateExtendedSynopticHour({
         leadHour,

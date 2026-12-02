@@ -879,7 +879,7 @@ describe("Kategori 3 — Kesintisiz Tahmin Şelalesi, Şehir İzolasyonu ve Otom
 
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.includes("api.open-meteo.com/v1/forecast") && !url.includes("models=")) {
+      if (url.includes("api.open-meteo.com/v1/forecast") && !url.includes("models=") && !(new URL(url).searchParams.get("latitude") ?? "").includes(",")) {
         if (url.includes("latitude=38.3949")) {
           izmirForecastCalls += 1;
           if (!simulatedFirst429) {

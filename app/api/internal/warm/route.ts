@@ -24,7 +24,8 @@ const VALID_SYNOPTIC_STREAMS = new Set<SynopticStreamKind>([
   "lagged",
   "aqi",
   "marmara-sst",
-  "bursa-stencil"
+  "bursa-stencil",
+  "province-stencil"
 ]);
 
 interface AuthCheckResult {

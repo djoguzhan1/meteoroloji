@@ -311,6 +311,27 @@ function buildFazCMockFetch(opts: FazCMockOptions) {
       // Wind-grid 25 nokta çağrısı
       if (
         latParam.includes(",") &&
+        curParam !== "wind_speed_10m,wind_direction_10m"
+      ) {
+        const nPts = latParam.split(",").length;
+        const sSlice = ensUtcTimes.slice(0, 192);
+        return new Response(
+          JSON.stringify(
+            Array.from({ length: nPts }, () => ({
+              hourly: {
+                time: sSlice,
+                temperature_2m: sSlice.map(() => baseT),
+                precipitation: sSlice.map(() => 0),
+                relative_humidity_850hPa: sSlice.map(() => 60)
+              }
+            }))
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (
+        latParam.includes(",") &&
         curParam === "wind_speed_10m,wind_direction_10m"
       ) {
         const pts = Array.from({ length: 25 }, (_, i) => ({
@@ -635,7 +656,8 @@ describe("ATMOS v5 — Faz C: /api/models 0-Kota Türetme, /api/wind-grid Bulut 
         if (
           (u.includes("customer-api.open-meteo.com") ||
             u.includes("//api.open-meteo.com")) &&
-          !u.includes("models=")
+          !u.includes("models=") &&
+          !(new URL(u).searchParams.get("latitude") ?? "").includes(",")
         ) {
           attemptCount += 1;
           if (attemptCount === 1) {
@@ -683,7 +705,7 @@ describe("ATMOS v5 — Faz C: /api/models 0-Kota Türetme, /api/wind-grid Bulut 
 
     // 1) fetchWeatherBundle ile syn:hybrid + syn:forecast buluta yazılır (L3 models snapshot yazılmadı!)
     await fetchWeatherBundle(istanbul);
-    expect(await flushPendingSynopticWritesToCloud()).toBe(6);
+    expect(await flushPendingSynopticWritesToCloud()).toBe(7);
 
     // 2) t0 + 20 dk (09:20Z = 12:20 TRT): RAM & yerel disk tamamen sıfırlanır; Open-Meteo tüm uçlarda 503 döner
     const t20m = t0 + 20 * 60_000;
