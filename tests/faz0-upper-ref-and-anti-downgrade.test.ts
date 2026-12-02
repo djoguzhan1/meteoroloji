@@ -816,4 +816,69 @@ describe("ATMOS v5 — Faz 0: 850/700 hPa Canlı Fizik & Anti-Downgrade / L4 Def
     ).toBeNull();
     expect(fs.existsSync(tmpSnapshotPath)).toBe(false);
   });
+
+  it("7. Sıfır-Güven Ek Kalkanları: <4 model koşusu L4 calibratedRuns defterini ezmez ve >3s sağlıklı 8-model L2 RAM kaydı tekil hybridFailed ile silinmez", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const t0 = Date.parse("2026-12-02T08:00:00.000Z");
+    const tLater = t0 + (3 * 60 + 30) * 60 * 1000; // +3s 30dk (>3s Anti-Downgrade, <24s staleUntil)
+    const ankara = PRESET_CITIES.find((c) => c.id === "ankara-tr")!;
+
+    // 1) t0 anında sağlıklı 8-model koşusu (11.0°C) -> L2 RAM + L4 ledger doldur
+    vi.setSystemTime(t0);
+    vi.stubGlobal(
+      "fetch",
+      buildFaz0MockFetch({
+        nowUtcMs: t0,
+        singleModelTempC: 11.0,
+        hybridModelTempC: 11.0,
+        elevationM: 891
+      })
+    );
+    const baseline = await fetchWeatherBundle(ankara);
+    expect(baseline.hybrid.activeModels.length).toBeGreaterThanOrEqual(8);
+    flushAllPendingLedgersSync();
+    const ledgerBefore = JSON.parse(fs.readFileSync(tmpLedgerPath, "utf8")) as {
+      calibratedRuns: Record<string, unknown>;
+    };
+
+    // 2) Diski sil (sadece L2 RAM'de 3.5s eski sağlıklı 8-model kayıt kalsın), +3s 30dk'da 2 modelli (+8°C sapmalı) koşu yap
+    resetSnapshotStoreForTests();
+    cleanupTempFiles();
+    // Ledger'ı geri yazıp 2-model korumasını da aynı anda test et
+    fs.writeFileSync(tmpLedgerPath, JSON.stringify(ledgerBefore), "utf8");
+    resetStateLedgerForTests();
+    fs.writeFileSync(tmpLedgerPath, JSON.stringify(ledgerBefore), "utf8");
+
+    vi.setSystemTime(tLater);
+    vi.stubGlobal(
+      "fetch",
+      buildFaz0MockFetch({
+        nowUtcMs: tLater,
+        activeHybridModelCount: 2,
+        singleModelTempC: 19.0,
+        hybridModelTempC: 19.0,
+        elevationM: 891
+      })
+    );
+    const twoModelRun = await fetchWeatherBundle(ankara);
+    expect(twoModelRun.hybrid.activeModels).toHaveLength(2);
+    flushAllPendingLedgersSync();
+
+    // L4 calibratedRuns 2 modelli koşu tarafından ezilmemiş olmalı
+    const ledgerAfter = JSON.parse(fs.readFileSync(tmpLedgerPath, "utf8")) as {
+      calibratedRuns: Record<string, unknown>;
+    };
+    expect(ledgerAfter.calibratedRuns).toEqual(ledgerBefore.calibratedRuns);
+
+    // 3) 2 dk sonra tam 503 kesintisi -> L2 RAM hâlâ 8-model sağlıklı baseline kaydını korumuş olmalı!
+    vi.setSystemTime(tLater + 2 * 60 * 1000);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("Service Unavailable", { status: 503 }))
+    );
+    const recoveredFromMem = await fetchWeatherBundle(ankara);
+    expect(recoveredFromMem.freshness?.status).toBe("stale");
+    expect(recoveredFromMem.freshness?.sourceTier).toBe("memory-stale");
+    expect(recoveredFromMem.hybrid.activeModels.length).toBeGreaterThanOrEqual(8);
+  });
 });

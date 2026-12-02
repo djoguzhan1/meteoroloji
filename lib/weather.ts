@@ -6170,16 +6170,6 @@ export async function fetchWeatherBundle(
     }
   }
 
-  // Persist calibrated 168-hour trajectory lock for active synoptic cycle (province-isolated shard!)
-  if (!hybridStreamFailed && Object.keys(currentCycleHourLocks).length > 0) {
-    saveCalibratedRunToLedger(ledgerLocKey, {
-      cycleId: activeCycleId,
-      createdAtMs: exactNowUtcMs,
-      regime: initialRegimeNow,
-      hours: currentCycleHourLocks
-    });
-  }
-
   // Compute sub-hourly & sensor-fused `current` scalars BEFORE radar reconciliation & canonical point
   const curUtcKey = timesUtcDates[startIdx]
     ? tzResolver.localIsoToUtcHourKey(times[startIdx])
@@ -6195,6 +6185,20 @@ export async function fetchWeatherBundle(
   const activeModels = CORE_MODEL_KEYS.filter(
     (k) => curTempSnap[k] !== null && curTempSnap[k] !== undefined
   ).map((k) => CORE_MODEL_META[k].label);
+
+  // Persist calibrated 168-hour trajectory lock for active synoptic cycle (province-isolated shard!)
+  if (
+    !hybridStreamFailed &&
+    activeModels.length >= 4 &&
+    Object.keys(currentCycleHourLocks).length > 0
+  ) {
+    saveCalibratedRunToLedger(ledgerLocKey, {
+      cycleId: activeCycleId,
+      createdAtMs: exactNowUtcMs,
+      regime: initialRegimeNow,
+      hours: currentCycleHourLocks
+    });
+  }
 
   const tempSpreadC = spreadOf(curTempSnap);
   const pressureSpreadHpa = spreadOf(curPressSnap);
@@ -8375,13 +8379,23 @@ export async function fetchWeatherBundle(
 
   const effectiveTtl =
     bundleStatus === "live" ? WEATHER_TTL_MS : WEATHER_DEGRADED_TTL_MS;
-  setPartitionEntry(weatherCacheByProvince, resolvedProvinceCode, key, {
-    value: bundle,
-    expiresAt: savedNowMs + effectiveTtl,
-    staleUntil: savedNowMs + WEATHER_STALE_MS,
-    cachedAtMs: savedNowMs,
-    provinceCode: resolvedProvinceCode
-  });
+  const existingMemForKey = weatherCacheByProvince
+    .get(resolvedProvinceCode)
+    ?.get(key);
+  const preserveHealthyMemStale =
+    (hybridFailed || activeModels.length < 4) &&
+    existingMemForKey !== undefined &&
+    existingMemForKey.staleUntil > savedNowMs &&
+    existingMemForKey.value.hybrid.activeModels.length >= 4;
+  if (!preserveHealthyMemStale) {
+    setPartitionEntry(weatherCacheByProvince, resolvedProvinceCode, key, {
+      value: bundle,
+      expiresAt: savedNowMs + effectiveTtl,
+      staleUntil: savedNowMs + WEATHER_STALE_MS,
+      cachedAtMs: savedNowMs,
+      provinceCode: resolvedProvinceCode
+    });
+  }
 
   const weatherDiskOpts = {
     provinceCode: resolvedProvinceCode,
