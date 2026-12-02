@@ -77,8 +77,10 @@ export function hasCustomCloudKvTransport(): boolean {
 function readUpstashEnvConfig(): { restUrl: string; token: string } | null {
   if (typeof process === "undefined" || !process.env) return null;
   if (process.env.ATMOS_DISABLE_CLOUD_KV === "1") return null;
-  const rawUrl = process.env.UPSTASH_REDIS_REST_URL;
-  const rawToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const rawUrl =
+    process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
+  const rawToken =
+    process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
   if (typeof rawUrl !== "string" || typeof rawToken !== "string") return null;
   const restUrl = rawUrl.trim().replace(/\/+$/, "");
   const token = rawToken.trim();

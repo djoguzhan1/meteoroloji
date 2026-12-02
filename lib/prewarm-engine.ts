@@ -310,7 +310,12 @@ function formatSafeError(err: unknown): string {
         : "Bilinmeyen ön-ısıtma hatası";
   let cleaned = sanitizeTextForLogs(raw);
   if (typeof process !== "undefined" && process.env) {
-    for (const secretKey of ["CRON_SECRET", "UPSTASH_REDIS_REST_TOKEN"]) {
+    for (const secretKey of [
+      "CRON_SECRET",
+      "UPSTASH_REDIS_REST_TOKEN",
+      "KV_REST_API_TOKEN",
+      "KV_REST_API_READ_ONLY_TOKEN"
+    ]) {
       const secretVal = process.env[secretKey]?.trim();
       if (secretVal && secretVal.length >= 4 && cleaned.includes(secretVal)) {
         cleaned = cleaned.split(secretVal).join("***");
