@@ -749,6 +749,20 @@ export function buildCanonicalNowPoint(
   return { current, hour0, nowStormEval };
 }
 
+export function shouldUse700UpperRef(
+  deltaPressureTopHpa: number | null | undefined,
+  targetElevationM: number
+): boolean {
+  const hasAbsolute700Ceiling =
+    typeof deltaPressureTopHpa === "number" &&
+    Number.isFinite(deltaPressureTopHpa) &&
+    deltaPressureTopHpa >= 500 &&
+    deltaPressureTopHpa <= 750;
+  const isHighElevationTarget =
+    Number.isFinite(targetElevationM) && targetElevationM >= 1350;
+  return hasAbsolute700Ceiling || isHighElevationTarget;
+}
+
 type CacheEntry<T> = {
   value: T;
   expiresAt: number;
@@ -2541,7 +2555,11 @@ export async function fetchWeatherBundle(
   })();
 
   const uses700UpperRef = Boolean(
-    provinceSpec && provinceSpec.inversionAndWedgeSpec.deltaPressureTopHpa <= 750
+    provinceSpec &&
+      shouldUse700UpperRef(
+        provinceSpec.inversionAndWedgeSpec.deltaPressureTopHpa,
+        cityElevationM
+      )
   );
   const upperBarometricLevel = uses700UpperRef ? snd700 ?? snd850 : snd850 ?? snd700;
 
@@ -6153,7 +6171,7 @@ export async function fetchWeatherBundle(
   }
 
   // Persist calibrated 168-hour trajectory lock for active synoptic cycle (province-isolated shard!)
-  if (Object.keys(currentCycleHourLocks).length > 0) {
+  if (!hybridStreamFailed && Object.keys(currentCycleHourLocks).length > 0) {
     saveCalibratedRunToLedger(ledgerLocKey, {
       cycleId: activeCycleId,
       createdAtMs: exactNowUtcMs,
@@ -7874,7 +7892,11 @@ export async function fetchWeatherBundle(
                 primaryWaterBody ? primaryWaterBody.labelTr : "Yüzey Enversiyonu"
               }`,
               primaryEngine: "Z_base-Bağıl 3-Katman Hidrostatik Çözücü",
-              weightsLabel: `Γ ${mos.summary.envLapseRateCPerKm}°C/km · P_üst ${provinceSpec.inversionAndWedgeSpec.deltaPressureTopHpa} hPa`,
+              weightsLabel: (() => {
+                const dp = provinceSpec.inversionAndWedgeSpec.deltaPressureTopHpa;
+                const dpLabel = dp >= 500 ? `P_üst ${dp} hPa` : `ΔP ${dp} hPa`;
+                return `Γ ${mos.summary.envLapseRateCPerKm}°C/km · ${dpLabel}`;
+              })(),
               standardRef: `Düğümler [${knots[0]}–${knots[1]}–${knots[2]}–${knots[3]} m] · ${waterMeta}`,
               reason: `${provinceSpec.nameTr} taban irtifasına (${provinceSpec.inversionAndWedgeSpec.basinFloorElevationM} m) göre kurulan soğuk havuz, kar-albedo radyasyonel soğuma ve su kütlesi akısı birlikte çözülür.`
             }
@@ -8152,9 +8174,22 @@ export async function fetchWeatherBundle(
   if (ensembleFailed) degradedStreams.push("212-Üye Ensemble");
 
   // Anti-Downgrade Guard (strictly province-scoped!)
-  if (hybridFailed && ensembleFailed) {
-    const memPrior = findMemoryWeatherEntry(resolvedProvinceCode, location, key, savedNowMs);
-    const diskPrior = !memPrior
+  if (hybridFailed || activeModels.length < 4) {
+    const isHealthyPrior = (candidateBundle: WeatherBundle, savedAtMs: number): boolean =>
+      savedNowMs - savedAtMs <= 3 * 3600 * 1000 &&
+      candidateBundle.hybrid.activeModels.length >= 4;
+
+    const effectiveLocForMem: GeoLocation = { ...location, elevation: cityElevationM };
+    const memPrior = findMemoryWeatherEntry(
+      resolvedProvinceCode,
+      effectiveLocForMem,
+      key,
+      savedNowMs
+    );
+    const healthyMemPrior =
+      memPrior && isHealthyPrior(memPrior.value, memPrior.cachedAtMs) ? memPrior : null;
+
+    const diskPrior = !healthyMemPrior
       ? getWeatherSnapshotFromDisk(location.lat, location.lon, savedNowMs, {
           provinceCode: resolvedProvinceCode,
           elevationM: cityElevationM,
@@ -8166,25 +8201,35 @@ export async function fetchWeatherBundle(
             : (location.district || undefined)
         })
       : null;
-    const priorCandidate = memPrior
+    const healthyDiskPrior =
+      diskPrior && isHealthyPrior(diskPrior.bundle, diskPrior.savedAtMs) ? diskPrior : null;
+
+    const priorCandidate = healthyMemPrior
       ? {
-          bundle: memPrior.value,
-          savedAtMs: memPrior.cachedAtMs,
+          bundle: healthyMemPrior.value,
+          savedAtMs: healthyMemPrior.cachedAtMs,
           tier: "memory-stale" as const
         }
-      : diskPrior
+      : healthyDiskPrior
         ? {
-            bundle: diskPrior.bundle,
-            savedAtMs: diskPrior.savedAtMs,
+            bundle: healthyDiskPrior.bundle,
+            savedAtMs: healthyDiskPrior.savedAtMs,
             tier: "disk-stale" as const
           }
         : null;
 
-    if (
-      priorCandidate &&
-      savedNowMs - priorCandidate.savedAtMs <= 3 * 3600 * 1000 &&
-      priorCandidate.bundle.hybrid.activeModels.length >= 4
-    ) {
+    if (priorCandidate) {
+      const protectedDegradedStreams =
+        degradedStreams.length > 0
+          ? [...degradedStreams]
+          : ["8-Model NWP Havuzu (<4 Model)"];
+      const protectedStaleReason =
+        hybridFailed && ensembleFailed
+          ? "Çoklu model ve ensemble havuzu geçici yanıt vermedi; önceki 8-model kalibreli koşu korundu"
+          : hybridFailed && !ensembleFailed
+            ? "8-model NWP havuzu geçici yanıt vermedi; önceki 8-model kalibreli koşu korundu"
+            : "Çoklu model havuzu eksik yanıt verdi; önceki 8-model kalibreli koşu korundu";
+
       const protectedBundle = reanchorWeatherBundleToNow(
         {
           ...priorCandidate.bundle,
@@ -8195,10 +8240,9 @@ export async function fetchWeatherBundle(
           status: "degraded",
           sourceTier: priorCandidate.tier,
           cachedAtMs: priorCandidate.savedAtMs,
-          staleReason:
-            "Çoklu model ve ensemble havuzu geçici yanıt vermedi; önceki 8-model kalibreli koşu korundu",
-          degradedStreams,
-          modelsRespondedCount: 1
+          staleReason: protectedStaleReason,
+          degradedStreams: protectedDegradedStreams,
+          modelsRespondedCount: hybridFailed ? 1 : activeModels.length
         }
       );
       if (liveBursaSurface !== null || liveNationalSurface !== null || mos.anchor.active) {
@@ -8350,8 +8394,10 @@ export async function fetchWeatherBundle(
       : (location.district || undefined)
   };
   if (
-    bundleStatus === "live" ||
-    !getWeatherSnapshotFromDisk(location.lat, location.lon, savedNowMs, weatherDiskOpts)
+    !hybridFailed &&
+    activeModels.length >= 4 &&
+    (bundleStatus === "live" ||
+      !getWeatherSnapshotFromDisk(location.lat, location.lon, savedNowMs, weatherDiskOpts))
   ) {
     saveWeatherSnapshotToDisk(bundle, savedNowMs, false, weatherDiskOpts);
   }
