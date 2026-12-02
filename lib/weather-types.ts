@@ -719,6 +719,110 @@ export type HybridMeta = {
   engineMeta?: AtmosEngineMeta;
 };
 
+export type BursaCryosphereMatrixRow = {
+  id: string;
+  districtKey: string;
+  nameTr: string;
+  kind: "district" | "summit" | "foothill" | "pass";
+  subBasin: string;
+  elevationM: number;
+  highwayRouteTr?: string;
+  tempNowC: number;
+  wetBulbNowC: number;
+  precipNowMmHr: number;
+  radarDbzNow: number;
+  phaseNow: PrecipPhase;
+  snow24hCm: number;
+  snow72hCm: number;
+  groundSnow72hCm: number;
+  snowLineNowM: number;
+  roadIcingRisk: RoadIcingRisk;
+  dekTier: "none" | "weak" | "moderate" | "strong" | "extreme";
+};
+
+export type BursaCryosphereSummary = {
+  version: "6.2";
+  marmaraSstC: number | null;
+  westBlackSeaSstC: number | null;
+  tomography: {
+    observedSnowLineM: number | null;
+    hasActivePrecipBracket: boolean;
+    confidence: "high" | "medium" | "low";
+    method: string;
+    stationCountUsed: number;
+    maxRainElevationM: number | null;
+    minSnowElevationM: number | null;
+    snowpackStationIds: string[];
+  };
+  radar2d: {
+    available: boolean;
+    sector: "NORTHERLY_DEK" | "SOUTHERLY_LODOS";
+    currentDbz: number;
+    currentRateMmHr: number;
+  };
+  l4Cryo: {
+    scope: "canonical" | "district";
+    precipBiasMultiplier: number;
+    precipBiasActive: boolean;
+    snowLineBiasM: number;
+    snowLineBiasActive: boolean;
+  };
+  diabatic: {
+    diabaticSnowLineDropM: number;
+    sweFlipMm: number | null;
+    rainToSnowFlipIso: string | null;
+  };
+  quantumSnow: {
+    matchedMemberCount: number;
+    horizon24h: {
+      p10Cm: number;
+      p50Cm: number;
+      p90Cm: number;
+      probGe1CmPct: number;
+      probGe5CmPct: number;
+      probGe15CmPct: number;
+      probGe30CmPct: number;
+    };
+    horizon72h: {
+      p10Cm: number;
+      p50Cm: number;
+      p90Cm: number;
+      probGe1CmPct: number;
+      probGe5CmPct: number;
+      probGe15CmPct: number;
+      probGe30CmPct: number;
+    };
+    horizon168h: {
+      p10Cm: number;
+      p50Cm: number;
+      p90Cm: number;
+      probGe1CmPct: number;
+      probGe5CmPct: number;
+      probGe15CmPct: number;
+      probGe30CmPct: number;
+    };
+    knifeEdge72h: {
+      snowAtMinus05Cm: number;
+      snowAtBaseCm: number;
+      snowAtPlus05Cm: number;
+      deltaCmPerDegC: number;
+      isKnifeEdge: boolean;
+    };
+    dominantCrystalHabit: {
+      habit: "dendrite" | "plate" | "needle" | "wet_aggregate" | "graupel";
+      labelTr: string;
+      typicalSlrRange: [number, number];
+    };
+    maxWetSnowLoadKgM2: number;
+    wetSnowLoadRisk: "low" | "moderate" | "high" | "critical";
+    asphaltStickIso: string | null;
+    asphaltStickLeadMinutes: number | null;
+    uludagPowderScore: number;
+    uludagPowderLabelTr: string;
+  };
+  matrix22: BursaCryosphereMatrixRow[];
+};
+
 export type WeatherBundle = {
   location: GeoLocation;
   provinceSummary?: ProvinceClientSummary | null;
@@ -738,6 +842,7 @@ export type WeatherBundle = {
   nativeConvective: NativeConvective;
   storm?: StormAssessment;
   snowAndLightning?: SnowAndLightningObservatorySummary;
+  cryosphere?: BursaCryosphereSummary | null;
   hybrid: HybridMeta;
 };
 

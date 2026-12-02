@@ -474,6 +474,35 @@ export interface UnifiedDiabaticCollapseResult {
   rainToSnowFlipIso: string | null;
 }
 
+function addMinutesToLocalOrUtcIso(isoStr: string, addMinutes: number): string {
+  const safeMin = Math.max(0, Math.round(addMinutes));
+  const hasExplicitTz = /(?:Z|[+-]\d{2}:\d{2})$/i.test(isoStr);
+  if (hasExplicitTz) {
+    const baseMs = Date.parse(isoStr);
+    if (Number.isFinite(baseMs)) {
+      return new Date(baseMs + safeMin * 60_000).toISOString();
+    }
+  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(isoStr);
+  if (m) {
+    const utcFakeMs = Date.UTC(
+      Number(m[1]),
+      Number(m[2]) - 1,
+      Number(m[3]),
+      Number(m[4]),
+      Number(m[5])
+    );
+    const shifted = new Date(utcFakeMs + safeMin * 60_000);
+    const yyyy = shifted.getUTCFullYear();
+    const mm = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+    const dd = String(shifted.getUTCDate()).padStart(2, "0");
+    const hh = String(shifted.getUTCHours()).padStart(2, "0");
+    const mi = String(shifted.getUTCMinutes()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}T${hh}:${mi}`;
+  }
+  return isoStr;
+}
+
 /**
  * Single closed-form `L_v + L_f` energy-conservation solver for diabatic isothermal `0°C`
  * snow-line collapse (eliminates double `heavyDiabaticDropM` subtraction).
@@ -556,10 +585,7 @@ export function solveUnifiedDiabaticCollapse(
     if (flipMin >= 5 && flipMin <= 180) {
       rainToSnowFlipMinutes = flipMin;
       if (currentHourIso) {
-        const baseMs = Date.parse(currentHourIso);
-        if (Number.isFinite(baseMs)) {
-          rainToSnowFlipIso = new Date(baseMs + flipMin * 60_000).toISOString();
-        }
+        rainToSnowFlipIso = addMinutesToLocalOrUtcIso(currentHourIso, flipMin);
       }
     }
   }

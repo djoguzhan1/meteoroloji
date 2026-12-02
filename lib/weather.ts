@@ -186,10 +186,15 @@ import {
   resetBursaMicrogrid2dCacheForTests,
   sampleBursaMicrogrid2dAtPoint
 } from "./bursa-microgrid-2d";
-import { evaluateBursaDualSeaDekAndSeederFeeder } from "./bursa-cryosphere-physics";
+import {
+  evaluateBursaDualSeaDekAndSeederFeeder,
+  solveUnifiedDiabaticCollapse
+} from "./bursa-cryosphere-physics";
+import { buildBursaCryosphere22Matrix } from "./bursa-cryosphere-matrix";
 import {
   buildMemberKeyPairedEnsembleColumns,
   readPairedEnsembleRowAtHour,
+  simulateJoint212MemberQuantumSnow,
   type PairedEnsembleColumnSeries
 } from "./bursa-quantum-snow";
 import {
@@ -9809,6 +9814,126 @@ export async function fetchWeatherBundle(
         })
       : null;
 
+  // Faz K4: Assemble Bursa Cryosphere v6.2 SSOT summary ONLY for TR-16 Bursa domain (0% bleed to 80 other provinces!)
+  const cryosphereSummary: import("./weather-types").BursaCryosphereSummary | undefined =
+    isBursaDomain && hourly.length > 0
+      ? (() => {
+          const utcKeys72 = hourly.slice(0, 72).map((hp, idxH) => {
+            const srcI = startIdx + idxH;
+            const dUtc =
+              srcI < timesUtcDates.length
+                ? timesUtcDates[srcI]
+                : tzResolver.localIsoToUtcDate(hp.time);
+            return dUtc.toISOString().slice(0, 16);
+          });
+
+          const quantumInputs = hourly.slice(0, 168).map((hp, idxH) => {
+            const simIn = snowSimInputs[idxH];
+            const simOut = snowSimOutputs[idxH];
+            return {
+              timeIso: hp.time,
+              leadHour: idxH,
+              temp2mC: hp.temperature,
+              rh2mPct: hp.humidity,
+              wetBulbC: hp.wetBulbC ?? simIn?.wetBulbC ?? hp.temperature,
+              windSpeedKmh: hp.windSpeed,
+              precipMmHr: hp.precipitation,
+              soilTempC: simOut?.soilTempC ?? hp.soilTempC ?? hp.temperature,
+              roadTempC: simOut?.roadTempC ?? hp.roadTempC ?? hp.temperature,
+              roadSnowDepthCm: simOut?.roadSnowDepthCm ?? hp.roadSnowDepthCm ?? 0,
+              groundSnowCm: simOut?.groundSnowCm ?? hp.groundSnowCm ?? 0,
+              snowpackDepthCm: simOut?.snowpackDepthCm ?? hp.snowpackDepthCm ?? 0,
+              slr: simOut?.slr ?? hp.snowSlr ?? 10,
+              temp700C: simIn?.temp700hPa ?? null,
+              capeJkg: hp.cape ?? 0,
+              verticalVelocity700Ms: simIn?.verticalVelocity700Ms ?? null,
+              isDekActive:
+                simOut?.dekStatus === "moderate_dek" || simOut?.dekStatus === "heavy_dek",
+              columnPhase:
+                simOut?.refinedPhase === "freezing_rain"
+                  ? ("freezing_rain" as const)
+                  : simOut?.potentialPhase === "snow" ||
+                      simOut?.potentialPhase === "sleet" ||
+                      simOut?.potentialPhase === "rain"
+                    ? simOut.potentialPhase
+                    : undefined,
+              meltingEnergyJkg: simOut?.meltingEnergyJkg ?? hp.meltingEnergyJkg ?? 0,
+              pairedMembers: simIn?.ensemblePairedMembers ?? null
+            };
+          });
+          const quantumSnow = simulateJoint212MemberQuantumSnow(quantumInputs);
+
+          const h0 = hourly[0];
+          const sIn0 = snowSimInputs[0];
+          const diabatic0 = solveUnifiedDiabaticCollapse({
+            surfaceTempC: h0.temperature,
+            wetBulbC: h0.wetBulbC ?? sIn0?.wetBulbC ?? h0.temperature,
+            dewPointC: h0.dewPoint,
+            precipMmHr: h0.precipitation,
+            temp850C: h0.temp850hPa ?? sIn0?.temp850hPa ?? null,
+            temp700C: sIn0?.temp700hPa ?? null,
+            lapseRateCPerKm: sIn0?.lapseRateCPerKm ?? 6.2,
+            currentHourIso: h0.time
+          });
+
+          const matrix22 = buildBursaCryosphere22Matrix({
+            targetDistrictKey: isCanonicalBursaCenter
+              ? "bursa-merkez"
+              : (bursaDistrictProfile?.districtKey ?? "osmangazi"),
+            targetElevationM: cityElevationM,
+            hourly,
+            utcKeysByHour: utcKeys72,
+            microgrid: bursaMicrogrid2d,
+            radarPoints22: bursa2dRadarBundle?.points22 ?? null,
+            meshStations: bursaMesh?.stations ?? null,
+            marmaraSstC: marmaraSstBundle?.currentSstC ?? null,
+            westBlackSeaSstC: bursaLiveMarineSst?.westBlackSeaSstC ?? null,
+            wind850DirDeg: snd850?.windDirection ?? h0.windDirection,
+            wind850SpeedKt: snd850?.windSpeedKt ?? h0.windSpeed * 0.539957,
+            temp850C: h0.temp850hPa ?? sIn0?.temp850hPa ?? null,
+            temp700C: sIn0?.temp700hPa ?? null,
+            verticalVelocity700Ms: sIn0?.verticalVelocity700Ms ?? null,
+            baselineSnowLineNowM: h0.snowLineElevationM ?? snowSimOutputs[0]?.snowLineElevationM ?? 1500
+          });
+
+          return {
+            version: "6.2" as const,
+            marmaraSstC: marmaraSstBundle?.currentSstC ?? null,
+            westBlackSeaSstC: bursaLiveMarineSst?.westBlackSeaSstC ?? null,
+            tomography: {
+              observedSnowLineM: bursa3dTomography?.observedSnowLineM ?? null,
+              hasActivePrecipBracket: bursa3dTomography?.hasActivePrecipBracket ?? false,
+              confidence: bursa3dTomography?.confidence ?? "low",
+              method: bursa3dTomography?.method ?? "insufficient_data",
+              stationCountUsed: bursa3dTomography?.stationCountUsed ?? 0,
+              maxRainElevationM: bursa3dTomography?.maxRainElevationM ?? null,
+              minSnowElevationM: bursa3dTomography?.minSnowElevationM ?? null,
+              snowpackStationIds: bursa3dTomography?.snowpackStationIds ?? []
+            },
+            radar2d: {
+              available: radarNowcast.radarAvailable,
+              sector: bursa2dRadarBundle?.sector ?? "NORTHERLY_DEK",
+              currentDbz: radarNowcast.currentDbzOverTarget,
+              currentRateMmHr: radarNowcast.currentRainRateMmHr
+            },
+            l4Cryo: {
+              scope: bursaCryoScope,
+              precipBiasMultiplier: bursaCryoPrecipBias?.multiplier ?? 1.0,
+              precipBiasActive: (bursaCryoPrecipBias?.sampleCount ?? 0) >= 3,
+              snowLineBiasM: bursaCryoSnowLineBias?.snowLineBiasM ?? 0,
+              snowLineBiasActive: (bursaCryoSnowLineBias?.sampleCount ?? 0) >= 2
+            },
+            diabatic: {
+              diabaticSnowLineDropM: diabatic0.diabaticSnowLineDropM,
+              sweFlipMm: diabatic0.sweFlipMm,
+              rainToSnowFlipIso: diabatic0.rainToSnowFlipIso
+            },
+            quantumSnow,
+            matrix22
+          };
+        })()
+      : undefined;
+
   const bundle: WeatherBundle = {
     location: {
       ...location,
@@ -9842,6 +9967,7 @@ export async function fetchWeatherBundle(
     },
     storm: stormAssessment,
     snowAndLightning: snowAndLightningSummary,
+    ...(cryosphereSummary ? { cryosphere: cryosphereSummary } : {}),
     hybrid
   };
 

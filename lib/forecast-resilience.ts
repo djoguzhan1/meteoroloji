@@ -1161,8 +1161,71 @@ export function reanchorWeatherBundleToNow(
       }
     : bundle.hybrid;
 
+  // 5b. Re-anchor Bursa Cryosphere v6.2 timestamps, lead minutes & queried matrix22 target row on cache hit
+  let nextCryosphere = bundle.cryosphere;
+  if (bundle.cryosphere && hourOffset > 0) {
+    const isCryoIsoExpired = (iso: string | null): boolean => {
+      if (!iso) return false;
+      if (/(?:Z|[+-]\d{2}:\d{2})$/i.test(iso)) {
+        const parsed = Date.parse(iso);
+        return Number.isFinite(parsed) && parsed < nowMs;
+      }
+      return iso.slice(0, 16) < localNowIsoMin;
+    };
+
+    const prevQ = bundle.cryosphere.quantumSnow;
+    const shiftMin = hourOffset * 60;
+    const prevStickIso = prevQ.asphaltStickIso;
+    const stickExpired = isCryoIsoExpired(prevStickIso);
+    const nextStickIso = stickExpired ? null : prevStickIso;
+    const nextStickLeadMin =
+      stickExpired || prevQ.asphaltStickLeadMinutes === null
+        ? null
+        : Math.max(0, prevQ.asphaltStickLeadMinutes - shiftMin);
+
+    const prevFlipIso = bundle.cryosphere.diabatic.rainToSnowFlipIso;
+    const nextFlipIso = isCryoIsoExpired(prevFlipIso) ? null : prevFlipIso;
+
+    const targetLocId = bundle.location.id;
+    const nextMatrix22 =
+      bundle.cryosphere.matrix22.length > 0 && nextHourly.length > 0
+        ? bundle.cryosphere.matrix22.map((row) => {
+            const isTargetRow =
+              row.id === targetLocId ||
+              (targetLocId === "bursa-tr" && row.districtKey === "osmangazi");
+            if (!isTargetRow) return row;
+            return {
+              ...row,
+              tempNowC: nextCurrent.temperature,
+              wetBulbNowC: nextCurrent.wetBulbC ?? row.wetBulbNowC,
+              precipNowMmHr: nextCurrent.precipitation,
+              phaseNow: nextCurrent.precipPhase ?? row.phaseNow,
+              snowLineNowM: Math.round(
+                nextHourly[0].snowLineElevationM ?? row.snowLineNowM
+              ),
+              roadIcingRisk: nextCurrent.icingRisk ?? row.roadIcingRisk
+            };
+          })
+        : bundle.cryosphere.matrix22;
+
+    nextCryosphere = {
+      ...bundle.cryosphere,
+      diabatic: {
+        ...bundle.cryosphere.diabatic,
+        rainToSnowFlipIso: nextFlipIso
+      },
+      quantumSnow: {
+        ...prevQ,
+        asphaltStickIso: nextStickIso,
+        asphaltStickLeadMinutes: nextStickLeadMin
+      },
+      matrix22: nextMatrix22
+    };
+  }
+
   return {
     ...bundle,
+    ...(nextCryosphere !== undefined ? { cryosphere: nextCryosphere } : {}),
     fetchedAt: authenticFetchedAt,
     utcOffsetSeconds: localNowParts.offsetSeconds,
     freshness,
