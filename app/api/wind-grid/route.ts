@@ -1,5 +1,8 @@
-import { NextRequest, NextResponse } from "next/server";
-import { fetchWindGrid } from "@/lib/weather";
+import { after, NextRequest, NextResponse } from "next/server";
+import {
+  fetchWindGrid,
+  flushPendingWindGridWritesToCloud
+} from "@/lib/weather";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -48,14 +51,25 @@ export async function GET(request: NextRequest) {
   try {
     const data = await fetchWindGrid({ south, west, north, east });
     const freshnessStatus = data.freshness?.status ?? "live";
+    const sourceTier = data.freshness?.sourceTier ?? "live";
     const isFullyLive = freshnessStatus === "live";
+
+    const runWindGridBackgroundFlush = () =>
+      flushPendingWindGridWritesToCloud();
+    try {
+      after(runWindGridBackgroundFlush);
+    } catch {
+      void runWindGridBackgroundFlush();
+    }
 
     return NextResponse.json(data, {
       headers: {
         "Cache-Control": isFullyLive
-          ? "public, s-maxage=300, stale-while-revalidate=600"
+          ? "public, s-maxage=900, stale-while-revalidate=1800"
           : "no-store, must-revalidate",
-        "X-Atmos-Freshness": freshnessStatus
+        "X-Atmos-Freshness": freshnessStatus,
+        "X-Atmos-Source-Tier": sourceTier,
+        Vary: "Accept-Encoding"
       }
     });
   } catch (err) {

@@ -32,7 +32,21 @@ import {
   resetSubseasonalCacheForTests,
   summarizeDailyBimodalSplits
 } from "./extended-horizon";
-import { isCloudKvEnabled } from "./cloud-kv";
+import {
+  cloudKvGetJson,
+  cloudKvSetManyJson,
+  isCloudKvEnabled
+} from "./cloud-kv";
+import {
+  clearOpenMeteoHostCircuit,
+  getOpenMeteoCircuitRemainingMs,
+  isOpenMeteoUrl,
+  logOpenMeteoUpstreamFailure,
+  parseOpenMeteoRetryAfterMs,
+  resetOpenMeteoClientForTests,
+  rewriteOpenMeteoUrlForApiKey,
+  tripOpenMeteoHostCircuit
+} from "./open-meteo-client";
 import {
   isSynopticCubeEnabled,
   isValidSynopticPayload,
@@ -801,8 +815,80 @@ const WEATHER_STALE_MS = 24 * 60 * 60 * 1000;
 const WEATHER_DEGRADED_TTL_MS = 90 * 1000;
 const MODEL_TTL_MS = 10 * 60 * 1000;
 const MODEL_STALE_MS = 24 * 60 * 60 * 1000;
-const WIND_GRID_TTL_MS = 5 * 60 * 1000;
-const WIND_GRID_STALE_MS = 6 * 60 * 60 * 1000;
+export const WIND_GRID_CLOUD_FRESH_MS = 45 * 60_000;
+export const WIND_GRID_CLOUD_STALE_MS = 6 * 3600_000;
+const WIND_GRID_TTL_MS = WIND_GRID_CLOUD_FRESH_MS;
+const WIND_GRID_STALE_MS = WIND_GRID_CLOUD_STALE_MS;
+
+export interface WindGridCloudEnvelope {
+  version: 5;
+  savedAtMs: number;
+  grid: WindGridBundle;
+}
+
+const pendingCloudWindGridWrites = new Map<
+  string,
+  { value: WindGridCloudEnvelope; ttlSeconds: number }
+>();
+
+export function buildCloudWindGridKey(cacheKey: string): string {
+  return `atmos:v5:syn:windgrid:${cacheKey}`;
+}
+
+function stageWindGridCloudWrite(
+  cacheKey: string,
+  grid: WindGridBundle,
+  savedAtMs: number
+): void {
+  if (!isCloudKvEnabled() || !cacheKey || !Array.isArray(grid.u) || grid.u.length === 0) {
+    return;
+  }
+  const key = buildCloudWindGridKey(cacheKey);
+  const ttlSeconds = Math.max(60, Math.round(WIND_GRID_CLOUD_STALE_MS / 1000));
+  pendingCloudWindGridWrites.set(key, {
+    value: {
+      version: 5,
+      savedAtMs,
+      grid: cloneIsolatedValue(grid)
+    },
+    ttlSeconds
+  });
+}
+
+export async function flushPendingWindGridWritesToCloud(): Promise<number> {
+  if (pendingCloudWindGridWrites.size === 0) return 0;
+  if (!isCloudKvEnabled()) {
+    pendingCloudWindGridWrites.clear();
+    return 0;
+  }
+  const batch: Array<{
+    key: string;
+    value: WindGridCloudEnvelope;
+    ttlSeconds: number;
+  }> = [];
+  for (const [key, item] of pendingCloudWindGridWrites.entries()) {
+    batch.push({
+      key,
+      value: item.value,
+      ttlSeconds: item.ttlSeconds
+    });
+  }
+  pendingCloudWindGridWrites.clear();
+  const written = await cloudKvSetManyJson(batch);
+  if (written === 0 && isCloudKvEnabled()) {
+    for (let i = 0; i < batch.length; i++) {
+      if (pendingCloudWindGridWrites.size >= 64) break;
+      const item = batch[i];
+      if (!pendingCloudWindGridWrites.has(item.key)) {
+        pendingCloudWindGridWrites.set(item.key, {
+          value: item.value,
+          ttlSeconds: item.ttlSeconds
+        });
+      }
+    }
+  }
+  return written;
+}
 const RADAR_TTL_MS = 2 * 60 * 1000;
 const RADAR_STALE_MS = 2 * 60 * 60 * 1000;
 const MAX_CACHE_PER_PROVINCE = 64;
@@ -1045,7 +1131,9 @@ export function resetWeatherRuntimeCachesForTests(): void {
   inFlightWeatherByKey.clear();
   modelCacheByProvince.clear();
   windGridCache.clear();
+  pendingCloudWindGridWrites.clear();
   radarCache = null;
+  resetOpenMeteoClientForTests();
   resetSynopticCubeForTests();
   resetSubseasonalCacheForTests();
   resetMgmNationalCachesForTests();
@@ -1143,23 +1231,69 @@ async function fetchWithRetry(
   retries = 1,
   retryTimeoutMs?: number
 ): Promise<Response> {
+  const effectiveUrl = rewriteOpenMeteoUrlForApiKey(url);
+  const omHost = isOpenMeteoUrl(effectiveUrl);
+
+  if (omHost && getOpenMeteoCircuitRemainingMs(effectiveUrl) > 0) {
+    return new Response("Circuit open (429 cooldown)", {
+      status: 429,
+      headers: { "X-Atmos-Circuit": "open" }
+    });
+  }
+
   let lastErr: unknown = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    if (attempt > 0 && omHost && getOpenMeteoCircuitRemainingMs(effectiveUrl) > 0) {
+      return new Response("Circuit open (429 cooldown)", {
+        status: 429,
+        headers: { "X-Atmos-Circuit": "open" }
+      });
+    }
     const activeBudgetMs =
       attempt === 0 ? timeoutMs : (retryTimeoutMs ?? Math.min(timeoutMs, 5000));
     try {
-      const res = await fetch(url, {
+      const res = await fetch(effectiveUrl, {
         cache: "no-store",
         headers: { "User-Agent": ATMOS_HTTP_USER_AGENT },
         signal: AbortSignal.timeout(activeBudgetMs)
       });
-      const retryableStatus = res.status === 429 || res.status >= 500;
-      if (res.ok || !retryableStatus || attempt === retries) {
+      if (res.ok) {
+        if (omHost) {
+          clearOpenMeteoHostCircuit(effectiveUrl);
+        }
         return res;
       }
-      lastErr = new Error(`HTTP ${res.status}`);
+
+      const retryableStatus = res.status === 429 || res.status >= 500;
       const retryAfterRaw = res.headers?.get?.("retry-after") ?? null;
-      const retryAfterMs = parseBoundedRetryAfterMs(retryAfterRaw);
+      const retryAfterMs =
+        parseBoundedRetryAfterMs(retryAfterRaw) ??
+        parseOpenMeteoRetryAfterMs(retryAfterRaw);
+
+      if (
+        omHost &&
+        res.status === 429 &&
+        retryAfterMs !== null &&
+        retryAfterMs > 2000
+      ) {
+        tripOpenMeteoHostCircuit(effectiveUrl, retryAfterMs);
+        await logOpenMeteoUpstreamFailure(effectiveUrl, res);
+        return res;
+      }
+
+      if (!retryableStatus || attempt === retries) {
+        if (omHost) {
+          if (res.status === 429) {
+            tripOpenMeteoHostCircuit(effectiveUrl, retryAfterMs);
+          }
+          if (res.status === 429 || res.status >= 500) {
+            await logOpenMeteoUpstreamFailure(effectiveUrl, res);
+          }
+        }
+        return res;
+      }
+
+      lastErr = new Error(`HTTP ${res.status}`);
       const jitterMs = 350 + Math.floor(Math.random() * 351); // 350..700ms
       const waitMs =
         retryAfterMs !== null
@@ -2423,6 +2557,335 @@ export async function fetchWeatherBundle(
         fetchedSubseasonal)
       : (synopticCube?.subseasonal.stale ?? fetchedSubseasonal);
 
+  const enrichStaleFallbackWithLiveSurface = (
+    staleBundle: WeatherBundle
+  ): WeatherBundle => {
+    const targetElevM = Math.round(
+      Number(
+        validFallbackCatalogElevM ??
+          resolvedQueryElevationM ??
+          staleBundle.location.elevation ??
+          location.elevation ??
+          0
+      )
+    );
+    const nowOvMs = Date.now();
+    const ovSolarDeg = computeSolarElevationDeg(
+      location.lat,
+      location.lon,
+      new Date(nowOvMs)
+    );
+    const ovIsNight = ovSolarDeg < -3;
+    const baseCur = staleBundle.current;
+    const ovLocalHour = Number(staleBundle.hourly[0]?.time?.slice(11, 13) ?? 12);
+
+    let obsTempC: number | null = null;
+    let obsDewC: number | null = null;
+    let obsPressHpa: number | null = null;
+    let obsWindKmh: number | null = null;
+    let obsWindGustKmh: number | null = null;
+    let obsWindDirDeg: number | null = null;
+    let obsBlendAlpha = 0.92;
+
+    if (isBursaDomain && bursaMesh && bursaMesh.acceptedCount > 0) {
+      const bSurf = interpolateTopographicSurface(
+        reconciledBursaDistrict
+          ? {
+              ...reconciledBursaDistrict.targetPointSpec,
+              lat: location.lat,
+              lon: location.lon,
+              elevationM: targetElevM
+            }
+          : { lat: location.lat, lon: location.lon, elevationM: targetElevM },
+        bursaMesh.stations,
+        bursaMesh.verticalProfile,
+        {
+          isNight: ovIsNight,
+          localHour: ovLocalHour,
+          cloudCoverPct: baseCur.cloudCover ?? 35,
+          ambientWindDirDeg: baseCur.windDirection ?? 0,
+          ambientWindSpeedKt: (baseCur.windSpeed ?? 8) * 0.539957
+        }
+      );
+      if (bSurf && Number.isFinite(bSurf.tempC)) {
+        obsTempC = bSurf.tempC;
+        obsDewC = bSurf.dewPointC;
+        obsPressHpa = bSurf.pressureMslHpa;
+        obsWindKmh =
+          bSurf.windSpeedKt !== null
+            ? Number((bSurf.windSpeedKt * 1.852).toFixed(1))
+            : null;
+        obsWindDirDeg = bSurf.windDirDeg;
+        obsBlendAlpha = 0.94;
+      }
+    } else if (isNationalTrProvince && nationalProvinceCode && provinceSpec) {
+      const natObsList: ProvinceLiveStationObs[] = [];
+      const seenSt = new Set<string>();
+      if (nationalMgmMesh) {
+        for (const qObs of nationalMgmMesh.stations) {
+          if (
+            qObs.qcWeight <= 0 ||
+            qObs.station.provinceCode !== nationalProvinceCode
+          ) {
+            continue;
+          }
+          const adapted = adaptNationalQcObservationToLiveObs(qObs);
+          seenSt.add(String(adapted.stationId));
+          natObsList.push(adapted);
+        }
+      }
+      for (const net of metarNetwork) {
+        const latest = net.history[net.history.length - 1];
+        if (!latest || latest.temp === null || latest.temp === undefined) {
+          continue;
+        }
+        const icao = net.station.icaoId.toUpperCase();
+        if (!provinceSpec.icaoWhitelist.includes(icao) || seenSt.has(icao)) {
+          continue;
+        }
+        const ov = provinceSpec.stationOverrides[icao];
+        natObsList.push({
+          stationId: icao,
+          icaoId: icao,
+          provinceCode: nationalProvinceCode,
+          name: net.station.stationName,
+          lat:
+            ov?.lat ??
+            (typeof latest.lat === "number"
+              ? latest.lat
+              : provinceSpec.primaryCenter.lat),
+          lon:
+            ov?.lon ??
+            (typeof latest.lon === "number"
+              ? latest.lon
+              : provinceSpec.primaryCenter.lon),
+          elevationM: ov?.demElevationM ?? net.station.elevationM,
+          tempC: latest.temp,
+          dewPointC: latest.dewp ?? null,
+          relHumidityPct:
+            latest.dewp !== null && latest.dewp !== undefined
+              ? relativeHumidityFromDewPoint(latest.temp, latest.dewp)
+              : null,
+          pressureMslHpa: latest.altim ?? null,
+          windSpeedKmh:
+            latest.wspd !== null && latest.wspd !== undefined
+              ? Number((latest.wspd * 1.852).toFixed(1))
+              : null,
+          windGustKmh:
+            latest.wgst !== null && latest.wgst !== undefined
+              ? Number((latest.wgst * 1.852).toFixed(1))
+              : null,
+          windDirDeg:
+            typeof latest.wdir === "number" && Number.isFinite(latest.wdir)
+              ? latest.wdir
+              : null,
+          precip1hMm: null,
+          isPrecipitating: Boolean(
+            net.station.wxFlags?.hasPrecip || net.station.wxFlags?.hasSnow
+          ),
+          ageMinutes: net.station.ageMinutes,
+          qcWeight: 1.0,
+          tier: 1,
+          subBasinId: ov?.subBasinId,
+          urbanFraction: ov?.urbanFraction,
+          coldPoolSusceptibility: ov?.coldPoolSusceptibility
+        });
+      }
+
+      if (natObsList.length > 0) {
+        const distPrimaryKm = metarHaversineKm(
+          location.lat,
+          location.lon,
+          provinceSpec.primaryCenter.lat,
+          provinceSpec.primaryCenter.lon
+        );
+        const filteredNatObs =
+          distPrimaryKm <= 9.0 &&
+          Math.abs(
+            targetElevM - provinceSpec.primaryCenter.demVerifiedElevationM
+          ) <= 180
+            ? (() => {
+                const nonExcl = natObsList.filter((s) => {
+                  const ov =
+                    provinceSpec.stationOverrides[String(s.stationId)] ??
+                    (s.icaoId ? provinceSpec.stationOverrides[s.icaoId] : undefined);
+                  return !ov?.excludeFromCenterHeadline;
+                });
+                return nonExcl.length > 0 ? nonExcl : natObsList;
+              })()
+            : natObsList;
+
+        const liveWTemps = resolveLiveWaterTempsForProvince(
+          provinceSpec,
+          nationalMgmMesh
+        );
+        const cleanWTemps: Record<string, number> = {};
+        for (const [kW, vW] of Object.entries(liveWTemps)) {
+          if (vW !== null && Number.isFinite(vW)) cleanWTemps[kW] = vW;
+        }
+        const natSurf = solveProvinceTopographicSurface({
+          spec: provinceSpec,
+          target: {
+            lat: location.lat,
+            lon: location.lon,
+            elevationM: targetElevM
+          },
+          stations: filteredNatObs,
+          drivers: {
+            localHour: ovLocalHour,
+            month: new Date(nowOvMs).getUTCMonth() + 1,
+            isNight: ovIsNight,
+            cloudCoverPct: baseCur.cloudCover ?? 35,
+            wind10mDirDeg: baseCur.windDirection ?? 0,
+            wind10mSpeedKmh: baseCur.windSpeed ?? 8,
+            wind850DirDeg: baseCur.windDirection ?? 0,
+            wind850SpeedKmh: Math.max(12, (baseCur.windSpeed ?? 8) * 1.4),
+            wind700DirDeg: null,
+            wind700SpeedKmh: null,
+            temp850C: staleBundle.hourly[0]?.temp850hPa ?? null,
+            temp700C: null,
+            hasSnowpack: false,
+            liveWaterTempsByIdC: cleanWTemps
+          }
+        });
+        if (natSurf && Number.isFinite(natSurf.tempC)) {
+          obsTempC = natSurf.tempC;
+          obsDewC = natSurf.dewPointC;
+          obsPressHpa = natSurf.pressureMslHpa;
+          obsWindKmh = natSurf.windSpeedKmh;
+          obsWindGustKmh = natSurf.windGustKmh;
+          obsWindDirDeg = natSurf.windDirDeg;
+          obsBlendAlpha = 0.92;
+        }
+      }
+    } else if (resolvedProvinceCode === "GLOBAL" && metarNetwork.length > 0) {
+      const nearestMetar = metarNetwork.find(
+        (m) =>
+          m.station.tempC !== null &&
+          Number.isFinite(m.station.tempC) &&
+          m.station.distanceKm <= 45 &&
+          m.station.ageMinutes <= 90 &&
+          Math.abs(m.station.elevationM - targetElevM) <= 400
+      );
+      if (nearestMetar && nearestMetar.station.tempC !== null) {
+        obsTempC =
+          nearestMetar.station.tempC -
+          0.006 * (targetElevM - nearestMetar.station.elevationM);
+        obsDewC = nearestMetar.station.dewPointC;
+        obsPressHpa = nearestMetar.station.qnhHpa;
+        obsWindKmh = nearestMetar.station.windSpeedKmh;
+        obsWindGustKmh = nearestMetar.station.windGustKmh;
+        obsWindDirDeg = nearestMetar.station.windDirectionDeg;
+        obsBlendAlpha = 0.9;
+      }
+    }
+
+    if (obsTempC === null || !Number.isFinite(obsTempC)) {
+      return staleBundle;
+    }
+
+    const boundedObsTemp = Math.max(
+      -55,
+      Math.min(
+        55,
+        Math.max(
+          baseCur.temperature - 15,
+          Math.min(baseCur.temperature + 15, obsTempC)
+        )
+      )
+    );
+    const updatedTemp = Number(
+      (
+        obsBlendAlpha * boundedObsTemp +
+        (1 - obsBlendAlpha) * baseCur.temperature
+      ).toFixed(1)
+    );
+    const tempDelta = updatedTemp - baseCur.temperature;
+    const updatedApparent = Number(
+      (baseCur.apparentTemperature + tempDelta).toFixed(1)
+    );
+    const updatedDew = Number(
+      Math.min(
+        updatedTemp,
+        obsDewC !== null && Number.isFinite(obsDewC)
+          ? obsDewC
+          : baseCur.dewPoint + tempDelta * 0.5
+      ).toFixed(1)
+    );
+    const updatedRh = Math.round(
+      relativeHumidityFromDewPoint(updatedTemp, updatedDew)
+    );
+    const updatedWetBulb = Number(
+      wetBulbStullC(updatedTemp, updatedRh).toFixed(1)
+    );
+    const updatedPress =
+      obsPressHpa !== null &&
+      Number.isFinite(obsPressHpa) &&
+      obsPressHpa >= 870 &&
+      obsPressHpa <= 1085
+        ? Number(obsPressHpa.toFixed(1))
+        : baseCur.pressure;
+    const updatedWind =
+      obsWindKmh !== null && Number.isFinite(obsWindKmh) && obsWindKmh >= 0
+        ? Number((0.7 * obsWindKmh + 0.3 * baseCur.windSpeed).toFixed(1))
+        : baseCur.windSpeed;
+    const updatedGust = Math.max(
+      updatedWind,
+      obsWindGustKmh !== null && Number.isFinite(obsWindGustKmh)
+        ? Number(obsWindGustKmh.toFixed(1))
+        : 0,
+      baseCur.windGusts
+    );
+    const updatedDir =
+      obsWindDirDeg !== null && Number.isFinite(obsWindDirDeg)
+        ? Math.round(((obsWindDirDeg % 360) + 360) % 360)
+        : baseCur.windDirection;
+
+    staleBundle.current = {
+      ...baseCur,
+      temperature: updatedTemp,
+      apparentTemperature: updatedApparent,
+      wetBulbC: updatedWetBulb,
+      humidity: updatedRh,
+      dewPoint: updatedDew,
+      pressure: updatedPress,
+      windSpeed: updatedWind,
+      windGusts: updatedGust,
+      windDirection: updatedDir,
+      beaufort: windKmhToBeaufort(updatedWind)
+    };
+    if (staleBundle.hourly.length > 0) {
+      staleBundle.hourly = [
+        {
+          ...staleBundle.hourly[0],
+          temperature: updatedTemp,
+          apparentTemperature: updatedApparent,
+          wetBulbC: updatedWetBulb,
+          humidity: updatedRh,
+          dewPoint: updatedDew,
+          pressure: updatedPress,
+          windSpeed: updatedWind,
+          windGusts: updatedGust,
+          windDirection: updatedDir
+        },
+        ...staleBundle.hourly.slice(1)
+      ];
+    }
+    if (staleBundle.daily.length > 0) {
+      const d0 = staleBundle.daily[0];
+      staleBundle.daily = [
+        {
+          ...d0,
+          tempMax: Math.max(d0.tempMax, updatedTemp),
+          tempMin: Math.min(d0.tempMin, updatedTemp),
+          windSpeedMax: Math.max(d0.windSpeedMax, Math.round(updatedWind))
+        },
+        ...staleBundle.daily.slice(1)
+      ];
+    }
+    return staleBundle;
+  };
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let fJson: any = null;
   if (useFreshForecastCube && synopticCube?.forecast.fresh) {
@@ -2458,7 +2921,7 @@ export async function fetchWeatherBundle(
           isCanonicalBursaCenter
         }
       );
-      if (staleBundle) return staleBundle;
+      if (staleBundle) return enrichStaleFallbackWithLiveSurface(staleBundle);
       throw new Error("Open-Meteo forecast payload invalid");
     }
   } else if (synopticCube?.forecast.stale) {
@@ -2480,7 +2943,7 @@ export async function fetchWeatherBundle(
         isCanonicalBursaCenter
       }
     );
-    if (staleBundle) return staleBundle;
+    if (staleBundle) return enrichStaleFallbackWithLiveSurface(staleBundle);
     throw new Error(
       forecastRes
         ? `Open-Meteo forecast HTTP ${forecastRes.status}`
@@ -9170,7 +9633,284 @@ export async function fetchMultiModelBundle(
     }
   }
 
+  const isModelBursaDomain =
+    resolvedProvinceCode === "TR-16" && isWithinBursaDomain(lat, lon);
+  const modelBursaDistProfile =
+    isModelBursaDomain && !isCanonBursaModel && elevRounded === undefined
+      ? resolveBursaDistrictProfile(canonicalLoc)
+      : null;
+  const effectiveModelSynElevM =
+    elevRounded ??
+    (modelBursaDistProfile
+      ? Math.round(modelBursaDistProfile.effectiveElevationM)
+      : undefined);
+  const modelSynopticIdentity: SynopticLocationIdentity = {
+    provinceCode: resolvedProvinceCode,
+    id: isCanonBursaModel ? (canonicalLoc.id || "bursa-tr") : canonicalLoc.id,
+    district: isCanonBursaModel ? undefined : effectiveModelDistrict,
+    lat,
+    lon,
+    elevationM: effectiveModelSynElevM,
+    isCanonicalBursaCenter: isCanonBursaModel,
+    isBursaDomain: isModelBursaDomain
+  };
+
+  const modelSynCube = isSynopticCubeEnabled()
+    ? await readSynopticCubeForLocation(modelSynopticIdentity, Date.now(), [
+        "hybrid",
+        "forecast"
+      ])
+    : null;
+
+  const deriveMultiModelFromSynopticHybrid = (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    rawHybrid: Record<string, any> | null,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    rawForecast: Record<string, any> | null,
+    hybridSavedAtMs: number,
+    fromCloud: boolean,
+    status: "live" | "stale",
+    staleReason?: string
+  ): MultiModelBundle | null => {
+    const hObj = rawHybrid?.hourly;
+    const rawUtcTimes: string[] = Array.isArray(hObj?.time) ? hObj.time : [];
+    if (!hObj || rawUtcTimes.length === 0) return null;
+
+    const deriveNowMs = Date.now();
+    const targetTz = String(
+      rawForecast?.timezone ??
+        canonicalLoc.timezone ??
+        (resolvedProvinceCode !== "GLOBAL" ? "Europe/Istanbul" : "UTC")
+    );
+    const prelimOffsetSec =
+      typeof rawForecast?.utc_offset_seconds === "number" &&
+      Number.isFinite(rawForecast.utc_offset_seconds)
+        ? Number(rawForecast.utc_offset_seconds)
+        : resolvedProvinceCode !== "GLOBAL" || targetTz === "Europe/Istanbul"
+          ? 10800
+          : 0;
+    const effTz =
+      targetTz === "UTC" && prelimOffsetSec !== 0 ? undefined : targetTz;
+    const tzRes = createFastZonedTimeResolver(effTz, prelimOffsetSec);
+    const resolvedOffsetSec = tzRes.epochMsToLocalParts(deriveNowMs).offsetSeconds;
+
+    const validIndices: number[] = [];
+    const utcMsArr: number[] = [];
+    const localIsoTimes: string[] = [];
+    for (let idx = 0; idx < rawUtcTimes.length; idx++) {
+      const tStr = String(rawUtcTimes[idx] ?? "").trim();
+      if (!tStr) continue;
+      const uMs = Date.parse(tStr.endsWith("Z") ? tStr : `${tStr}Z`);
+      if (!Number.isFinite(uMs)) continue;
+      validIndices.push(idx);
+      utcMsArr.push(uMs);
+      localIsoTimes.push(tzRes.epochMsToLocalParts(uMs).isoMinute);
+    }
+    if (localIsoTimes.length === 0) return null;
+
+    let startPos = utcMsArr.findIndex(
+      (tMs) => tMs <= deriveNowMs && deriveNowMs < tMs + 3600_000
+    );
+    if (startPos < 0) {
+      const floorHourMs = Math.floor(deriveNowMs / 3600_000) * 3600_000;
+      startPos = utcMsArr.findIndex((tMs) => tMs >= floorHourMs);
+    }
+    if (startPos < 0) startPos = 0;
+
+    const originTodayYmd = localIsoTimes[startPos].slice(0, 10);
+    const endPos = Math.min(startPos + 360, localIsoTimes.length);
+
+    const buildDerivedSeries = (
+      prefix: string,
+      useIfs025ForIfs = false
+    ): ModelSeriesPoint[] => {
+      const out: ModelSeriesPoint[] = [];
+      for (let p = startPos; p < endPos; p++) {
+        const rawIdx = validIndices[p];
+        const tLocal = localIsoTimes[p];
+        const ifsVal = useIfs025ForIfs
+          ? (toFiniteNum(hObj[`${prefix}_ecmwf_ifs025`]?.[rawIdx]) ??
+            toFiniteNum(hObj[`${prefix}_ecmwf_ifs`]?.[rawIdx]))
+          : (toFiniteNum(hObj[`${prefix}_ecmwf_ifs`]?.[rawIdx]) ??
+            toFiniteNum(hObj[`${prefix}_ecmwf_ifs025`]?.[rawIdx]));
+        const iconVal =
+          toFiniteNum(hObj[`${prefix}_icon_seamless`]?.[rawIdx]) ??
+          toFiniteNum(hObj[`${prefix}_icon_global`]?.[rawIdx]);
+        out.push({
+          time: tLocal,
+          hourLabel: tLocal.slice(11, 16),
+          dayLabel: formatRelativeDayLabelTr(
+            tLocal.slice(0, 10),
+            originTodayYmd,
+            "plusDay"
+          ),
+          ecmwfIfs: ifsVal,
+          ecmwfAifs: toFiniteNum(
+            hObj[`${prefix}_ecmwf_aifs025_single`]?.[rawIdx]
+          ),
+          icon: iconVal,
+          ukmo: toFiniteNum(hObj[`${prefix}_ukmo_seamless`]?.[rawIdx]),
+          meteofrance: toFiniteNum(
+            hObj[`${prefix}_meteofrance_seamless`]?.[rawIdx]
+          ),
+          gfs: toFiniteNum(hObj[`${prefix}_gfs_seamless`]?.[rawIdx]),
+          gem: toFiniteNum(hObj[`${prefix}_gem_seamless`]?.[rawIdx]),
+          jma: toFiniteNum(hObj[`${prefix}_jma_seamless`]?.[rawIdx])
+        });
+      }
+      return out;
+    };
+
+    const temp2m = buildDerivedSeries("temperature_2m");
+    const temp850 = buildDerivedSeries("temperature_850hPa", true);
+    const precip = buildDerivedSeries("precipitation");
+    const wind10m = buildDerivedSeries("wind_speed_10m");
+
+    const modelsRespondedCount = CORE_MODEL_KEYS.filter((k) =>
+      temp2m.some((pt) => pt[k] !== null && pt[k] !== undefined)
+    ).length;
+    if (temp2m.length === 0 || modelsRespondedCount < 4) {
+      return null;
+    }
+
+    const sumSlice = (arr: ModelSeriesPoint[], field: CoreModelKey) =>
+      Number(arr.reduce((acc, pt) => acc + (pt[field] ?? 0), 0).toFixed(1));
+    const minSlice = (arr: ModelSeriesPoint[], field: CoreModelKey) => {
+      const vals = arr
+        .map((pt) => pt[field])
+        .filter((v): v is number => v !== null && v !== undefined);
+      return vals.length > 0 ? Math.min(...vals) : null;
+    };
+
+    let maxSpreadTemp2m = 0;
+    for (const pt of temp2m) {
+      const vals = CORE_MODEL_KEYS.map((k) => pt[k]).filter(
+        (v): v is number => v !== null && v !== undefined
+      );
+      if (vals.length >= 2) {
+        maxSpreadTemp2m = Math.max(
+          maxSpreadTemp2m,
+          Number((Math.max(...vals) - Math.min(...vals)).toFixed(1))
+        );
+      }
+    }
+
+    const precip72h = Object.fromEntries(
+      CORE_MODEL_KEYS.map((k) => [k, sumSlice(precip.slice(0, 72), k)])
+    ) as Record<CoreModelKey, number>;
+    const precip168h = Object.fromEntries(
+      CORE_MODEL_KEYS.map((k) => [k, sumSlice(precip.slice(0, 168), k)])
+    ) as Record<CoreModelKey, number>;
+    const precip360h = Object.fromEntries(
+      CORE_MODEL_KEYS.map((k) => [k, sumSlice(precip, k)])
+    ) as Record<CoreModelKey, number>;
+    const min850hPa = Object.fromEntries(
+      CORE_MODEL_KEYS.map((k) => [k, minSlice(temp850, k)])
+    ) as Record<CoreModelKey, number | null>;
+
+    const resolvedElev =
+      effectiveModelSynElevM ??
+      (typeof rawForecast?.elevation === "number" &&
+      Number.isFinite(rawForecast.elevation)
+        ? Math.round(rawForecast.elevation)
+        : undefined);
+    const fetchedIso = new Date(hybridSavedAtMs).toISOString();
+
+    const derivedBundle: MultiModelBundle = {
+      fetchedAt: fetchedIso,
+      lat,
+      lon,
+      ...(canonicalLoc.id ? { id: canonicalLoc.id } : {}),
+      ...(effectiveModelDistrict ? { district: effectiveModelDistrict } : {}),
+      ...(resolvedProvinceCode !== "GLOBAL"
+        ? { provinceCode: resolvedProvinceCode }
+        : {}),
+      ...(resolvedElev !== undefined ? { elevation: resolvedElev } : {}),
+      ...(canonicalLoc.name ? { name: canonicalLoc.name } : {}),
+      ...(canonicalLoc.admin1 !== undefined
+        ? { admin1: canonicalLoc.admin1 }
+        : {}),
+      ...(canonicalLoc.country ? { country: canonicalLoc.country } : {}),
+      timezone: targetTz,
+      utcOffsetSeconds: resolvedOffsetSec,
+      freshness: buildFreshnessMeta(fetchedIso, deriveNowMs, {
+        status,
+        sourceTier: fromCloud
+          ? "cloud-vault"
+          : status === "live"
+            ? "live"
+            : "memory-stale",
+        cachedAtMs: hybridSavedAtMs,
+        staleReason,
+        modelsRespondedCount
+      }),
+      temp2m,
+      temp850,
+      precip,
+      wind10m,
+      summary: {
+        precip72h,
+        precip168h,
+        precip360h,
+        maxSpreadTemp2m,
+        min850hPa
+      }
+    };
+
+    if (status === "live") {
+      setPartitionEntry(modelCacheByProvince, resolvedProvinceCode, key, {
+        value: derivedBundle,
+        expiresAt: deriveNowMs + MODEL_TTL_MS,
+        staleUntil: hybridSavedAtMs + MODEL_STALE_MS,
+        cachedAtMs: hybridSavedAtMs,
+        provinceCode: resolvedProvinceCode
+      });
+      saveModelsSnapshotToDisk(derivedBundle, hybridSavedAtMs, false, {
+        provinceCode: resolvedProvinceCode,
+        elevationM: resolvedElev,
+        id: isCanonBursaModel
+          ? (canonicalLoc.id || "bursa-tr")
+          : (canonicalLoc.id || undefined),
+        district: isCanonBursaModel
+          ? undefined
+          : (effectiveModelDistrict || undefined)
+      });
+    }
+
+    return cloneIsolatedValue(derivedBundle);
+  };
+
+  if (
+    !options?.forceFreshUpstream &&
+    modelSynCube?.hybrid.fresh &&
+    modelSynCube.hybrid.savedAtMs !== null
+  ) {
+    const derivedFresh = deriveMultiModelFromSynopticHybrid(
+      modelSynCube.hybrid.fresh,
+      modelSynCube.forecast.fresh ?? modelSynCube.forecast.stale,
+      modelSynCube.hybrid.savedAtMs,
+      modelSynCube.hybrid.fromCloud,
+      "live"
+    );
+    if (derivedFresh) {
+      return derivedFresh;
+    }
+  }
+
   const resolveStaleModels = (reason: string): MultiModelBundle | null => {
+    if (modelSynCube?.hybrid.stale && modelSynCube.hybrid.savedAtMs !== null) {
+      const derivedStale = deriveMultiModelFromSynopticHybrid(
+        modelSynCube.hybrid.stale,
+        modelSynCube.forecast.fresh ?? modelSynCube.forecast.stale,
+        modelSynCube.hybrid.savedAtMs,
+        modelSynCube.hybrid.fromCloud,
+        "stale",
+        reason
+      );
+      if (derivedStale) {
+        return derivedStale;
+      }
+    }
     const fallbackNow = Date.now();
     const sub = modelCacheByProvince.get(resolvedProvinceCode);
     const staleEntry = sub?.get(key);
@@ -9522,7 +10262,7 @@ export function snapWindGridBounds(bounds: {
   const rawSouth = Math.max(-80, Math.min(80, bounds.south));
   const rawNorth = Math.max(-80, Math.min(80, bounds.north));
 
-  const step = 0.25;
+  const step = 0.5;
   const south = Math.max(-80, Math.floor(Math.min(rawSouth, rawNorth) / step) * step);
   let north = Math.min(80, Math.ceil(Math.max(rawSouth, rawNorth) / step) * step);
   if (north - south < step) {
@@ -9569,7 +10309,50 @@ export async function fetchWindGrid(bounds: {
   const nowMs = Date.now();
   const cached = windGridCache.get(cacheKey);
   if (cached && cached.expiresAt > nowMs) {
-    return cached.value;
+    return cloneIsolatedValue(cached.value);
+  }
+
+  let cloudStaleGrid: WindGridCloudEnvelope | null = null;
+  if (isCloudKvEnabled()) {
+    const cloudEnv = await cloudKvGetJson<WindGridCloudEnvelope>(
+      buildCloudWindGridKey(cacheKey)
+    );
+    if (
+      cloudEnv &&
+      cloudEnv.version === 5 &&
+      typeof cloudEnv.savedAtMs === "number" &&
+      Number.isFinite(cloudEnv.savedAtMs) &&
+      cloudEnv.grid &&
+      Array.isArray(cloudEnv.grid.u) &&
+      cloudEnv.grid.u.length === rows * cols
+    ) {
+      const checkNowMs = Date.now();
+      const ageMs = Math.max(0, checkNowMs - cloudEnv.savedAtMs);
+      if (ageMs <= WIND_GRID_CLOUD_FRESH_MS) {
+        const freshCloudGrid: WindGridBundle = {
+          ...cloneIsolatedValue(cloudEnv.grid),
+          freshness: buildFreshnessMeta(cloudEnv.grid.fetchedAt, checkNowMs, {
+            status: "live",
+            sourceTier: "cloud-vault",
+            cachedAtMs: cloudEnv.savedAtMs
+          })
+        };
+        windGridCache.set(cacheKey, {
+          value: freshCloudGrid,
+          expiresAt: Math.max(
+            checkNowMs + 1_000,
+            cloudEnv.savedAtMs + WIND_GRID_TTL_MS
+          ),
+          staleUntil: cloudEnv.savedAtMs + WIND_GRID_STALE_MS,
+          cachedAtMs: cloudEnv.savedAtMs,
+          provinceCode: "GLOBAL"
+        });
+        return cloneIsolatedValue(freshCloudGrid);
+      }
+      if (ageMs <= WIND_GRID_CLOUD_STALE_MS) {
+        cloudStaleGrid = cloudEnv;
+      }
+    }
   }
 
   const lats: string[] = [];
@@ -9587,36 +10370,52 @@ export async function fetchWindGrid(bounds: {
     }
   }
 
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats.join(",")}&longitude=${lons.join(",")}&current=wind_speed_10m,wind_direction_10m`;
-  const res = await fetchWithRetry(url, 9000, 1).catch(() => null);
-  if (!res || !res.ok) {
-    if (cached && cached.staleUntil > Date.now()) {
+  const resolveStaleWindGrid = (reason: string): WindGridBundle | null => {
+    const stNowMs = Date.now();
+    if (cached && cached.staleUntil > stNowMs) {
       return {
-        ...cached.value,
-        freshness: buildFreshnessMeta(cached.value.fetchedAt, Date.now(), {
+        ...cloneIsolatedValue(cached.value),
+        freshness: buildFreshnessMeta(cached.value.fetchedAt, stNowMs, {
           status: "stale",
           sourceTier: "memory-stale",
           cachedAtMs: cached.cachedAtMs,
-          staleReason: "Rüzgar ızgarası servisi yanıt vermedi; son vektör alanı korunuyor"
+          staleReason: reason
         })
       };
     }
+    if (cloudStaleGrid) {
+      return {
+        ...cloneIsolatedValue(cloudStaleGrid.grid),
+        freshness: buildFreshnessMeta(cloudStaleGrid.grid.fetchedAt, stNowMs, {
+          status: "stale",
+          sourceTier: "cloud-vault",
+          cachedAtMs: cloudStaleGrid.savedAtMs,
+          staleReason: reason
+        })
+      };
+    }
+    return null;
+  };
+
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats.join(",")}&longitude=${lons.join(",")}&current=wind_speed_10m,wind_direction_10m`;
+  const res = await fetchWithRetry(url, 9000, 1).catch(() => null);
+  if (!res || !res.ok) {
+    const staleGrid = resolveStaleWindGrid(
+      "Rüzgar ızgarası servisi yanıt vermedi; son vektör alanı korunuyor"
+    );
+    if (staleGrid) return staleGrid;
     throw new Error(
       res ? `Open-Meteo wind-grid HTTP ${res.status}` : "Open-Meteo wind-grid unreachable"
     );
   }
 
   const raw = await res.json().catch(() => null);
-  if (!raw && cached && cached.staleUntil > Date.now()) {
-    return {
-      ...cached.value,
-      freshness: buildFreshnessMeta(cached.value.fetchedAt, Date.now(), {
-        status: "stale",
-        sourceTier: "memory-stale",
-        cachedAtMs: cached.cachedAtMs,
-        staleReason: "Rüzgar ızgarası yanıtı okunamadı; son vektör alanı korunuyor"
-      })
-    };
+  if (!raw) {
+    const staleGrid = resolveStaleWindGrid(
+      "Rüzgar ızgarası yanıtı okunamadı; son vektör alanı korunuyor"
+    );
+    if (staleGrid) return staleGrid;
+    throw new Error("Open-Meteo wind-grid payload invalid");
   }
 
   const list: Array<{ current?: { wind_speed_10m?: number; wind_direction_10m?: number } }> =
@@ -9674,5 +10473,6 @@ export async function fetchWindGrid(bounds: {
     cachedAtMs: savedMs,
     provinceCode: "GLOBAL"
   });
-  return grid;
+  stageWindGridCloudWrite(cacheKey, grid, savedMs);
+  return cloneIsolatedValue(grid);
 }

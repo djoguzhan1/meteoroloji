@@ -32,6 +32,14 @@ import {
 } from "./accuracy-index";
 import { ATMOS_HTTP_USER_AGENT, haversineKm } from "./bursa-mesh";
 import {
+  clearOpenMeteoHostCircuit,
+  getOpenMeteoCircuitRemainingMs,
+  logOpenMeteoUpstreamFailure,
+  parseOpenMeteoRetryAfterMs,
+  rewriteOpenMeteoUrlForApiKey,
+  tripOpenMeteoHostCircuit
+} from "./open-meteo-client";
+import {
   type BimodalEnsembleClusterResult,
   resolveBimodalEnsembleCluster
 } from "./bursa-trained-emos";
@@ -1541,16 +1549,33 @@ export async function fetchRawSubseasonalEnsemble(params: {
       "temperature_2m_max,temperature_2m_min,precipitation_sum"
     );
 
-    const res = await fetch(url.toString(), {
+    const effectiveSubUrl = rewriteOpenMeteoUrlForApiKey(url.toString());
+    if (getOpenMeteoCircuitRemainingMs(effectiveSubUrl, nowMs) > 0) {
+      if (cached && cached.staleUntilMs > nowMs) return cached.payload;
+      return null;
+    }
+
+    const res = await fetch(effectiveSubUrl, {
       cache: "no-store",
       headers: { Accept: "application/json", "User-Agent": ATMOS_HTTP_USER_AGENT },
       signal: AbortSignal.timeout(Math.min(5500, params.timeoutMs ?? 5200))
     });
 
     if (!res.ok) {
+      if (res.status === 429) {
+        const raMs = parseOpenMeteoRetryAfterMs(
+          res.headers?.get?.("retry-after"),
+          nowMs
+        );
+        tripOpenMeteoHostCircuit(effectiveSubUrl, raMs, nowMs);
+      }
+      if (res.status === 429 || res.status >= 500) {
+        await logOpenMeteoUpstreamFailure(effectiveSubUrl, res);
+      }
       if (cached && cached.staleUntilMs > nowMs) return cached.payload;
       return null;
     }
+    clearOpenMeteoHostCircuit(effectiveSubUrl);
 
     const json = (await res.json()) as {
       daily?: Record<string, unknown>;

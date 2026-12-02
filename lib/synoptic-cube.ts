@@ -50,6 +50,7 @@ export interface SynopticStreamEnvelope<T> {
   stream: SynopticStreamKind;
   savedAtMs: number;
   payload: T;
+  fromCloud?: boolean;
 }
 
 export interface SynopticStreamPolicy {
@@ -702,10 +703,11 @@ export interface SynopticStreamSlot<T> {
   fresh: T | null;
   stale: T | null;
   savedAtMs: number | null;
+  fromCloud: boolean;
 }
 
 function emptySlot<T>(): SynopticStreamSlot<T> {
-  return { fresh: null, stale: null, savedAtMs: null };
+  return { fresh: null, stale: null, savedAtMs: null, fromCloud: false };
 }
 
 export interface SynopticCubeSnapshot {
@@ -734,7 +736,8 @@ function createEmptyCubeSnapshot(): SynopticCubeSnapshot {
 
 export async function readSynopticCubeForLocation(
   params: SynopticLocationIdentity,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  requestedStreams?: ReadonlyArray<SynopticStreamKind>
 ): Promise<SynopticCubeSnapshot> {
   const snapshot = createEmptyCubeSnapshot();
   if (!isSynopticCubeEnabled()) {
@@ -743,9 +746,13 @@ export async function readSynopticCubeForLocation(
 
   const inBursaDomain =
     params.provinceCode === "TR-16" && params.isBursaDomain !== false;
-  const activeStreams = inBursaDomain
+  const baseStreams = inBursaDomain
     ? BURSA_DOMAIN_SYNOPTIC_STREAMS
     : STANDARD_SYNOPTIC_STREAMS;
+  const activeStreams =
+    Array.isArray(requestedStreams) && requestedStreams.length > 0
+      ? baseStreams.filter((s) => requestedStreams.includes(s))
+      : baseStreams;
 
   const streamKeys: Array<{ stream: SynopticStreamKind; key: string }> = [];
   for (let i = 0; i < activeStreams.length; i++) {
@@ -808,8 +815,12 @@ export async function readSynopticCubeForLocation(
 
       const existing = resolvedEnvelopes.get(stream);
       if (!existing || remoteEnv.savedAtMs >= existing.savedAtMs) {
-        resolvedEnvelopes.set(stream, remoteEnv);
-        putSynopticRamEnvelope(key, remoteEnv);
+        const taggedRemote: SynopticStreamEnvelope<unknown> = {
+          ...remoteEnv,
+          fromCloud: true
+        };
+        resolvedEnvelopes.set(stream, taggedRemote);
+        putSynopticRamEnvelope(key, taggedRemote);
       }
     }
   }
@@ -830,7 +841,8 @@ export async function readSynopticCubeForLocation(
     return {
       fresh: ageMs <= policy.freshMs ? decoded : null,
       stale: decoded,
-      savedAtMs: env.savedAtMs
+      savedAtMs: env.savedAtMs,
+      fromCloud: Boolean(env.fromCloud)
     };
   };
 
@@ -865,22 +877,26 @@ export function stageSynopticStreamWrite(
 
   const policy = SYNOPTIC_STREAM_POLICY[stream];
   const encodedPayload = encodeStreamPayloadForStorage(stream, payload);
-  const envelope: SynopticStreamEnvelope<unknown> = {
+  const cloudEnvelope: SynopticStreamEnvelope<unknown> = {
     version: 5,
     stream,
     savedAtMs,
     payload: encodedPayload
   };
+  const ramEnvelope: SynopticStreamEnvelope<unknown> = {
+    ...cloudEnvelope,
+    fromCloud: false
+  };
 
   const existingRam = synopticRamCache.get(key);
   if (!existingRam || savedAtMs >= existingRam.savedAtMs) {
-    putSynopticRamEnvelope(key, envelope);
+    putSynopticRamEnvelope(key, ramEnvelope);
   }
 
   if (isCloudKvEnabled()) {
     const ttlSeconds = Math.max(60, Math.round(policy.staleMs / 1000));
     pendingCloudSynopticWrites.set(key, {
-      value: envelope,
+      value: cloudEnvelope,
       ttlSeconds
     });
   }

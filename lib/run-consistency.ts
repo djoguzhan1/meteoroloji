@@ -4,6 +4,14 @@
  */
 
 import { ATMOS_HTTP_USER_AGENT } from "./bursa-mesh";
+import {
+  clearOpenMeteoHostCircuit,
+  getOpenMeteoCircuitRemainingMs,
+  logOpenMeteoUpstreamFailure,
+  parseOpenMeteoRetryAfterMs,
+  rewriteOpenMeteoUrlForApiKey,
+  tripOpenMeteoHostCircuit
+} from "./open-meteo-client";
 import { CORE_MODEL_KEYS, CORE_MODEL_META } from "./model-registry";
 import type { CoreModelKey } from "./weather-types";
 
@@ -111,16 +119,30 @@ export async function fetchOpenMeteoLaggedRuns(params: {
       : "";
 
   try {
-    const url =
+    const rawUrl =
       `https://previous-runs-api.open-meteo.com/v1/forecast?latitude=${params.lat.toFixed(4)}` +
       `&longitude=${params.lon.toFixed(4)}${elevParam}` +
       `&hourly=${vars}&forecast_days=${days}&timezone=GMT&models=${apiModels}`;
+    const url = rewriteOpenMeteoUrlForApiKey(rawUrl);
+    if (getOpenMeteoCircuitRemainingMs(url) > 0) {
+      return result;
+    }
 
     const res = await fetch(url, {
       headers: { Accept: "application/json", "User-Agent": ATMOS_HTTP_USER_AGENT },
       signal: AbortSignal.timeout(timeoutMs)
     });
-    if (!res.ok) return result;
+    if (!res.ok) {
+      if (res.status === 429) {
+        const raMs = parseOpenMeteoRetryAfterMs(res.headers?.get?.("retry-after"));
+        tripOpenMeteoHostCircuit(url, raMs);
+      }
+      if (res.status === 429 || res.status >= 500) {
+        await logOpenMeteoUpstreamFailure(url, res);
+      }
+      return result;
+    }
+    clearOpenMeteoHostCircuit(url);
 
     const json = (await res.json()) as {
       hourly?: Record<string, Array<number | string | null>>;
