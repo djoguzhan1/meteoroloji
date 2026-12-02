@@ -135,17 +135,24 @@ jobs:
           fi
 
           # Track 1: Kademeli Sinoptik Küp + L3 + 0-Kota /api/models Ön-Isıtıcı
+          # Ücretsiz katmanda (TOP16) Open-Meteo 600 birim/dk anlık hız sınırına takılmamak için
+          # batchSize=2, concurrency=1 ve 22 sn bekleme (~340 birim/dk) kullanılır; ALL_81 (ticari anahtar) batchSize=4 çalışır.
           if [ "${RUN_SYNOPTIC}" = "1" ]; then
             if [ "${TIER}" = "ALL_81" ]; then
               MAX_SYN_BATCH=21
+              for (( batch=0; batch<=MAX_SYN_BATCH; batch++ )); do
+                call_warm_batch "mode=synoptic&tier=${TIER}&batch=${batch}&batchSize=4&deriveModels=1" "synoptic(${TIER}) batch=${batch}/${MAX_SYN_BATCH}"
+                if [ "${batch}" -lt "${MAX_SYN_BATCH}" ]; then
+                  sleep 3
+                fi
+              done
             else
-              MAX_SYN_BATCH=3
+              MAX_SYN_BATCH=7
+              for (( batch=0; batch<=MAX_SYN_BATCH; batch++ )); do
+                call_warm_batch "mode=synoptic&tier=${TIER}&batch=${batch}&batchSize=2&concurrency=1&deriveModels=1" "synoptic(${TIER}) batch=${batch}/${MAX_SYN_BATCH}"
+                if [ "${batch}" -lt "${MAX_SYN_BATCH}" ]; then
+                  sleep 22
+                fi
+              done
             fi
-
-            for (( batch=0; batch<=MAX_SYN_BATCH; batch++ )); do
-              call_warm_batch "mode=synoptic&tier=${TIER}&batch=${batch}&batchSize=4&deriveModels=1" "synoptic(${TIER}) batch=${batch}/${MAX_SYN_BATCH}"
-              if [ "${batch}" -lt "${MAX_SYN_BATCH}" ]; then
-                sleep 3
-              fi
-            done
           fi
