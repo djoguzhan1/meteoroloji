@@ -34,6 +34,10 @@ import {
   recordProvinceStationObservationsToLedger
 } from "./state-ledger";
 import {
+  flushAllPendingBursaCryoLedgersSync,
+  flushPendingBursaCryoLedgersToCloud
+} from "./bursa-cryosphere-ledger";
+import {
   flushPendingSynopticWritesToCloud,
   type SynopticStreamKind
 } from "./synoptic-cube";
@@ -434,11 +438,13 @@ export async function runSynopticPrewarmBatch(
 
   flushAllPendingSnapshotsSync();
   flushAllPendingLedgersSync();
+  flushAllPendingBursaCryoLedgersSync();
 
   const [snapSettled, ledgerSettled, synSettled] = await Promise.allSettled([
     flushPendingSnapshotsToCloud(),
     flushPendingLedgersToCloud(),
-    flushPendingSynopticWritesToCloud()
+    flushPendingSynopticWritesToCloud(),
+    flushPendingBursaCryoLedgersToCloud()
   ]);
 
   const snapshotsFlushed =
@@ -655,7 +661,11 @@ export async function runMgmL4HarvestBatch(
   );
 
   flushAllPendingLedgersSync();
-  const ledgersFlushed = await flushPendingLedgersToCloud().catch(() => 0);
+  flushAllPendingBursaCryoLedgersSync();
+  const [ledgersFlushed] = await Promise.all([
+    flushPendingLedgersToCloud().catch(() => 0),
+    flushPendingBursaCryoLedgersToCloud().catch(() => 0)
+  ]);
 
   let succeeded = 0;
   let failed = 0;

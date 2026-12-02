@@ -163,6 +163,24 @@ import {
   type BursaSnowObservationCandidate
 } from "./bursa-cryosphere-faz0";
 import {
+  applyKalmanSnowLineAssimilation,
+  solveBursa3dSnowLineTomography
+} from "./bursa-cryosphere-tomography";
+import {
+  blendBursaCryoRadarHourWithNwp,
+  fetchBursa2dRadarNowcast,
+  resetBursa2dRadarCacheForTests
+} from "./bursa-radar-2d";
+import {
+  type BursaCryoLedgerScope,
+  computeBursaCryoPrecipBias,
+  computeBursaCryoSnowLineBias,
+  hydrateBursaCryoLedgerFromCloud,
+  recordBursaCryoPrecipSample,
+  recordBursaCryoSnowLineSample,
+  resetBursaCryoLedgersForTests
+} from "./bursa-cryosphere-ledger";
+import {
   fetchNationalMgmMarineStations,
   fetchNationalMgmSnowStations,
   fetchProvinceMgmForecasts,
@@ -1158,6 +1176,8 @@ export function resetWeatherRuntimeCachesForTests(): void {
   resetProvinceStencilCacheForTests();
   resetMetarCacheForTests();
   resetBursaDistrictEngineCachesForTests();
+  resetBursa2dRadarCacheForTests();
+  resetBursaCryoLedgersForTests();
 }
 
 export function expireWeatherRuntimeCachesForTests(): void {
@@ -2123,7 +2143,14 @@ export async function fetchWeatherBundle(
       hydrateSnapshotShardFromCloud(resolvedProvinceCode),
       hydrateLedgerShardFromCloud(resolvedProvinceCode, {
         includeBursaDistrict: isBursaDistrictMode
-      })
+      }),
+      ...(isBursaDomain
+        ? [
+            hydrateBursaCryoLedgerFromCloud(
+              isCanonicalBursaCenter ? "canonical" : "district"
+            )
+          ]
+        : [])
     ]);
 
     if (!options?.forceFreshUpstream) {
@@ -3948,7 +3975,7 @@ export async function fetchWeatherBundle(
         (s) => s.qcWeight > 0 && (s.precip10MinMm !== null || s.precip1HrMm !== null)
       ).length ?? 0);
 
-  const radarNowcast = await fetchRadarNowcast(location.lat, location.lon, {
+  const radarSteeringCtx = {
     steeringWindFromDeg: steerFromDeg,
     steeringWindSpeedKt: steerSpeedKt,
     surfaceTempC: liveSurfT,
@@ -3958,10 +3985,22 @@ export async function fetchWeatherBundle(
       liveBursaSurface?.precipRateMmHr ??
       (liveNationalSurface?.isPrecipitatingNow ? liveNationalSurface.precip1hMm : null),
     liveGaugeCount: activeGaugeCount
-  });
+  };
+  const bursa2dRadarBundle = isBursaDomain
+    ? await fetchBursa2dRadarNowcast({
+        lat: location.lat,
+        lon: location.lon,
+        steering: radarSteeringCtx,
+        includeAll22Points: true
+      })
+    : null;
+  const radarNowcast = bursa2dRadarBundle
+    ? bursa2dRadarBundle.targetNowcast
+    : await fetchRadarNowcast(location.lat, location.lon, radarSteeringCtx);
 
   const laggedSeriesList = [...laggedRunsMap.values()];
   const consistencyTrack: HourlyConsistencyOutput[] = [];
+  let originPreCryoNwpPrecipMm: number | null = null;
   let firstHourVertPhys: ReturnType<typeof solveVerticalColumnPhysics> | null = null;
   let firstHourBursaDistrictMechanism: BursaDistrictMechanismTag = "STANDARD_PROFILE";
   let firstHourNationalRegime = "STANDARD_PROFILE";
@@ -4590,6 +4629,25 @@ export async function fetchWeatherBundle(
 
   const originUtcKey = new Date(startHourUtcMs).toISOString().slice(0, 16);
   const todayDateYmd = originTodayYmd;
+
+  // Faz K1: Strictly isolated L4 Cryo scope (`canonical` ONLY for `bursa-tr`, `district` ONLY for 19 Bursa sub-locations)
+  const bursaCryoScope: BursaCryoLedgerScope = isCanonicalBursaCenter ? "canonical" : "district";
+  const bursaCryoLocKey = isCanonicalBursaCenter
+    ? "bursa-tr"
+    : (bursaDistrictProfile?.canonicalId ?? location.id ?? ledgerLocKey);
+  const bursaCryoPrecipBias = isBursaDomain
+    ? computeBursaCryoPrecipBias(bursaCryoScope, {
+        locKey: bursaCryoLocKey,
+        regime: initialRegimeNow,
+        nowMs: exactNowUtcMs
+      })
+    : null;
+  const bursaCryoSnowLineBias = isBursaDomain
+    ? computeBursaCryoSnowLineBias(bursaCryoScope, {
+        locKey: bursaCryoLocKey,
+        nowMs: exactNowUtcMs
+      })
+    : null;
 
   // Persist current target truth & residual into province-isolated 96h state ledger
   if (liveBursaSurface !== null) {
@@ -5816,15 +5874,55 @@ export async function fetchWeatherBundle(
               : Number((0.52 * baseFusedPrecip.precipitationMm + 0.48 * pmqmCheck.qpfMmHr).toFixed(2))
       : 0;
 
+    if (leadHour === 0) {
+      originPreCryoNwpPrecipMm = calibratedNwpPrecipMm;
+    }
+
+    const cryoBiasAdjustedNwpMm =
+      isBursaDomain &&
+      bursaCryoPrecipBias &&
+      bursaCryoPrecipBias.sampleCount >= 3 &&
+      leadHour < 24 &&
+      calibratedNwpPrecipMm > 0
+        ? Number(
+            (
+              calibratedNwpPrecipMm *
+              (1 + (bursaCryoPrecipBias.multiplier - 1) * Math.exp(-leadHour / 18))
+            ).toFixed(2)
+          )
+        : calibratedNwpPrecipMm;
+
+    const prelimWetBulbForRadarC = wetBulbStullC(physAdjustedTemp, humidityPrelim);
+    const prelimPhaseForRadar: PrecipPhase =
+      prelimWetBulbForRadarC <= 0.1
+        ? "snow"
+        : prelimWetBulbForRadarC <= 1.3
+          ? "sleet"
+          : "rain";
+    const prelimSnowLineForRadarM = Math.max(
+      0,
+      Math.round(cityElevationM + (prelimWetBulbForRadarC - 0.5) * 155)
+    );
+
     const prelimPrecipMm =
       leadHour < 3 && radarNowcast.radarAvailable
-        ? blendNowcastWithHourlyNwp(
-            radarNowcast,
-            [0, 1, 2].map((hOff) =>
-              hOff === leadHour ? calibratedNwpPrecipMm : baseFusedPrecip.precipitationMm
-            )
-          )[leadHour]
-        : calibratedNwpPrecipMm;
+        ? isBursaDomain
+          ? blendBursaCryoRadarHourWithNwp({
+              nowcast: radarNowcast,
+              leadHour,
+              calibratedNwpMm: cryoBiasAdjustedNwpMm,
+              phase: prelimPhaseForRadar,
+              wetBulbC: prelimWetBulbForRadarC,
+              targetElevationM: cityElevationM,
+              snowLineM: prelimSnowLineForRadarM
+            })
+          : blendNowcastWithHourlyNwp(
+              radarNowcast,
+              [0, 1, 2].map((hOff) =>
+                hOff === leadHour ? cryoBiasAdjustedNwpMm : baseFusedPrecip.precipitationMm
+              )
+            )[leadHour]
+        : cryoBiasAdjustedNwpMm;
 
     const rawPrelimPopPct =
       bursaOuterRes !== null
@@ -7089,6 +7187,43 @@ export async function fetchWeatherBundle(
         : null
   });
 
+  // Faz K1: Live 3D Bursa Snow-Line Tomography + Scoped L4 Cryo Recording
+  const bursa3dTomography = isBursaDomain
+    ? solveBursa3dSnowLineTomography({
+        meshStations: bursaMesh?.stations ?? [],
+        metarObservations:
+          mos.report.stations ?? (mos.report.station ? [mos.report.station] : []),
+        liveSnowRows: bursaLiveSnowRows,
+        modelBaselineSnowLineM: snowSimOutputs[0]?.snowLineElevationM ?? null
+      })
+    : null;
+
+  if (isBursaDomain && liveBursaSurface !== null && hourly[0]) {
+    recordBursaCryoPrecipSample(bursaCryoScope, {
+      locKey: bursaCryoLocKey,
+      utcHourKey: originUtcKey,
+      observedAtMs: exactNowUtcMs,
+      regime: initialRegimeNow,
+      gaugeMmHr: liveBursaSurface.precipRateMmHr,
+      predictedMmHr: originPreCryoNwpPrecipMm ?? hourly[0].precipitation
+    });
+  }
+  if (
+    isBursaDomain &&
+    bursa3dTomography &&
+    bursa3dTomography.hasActivePrecipBracket &&
+    bursa3dTomography.observedSnowLineM !== null &&
+    snowSimOutputs[0]
+  ) {
+    recordBursaCryoSnowLineSample(bursaCryoScope, {
+      locKey: bursaCryoLocKey,
+      utcHourKey: originUtcKey,
+      observedAtMs: exactNowUtcMs,
+      observedSnowLineM: bursa3dTomography.observedSnowLineM,
+      predictedSnowLineM: snowSimOutputs[0].snowLineElevationM
+    });
+  }
+
   const simByTimeMap = new Map<string, SimulatedSnowHourOutput>();
   const lightningByTimeMap = new Map<string, LightningHourPhysicsResult>();
   const liveMetarHasTs =
@@ -7167,13 +7302,56 @@ export async function fetchWeatherBundle(
     }
 
     const customSnowDeltaM = hourCustomSnowLineDeltaByTime.get(pt.time) ?? 0;
-    const rawAdjustedSnowLineM =
+    const baseAdjustedSnowLineM =
       customSnowDeltaM !== 0
         ? Math.max(0, Math.round(sim.snowLineElevationM + customSnowDeltaM))
         : sim.snowLineElevationM;
 
+    const hasLiveBursaTomography = Boolean(
+      isBursaDomain &&
+        idxAll <= 12 &&
+        bursa3dTomography?.hasActivePrecipBracket &&
+        bursa3dTomography.observedSnowLineM !== null
+    );
+    const hasLearnedBursaSnowBias = Boolean(
+      isBursaDomain &&
+        idxAll <= 24 &&
+        bursaCryoSnowLineBias &&
+        bursaCryoSnowLineBias.sampleCount >= 2 &&
+        bursaCryoSnowLineBias.snowLineBiasM !== 0
+    );
+    const cryoKalmanSnow =
+      hasLiveBursaTomography || hasLearnedBursaSnowBias
+        ? applyKalmanSnowLineAssimilation({
+            leadHour: idxAll,
+            modelSnowLineM: baseAdjustedSnowLineM,
+            modelWetBulbZeroM: sim.wetBulbZeroM,
+            modelFreezingLevelM:
+              pt.freezingLevelM ??
+              (typeof sim.freezingLevelM === "number" && Number.isFinite(sim.freezingLevelM)
+                ? Math.round(sim.freezingLevelM)
+                : null),
+            observedSnowLineM: hasLiveBursaTomography
+              ? bursa3dTomography!.observedSnowLineM
+              : null,
+            tomographyConfidence: bursa3dTomography?.confidence ?? "medium",
+            hasActivePrecipBracket: hasLiveBursaTomography,
+            learnedSnowLineBiasM: hasLearnedBursaSnowBias
+              ? bursaCryoSnowLineBias!.snowLineBiasM
+              : 0
+          })
+        : null;
+
+    const rawAdjustedSnowLineM = cryoKalmanSnow
+      ? cryoKalmanSnow.assimilatedSnowLineM
+      : baseAdjustedSnowLineM;
+    const rawAdjustedTw0M = cryoKalmanSnow
+      ? cryoKalmanSnow.assimilatedWetBulbZeroM
+      : sim.wetBulbZeroM;
+
     if (!isCanonicalBursaCenter) {
       const candidateFrzM =
+        cryoKalmanSnow?.assimilatedFreezingLevelM ??
         pt.freezingLevelM ??
         (typeof sim.freezingLevelM === "number" && Number.isFinite(sim.freezingLevelM)
           ? Math.round(sim.freezingLevelM)
@@ -7181,16 +7359,23 @@ export async function fetchWeatherBundle(
       const orderedLevels = enforceSnowAndFreezingOrder({
         freezingLevelM: candidateFrzM,
         snowLineM: rawAdjustedSnowLineM,
-        wetBulbZeroM: sim.wetBulbZeroM,
+        wetBulbZeroM: rawAdjustedTw0M,
         surfaceTempC: pt.temperature,
         cityElevationM
       });
       pt.freezingLevelM = orderedLevels.freezingLevelM;
       pt.snowLineElevationM = orderedLevels.snowLineM ?? rawAdjustedSnowLineM;
-      pt.wetBulbZeroM = orderedLevels.wetBulbZeroM ?? sim.wetBulbZeroM;
+      pt.wetBulbZeroM = orderedLevels.wetBulbZeroM ?? rawAdjustedTw0M;
     } else {
       pt.snowLineElevationM = rawAdjustedSnowLineM;
-      pt.wetBulbZeroM = sim.wetBulbZeroM;
+      pt.wetBulbZeroM = rawAdjustedTw0M;
+      if (cryoKalmanSnow && cryoKalmanSnow.assimilatedFreezingLevelM !== null) {
+        pt.freezingLevelM = cryoKalmanSnow.assimilatedFreezingLevelM;
+      }
+    }
+    if (cryoKalmanSnow && cryoKalmanSnow.appliedDeltaM !== 0) {
+      sim.snowLineElevationM = pt.snowLineElevationM;
+      sim.wetBulbZeroM = pt.wetBulbZeroM;
     }
 
     pt.meltingEnergyJkg = sim.meltingEnergyJkg;

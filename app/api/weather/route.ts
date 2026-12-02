@@ -8,6 +8,10 @@ import {
   flushAllPendingLedgersSync,
   flushPendingLedgersToCloud
 } from "@/lib/state-ledger";
+import {
+  flushAllPendingBursaCryoLedgersSync,
+  flushPendingBursaCryoLedgersToCloud
+} from "@/lib/bursa-cryosphere-ledger";
 import { flushPendingSynopticWritesToCloud } from "@/lib/synoptic-cube";
 import {
   resolveProvinceCode,
@@ -250,9 +254,11 @@ export async function GET(request: NextRequest) {
     const runBackgroundFlush = () => {
       flushAllPendingSnapshotsSync();
       flushAllPendingLedgersSync();
+      flushAllPendingBursaCryoLedgersSync();
       return Promise.allSettled([
         flushPendingSnapshotsToCloud(),
         flushPendingLedgersToCloud(),
+        flushPendingBursaCryoLedgersToCloud(),
         flushPendingSynopticWritesToCloud()
       ]);
     };

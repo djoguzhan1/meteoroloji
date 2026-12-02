@@ -38,6 +38,10 @@ export const CLOUD_KV_WRITE_TIMEOUT_MS = 3000;
 export const CLOUD_KV_GZIP_PREFIX = "gz1:" as const;
 export const CLOUD_BURSA_DISTRICT_LEDGER_KEY =
   "atmos:v5:ledger:bursa-tr16-dist" as const;
+export const CLOUD_BURSA_CRYO_LEDGER_KEY =
+  "atmos:v5:cryo:bursa-tr16" as const;
+export const CLOUD_BURSA_DISTRICT_CRYO_LEDGER_KEY =
+  "atmos:v5:cryo:bursa-tr16-dist" as const;
 
 export interface CloudKvBatchWriteItem {
   key: string;
