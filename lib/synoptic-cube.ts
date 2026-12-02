@@ -31,6 +31,10 @@ import type {
   BursaStencilHourSlice,
   MarmaraSstBundle
 } from "./vertical-physics";
+import {
+  isValidBursaMicrogrid2dPayload,
+  type BursaMicrogrid2dPayload
+} from "./bursa-microgrid-2d";
 import type { CoreModelKey } from "./weather-types";
 
 export type SynopticStreamKind =
@@ -42,6 +46,7 @@ export type SynopticStreamKind =
   | "aqi"
   | "marmara-sst"
   | "bursa-stencil"
+  | "bursa-microgrid-2d"
   | "province-stencil";
 
 export interface SynopticStreamEnvelope<T> {
@@ -101,6 +106,11 @@ export const SYNOPTIC_STREAM_POLICY: Readonly<
     staleMs: 12 * 3600_000,
     bursaOnly: true
   },
+  "bursa-microgrid-2d": {
+    freshMs: 3 * 3600_000,
+    staleMs: 12 * 3600_000,
+    bursaOnly: true
+  },
   "province-stencil": {
     freshMs: 3 * 3600_000,
     staleMs: 12 * 3600_000,
@@ -120,7 +130,8 @@ const STANDARD_SYNOPTIC_STREAMS: ReadonlyArray<SynopticStreamKind> = [
 const BURSA_DOMAIN_SYNOPTIC_STREAMS: ReadonlyArray<SynopticStreamKind> = [
   ...STANDARD_SYNOPTIC_STREAMS,
   "marmara-sst",
-  "bursa-stencil"
+  "bursa-stencil",
+  "bursa-microgrid-2d"
 ];
 
 export const MAX_SYNOPTIC_RAM_ENTRIES = 256;
@@ -237,7 +248,11 @@ export function buildSynopticStreamKey(
   stream: SynopticStreamKind,
   params: SynopticLocationIdentity
 ): string | null {
-  if (stream === "marmara-sst" || stream === "bursa-stencil") {
+  if (
+    stream === "marmara-sst" ||
+    stream === "bursa-stencil" ||
+    stream === "bursa-microgrid-2d"
+  ) {
     const inBursa =
       params.provinceCode === "TR-16" && params.isBursaDomain !== false;
     if (!inBursa) return null;
@@ -720,6 +735,9 @@ export function isValidSynopticPayload(
       const parsed = deserializeMarmaraSstBundle(payload);
       return parsed !== null;
     }
+    case "bursa-microgrid-2d": {
+      return isValidBursaMicrogrid2dPayload(payload);
+    }
     case "bursa-stencil":
     case "province-stencil": {
       if (payload instanceof Map) {
@@ -741,6 +759,8 @@ function encodeStreamPayloadForStorage(
             payload as ReadonlyMap<CoreModelKey, LaggedModelSeries>
           )
         : cloneIsolatedValue(payload);
+    case "bursa-microgrid-2d":
+      return cloneIsolatedValue(payload);
     case "bursa-stencil":
       return payload instanceof Map
         ? serializeBursaStencilMap(
@@ -768,6 +788,11 @@ function decodeStreamPayloadFromStorage(
     case "lagged": {
       const map = deserializeLaggedRunsMap(storedPayload);
       return map.size > 0 ? map : null;
+    }
+    case "bursa-microgrid-2d": {
+      return isValidBursaMicrogrid2dPayload(storedPayload)
+        ? cloneIsolatedValue(storedPayload)
+        : null;
     }
     case "bursa-stencil": {
       const map = deserializeBursaStencilMap(storedPayload);
@@ -838,6 +863,7 @@ export interface SynopticCubeSnapshot {
   aqi: SynopticStreamSlot<Record<string, any>>;
   marmaraSst: SynopticStreamSlot<MarmaraSstBundle>;
   bursaStencil: SynopticStreamSlot<Map<string, BursaStencilHourSlice>>;
+  bursaMicrogrid2d: SynopticStreamSlot<BursaMicrogrid2dPayload>;
   provinceStencil: SynopticStreamSlot<Map<string, ProvinceStencilHourSlice>>;
 }
 
@@ -851,6 +877,7 @@ function createEmptyCubeSnapshot(): SynopticCubeSnapshot {
     aqi: emptySlot(),
     marmaraSst: emptySlot(),
     bursaStencil: emptySlot(),
+    bursaMicrogrid2d: emptySlot(),
     provinceStencil: emptySlot()
   };
 }
@@ -980,6 +1007,7 @@ export async function readSynopticCubeForLocation(
   if (inBursaDomain) {
     snapshot.marmaraSst = assignSlot("marmara-sst");
     snapshot.bursaStencil = assignSlot("bursa-stencil");
+    snapshot.bursaMicrogrid2d = assignSlot("bursa-microgrid-2d");
   } else if (includeProvinceStencil) {
     snapshot.provinceStencil = assignSlot("province-stencil");
   }

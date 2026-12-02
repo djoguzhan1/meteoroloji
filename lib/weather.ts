@@ -181,6 +181,13 @@ import {
   resetBursaCryoLedgersForTests
 } from "./bursa-cryosphere-ledger";
 import {
+  fetchBursaMicrogrid2d,
+  fuseMicrogridWithMgmDistrictConsensus,
+  resetBursaMicrogrid2dCacheForTests,
+  sampleBursaMicrogrid2dAtPoint
+} from "./bursa-microgrid-2d";
+import { evaluateBursaDualSeaDekAndSeederFeeder } from "./bursa-cryosphere-physics";
+import {
   fetchNationalMgmMarineStations,
   fetchNationalMgmSnowStations,
   fetchProvinceMgmForecasts,
@@ -1178,6 +1185,7 @@ export function resetWeatherRuntimeCachesForTests(): void {
   resetBursaDistrictEngineCachesForTests();
   resetBursa2dRadarCacheForTests();
   resetBursaCryoLedgersForTests();
+  resetBursaMicrogrid2dCacheForTests();
 }
 
 export function expireWeatherRuntimeCachesForTests(): void {
@@ -2396,6 +2404,11 @@ export async function fetchWeatherBundle(
       !isStreamForced("bursa-stencil") &&
       synopticCube?.bursaStencil.fresh
   );
+  const useFreshBursaMicrogridCube = Boolean(
+    isBursaDomain &&
+      !isStreamForced("bursa-microgrid-2d") &&
+      synopticCube?.bursaMicrogrid2d.fresh
+  );
   const useFreshLaggedCube = Boolean(
     !isStreamForced("lagged") && synopticCube?.lagged.fresh
   );
@@ -2433,7 +2446,8 @@ export async function fetchWeatherBundle(
     uludagSupplement,
     fetchedProvinceStencil,
     bursaLiveMarineStations,
-    bursaLiveSnowRows
+    bursaLiveSnowRows,
+    fetchedBursaMicrogrid2d
   ] = await Promise.all([
     useFreshForecastCube
       ? Promise.resolve(null)
@@ -2570,7 +2584,18 @@ export async function fetchWeatherBundle(
           4500,
           []
         )
-      : Promise.resolve([])
+      : Promise.resolve([]),
+    !isBursaDomain
+      ? Promise.resolve(null)
+      : useFreshBursaMicrogridCube
+        ? Promise.resolve(synopticCube!.bursaMicrogrid2d.fresh!)
+        : withBoundedSecondaryTimeout(
+            fetchBursaMicrogrid2d(4800, isStreamForced("bursa-microgrid-2d")).catch(
+              () => null
+            ),
+            5200,
+            null
+          )
   ]);
 
   // Strict TR-16 perimeter guard: strip LTFJ, LTBG & cross-border Yalova/Kocaeli PWS from Bursa mesh
@@ -2682,6 +2707,20 @@ export async function fetchWeatherBundle(
           fetchedBursaStencil)
         : (synopticCube?.bursaStencil.stale ?? fetchedBursaStencil)
     : fetchedBursaStencil;
+
+  const bursaMicrogrid2d = isBursaDomain
+    ? useFreshBursaMicrogridCube
+      ? fetchedBursaMicrogrid2d
+      : fetchedBursaMicrogrid2d !== null
+        ? (stageSynopticStreamWrite(
+            synopticLocIdentity,
+            "bursa-microgrid-2d",
+            fetchedBursaMicrogrid2d,
+            stageSaveNowMs
+          ),
+          fetchedBursaMicrogrid2d)
+        : (synopticCube?.bursaMicrogrid2d.stale ?? null)
+    : null;
 
   const provinceStencilMap: Map<string, ProvinceStencilHourSlice> =
     useProvinceStencil
@@ -5850,7 +5889,7 @@ export async function fetchWeatherBundle(
                 ? pmqmCheck.isWetHour || nationalCalHour.precipitationMm >= 0.14
                 : pmqmCheck.isWetHour);
 
-    const calibratedNwpPrecipMm = prelimWetHour
+    const baseCalibratedNwpPrecipMm = prelimWetHour
       ? bursaOuterRes !== null
         ? bursaOuterRes.qpfMmHr
         : bursaInnerPrecipRes !== null
@@ -5873,6 +5912,82 @@ export async function fetchWeatherBundle(
                 )
               : Number((0.52 * baseFusedPrecip.precipitationMm + 0.48 * pmqmCheck.qpfMmHr).toFixed(2))
       : 0;
+
+    // Faz K2: 16-Node 2D Bursa Microgrid (ICON-EU 7km + ECMWF IFS 9km) + Dual-Sea Ray-Cast DEK / w_700 DGZ / Seeder-Feeder
+    let calibratedNwpPrecipMm = baseCalibratedNwpPrecipMm;
+    if (isBursaDomain && leadHour < 120 && calibratedNwpPrecipMm > 0) {
+      if (isBursaDistrictMode && bursaMicrogrid2d && bursaMicrogrid2d.modelsUsed[0] !== "fallback") {
+        const mgSample = sampleBursaMicrogrid2dAtPoint({
+          grid: bursaMicrogrid2d,
+          lat: location.lat,
+          lon: location.lon,
+          elevationM: cityElevationM,
+          subBasin: bursaDistrictProfile?.subBasin ?? null,
+          utcHourKey: utcKey
+        });
+        if (mgSample) {
+          const mgFused = fuseMicrogridWithMgmDistrictConsensus({
+            microgridPrecipMmHr: mgSample.precipMmHr,
+            baseNwpPrecipMmHr: calibratedNwpPrecipMm,
+            mgmDailyDay: mgmDay ?? null,
+            spatialWetNodeCount: mgSample.spatialWetNodeCount
+          });
+          calibratedNwpPrecipMm = mgFused.fusedPrecipMmHr;
+        }
+      }
+
+      const col850 = columnLevels.find((l) => l.pressureHpa === 850) ?? null;
+      const col700 = columnLevels.find((l) => l.pressureHpa === 700) ?? null;
+      if (col850 && col850.tempC <= -2.0 && calibratedNwpPrecipMm >= 0.15) {
+        const w700Ms =
+          typeof hourlyRaw.vertical_velocity_700hPa?.[i] === "number" &&
+          Number.isFinite(hourlyRaw.vertical_velocity_700hPa[i])
+            ? Number(hourlyRaw.vertical_velocity_700hPa[i])
+            : null;
+        const allowBursaDek =
+          isCanonicalBursaCenter ||
+          Boolean(bursaDistrictProfile?.waterBodies.includes("MARMARA_SEA"));
+        const dekSounding11p =
+          i < times.length
+            ? buildElevationAwareSounding11p({
+                hourlyRaw,
+                hourIndex: i,
+                cityElevationM,
+                surfaceTempC: physAdjustedTemp,
+                surfaceHumidityPct: humidityPrelim,
+                surfaceDewPointC: dewPointPrelim,
+                mslPressureHpa: pressure,
+                surfaceWindSpeedKmh: windSpeed,
+                surfaceWindDirectionDeg: windDirection
+              })
+            : undefined;
+        const dekAndSeeder = evaluateBursaDualSeaDekAndSeederFeeder({
+          lat: location.lat,
+          lon: location.lon,
+          elevationM: cityElevationM,
+          subBasin: bursaDistrictProfile?.subBasin ?? "CENTRAL_OVA_FOOTHILL",
+          isUludagSummit: bursaDistrictProfile?.districtKey === "uludag",
+          allowDek: allowBursaDek,
+          wind850DirDeg: col850.windDirDeg,
+          wind850SpeedKt: col850.windSpeedKt,
+          wind700DirDeg: col700?.windDirDeg ?? null,
+          wind700SpeedKt: col700?.windSpeedKt ?? null,
+          temp850C: col850.tempC,
+          temp700C: col700?.tempC ?? null,
+          marmaraSstC: sstHourC ?? null,
+          westBlackSeaSstC: bursaLiveMarineSst?.westBlackSeaSstC ?? null,
+          verticalVelocity700Ms: w700Ms,
+          rh850Pct: col850.relHumidityPct,
+          soundingLevels: dekSounding11p,
+          basePrecipMmHr: calibratedNwpPrecipMm
+        });
+        if (Math.abs(dekAndSeeder.combinedPrecipMultiplier - 1) > 0.02) {
+          calibratedNwpPrecipMm = Number(
+            (calibratedNwpPrecipMm * dekAndSeeder.combinedPrecipMultiplier).toFixed(2)
+          );
+        }
+      }
+    }
 
     if (leadHour === 0) {
       originPreCryoNwpPrecipMm = calibratedNwpPrecipMm;

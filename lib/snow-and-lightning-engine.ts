@@ -1,4 +1,8 @@
 import {
+  computeSnowpackLatentFluxWh,
+  solveUnifiedDiabaticCollapse
+} from "./bursa-cryosphere-physics";
+import {
   isCanonicalBursaWmoOrigin,
   resolveBursaDistrictProfile
 } from "./provinces/bursa-district-engine";
@@ -11,7 +15,7 @@ import {
   type TrProvinceCode,
   type WaterBodySpec
 } from "./provinces/types";
-import { wetBulbStullC } from "./thermo-cape";
+import { dewPointMagnus, wetBulbStullC } from "./thermo-cape";
 import {
   type BlowingSnowRisk,
   type DekSnowStatus,
@@ -173,6 +177,7 @@ export interface BourgouinSnowLineInput {
   temp700hPa?: number | null;
   levels?: SoundingLevel[];
   lapseRateCPerKm?: number;
+  currentHourIso?: string;
 }
 
 export interface BourgouinSnowLineResult {
@@ -190,6 +195,9 @@ export interface BourgouinSnowLineResult {
   iceSurvivalFraction: number;
   /** Bourgouin hydrometeor phase implied purely by thermal column */
   columnPhase: "snow" | "sleet" | "freezing_rain" | "rain";
+  diabaticSnowLineDropM?: number;
+  sweFlipMm?: number | null;
+  rainToSnowFlipIso?: string | null;
 }
 
 type ColumnNode = {
@@ -284,15 +292,30 @@ export function solveBourgouinSnowLine(
   const rhSfc = clamp(input.surfaceRhPct, 5, 100);
   const twSfc = wetBulbStullC(input.surfaceTempC, rhSfc);
 
-  // Heavy precipitation latent melting cools isothermal 0°C layers (Kain et al. 2000; Lackmann 2002)
-  const heavyDiabaticDropM =
-    input.precipMmHr > 0.6
-      ? Math.min(340, 58 * Math.pow(input.precipMmHr - 0.6, 0.75))
-      : 0;
-  const diabaticCreditJkg = heavyDiabaticDropM * 0.034;
-
   // 1a. Purge subterranean Shuell isobars (`lv.altitudeM < elevM - 20` or `lv.pressure > pSfcEstHpa + 3`)
   const validAboveGroundLevels = filterAboveSurfaceSoundingLevels(input.levels, elevM);
+
+  // Unified closed-form `L_v + L_f` diabatic `0°C` collapse gated by ice nucleation (`T_700 <= -8°C` / `T_850 <= -1.5°C`) & warm-nose depth
+  const sfcDewPointC = dewPointMagnus(input.surfaceTempC, rhSfc);
+  const warmNoseMaxC = validAboveGroundLevels.reduce<number | null>((best, lv) => {
+    if (lv.altitudeM > elevM + 100 && lv.temperature > input.surfaceTempC) {
+      return best === null ? lv.temperature : Math.max(best, lv.temperature);
+    }
+    return best;
+  }, null);
+  const unifiedDiabatic = solveUnifiedDiabaticCollapse({
+    surfaceTempC: input.surfaceTempC,
+    wetBulbC: twSfc,
+    dewPointC: sfcDewPointC,
+    precipMmHr: input.precipMmHr,
+    temp850C: input.temp850hPa,
+    temp700C: input.temp700hPa,
+    warmNoseMaxC,
+    lapseRateCPerKm: input.lapseRateCPerKm ?? 6.2,
+    currentHourIso: input.currentHourIso
+  });
+  const heavyDiabaticDropM = unifiedDiabatic.diabaticSnowLineDropM;
+  const diabaticCreditJkg = heavyDiabaticDropM * 0.034;
 
   const nodes: ColumnNode[] = [
     {
@@ -734,7 +757,10 @@ export function solveBourgouinSnowLine(
     meltingEnergyJkg: Number(finalMeJkg.toFixed(1)),
     refreezeEnergyJkg: Number(negativeRefreezeJkg.toFixed(1)),
     iceSurvivalFraction: Number(iceSurvival.toFixed(3)),
-    columnPhase
+    columnPhase,
+    diabaticSnowLineDropM: unifiedDiabatic.diabaticSnowLineDropM,
+    sweFlipMm: unifiedDiabatic.sweFlipMm,
+    rainToSnowFlipIso: unifiedDiabatic.rainToSnowFlipIso
   };
 }
 
@@ -1653,6 +1679,7 @@ function stepSurfaceSnowEnergyBalance(
   state: SurfaceThermalState,
   params: {
     temp2mC: number;
+    rh2mPct?: number;
     wetBulbC: number;
     windSpeedKmh: number;
     cloudCoverPct: number;
@@ -1670,6 +1697,7 @@ function stepSurfaceSnowEnergyBalance(
 } {
   const {
     temp2mC,
+    rh2mPct,
     wetBulbC,
     windSpeedKmh,
     cloudCoverPct,
@@ -1680,6 +1708,13 @@ function stepSurfaceSnowEnergyBalance(
     slr,
     isFreezingRain
   } = params;
+
+  // Faz K2: Latent condensation (humid Lodos `e_air > 6.112 hPa`) / sublimation (dry cold air) flux (`L_v = 7.485 × L_f`)
+  const snowpackLatentFluxWm2 =
+    typeof rh2mPct === "number" && Number.isFinite(rh2mPct)
+      ? computeSnowpackLatentFluxWh({ temp2mC, rhPct: rh2mPct, windSpeedKmh })
+          .latentHeatFluxWm2
+      : 0;
 
   const windMs = Math.max(0.5, windSpeedKmh / 3.6);
   // Thin high cirrus (`cloudCoverPct=90%, cloudCoverLowPct=5%`) is semi-transparent in longwave IR
@@ -1807,10 +1842,13 @@ function stepSurfaceSnowEnergyBalance(
       state.soilDepthCm - (state.soilDepthCm - minCompactedDepthCm) * settleRate
     );
 
-    const packMeltWh =
+    const packMeltWh = Math.max(
+      0,
       (temp2mC > 0.2 ? (temp2mC - 0.2) * hConvSoil * 0.52 : 0) +
-      Math.max(0, swSoilWm2 - netLongwaveLossWm2 * 0.6) * 0.42 +
-      rainHeatWh;
+        Math.max(0, swSoilWm2 - netLongwaveLossWm2 * 0.6) * 0.42 +
+        rainHeatWh +
+        snowpackLatentFluxWm2 * 0.55
+    );
     if (packMeltWh > 4) {
       const packMeltMm = Math.min(
         state.soilSweMm,
@@ -1832,11 +1870,14 @@ function stepSurfaceSnowEnergyBalance(
       minRoadCompactedCm,
       state.roadDepthCm - (state.roadDepthCm - minRoadCompactedCm) * 0.045
     );
-    const roadPackMeltWh =
+    const roadPackMeltWh = Math.max(
+      0,
       (temp2mC > 0.0 ? temp2mC * hConvRoad * 0.62 : 0) +
-      Math.max(0, swRoadWm2 - netLongwaveLossWm2 * 0.5) * 0.58 +
-      rainHeatWh +
-      4.0;
+        Math.max(0, swRoadWm2 - netLongwaveLossWm2 * 0.5) * 0.58 +
+        rainHeatWh +
+        snowpackLatentFluxWm2 * 0.65 +
+        4.0
+    );
     if (roadPackMeltWh > 4) {
       const meltMm = Math.min(
         state.roadSweMm,
@@ -2774,6 +2815,7 @@ export function simulateCoupledSnowTimeline(
 
     const stepRes = stepSurfaceSnowEnergyBalance(mainState, {
       temp2mC: h.temp2mC,
+      rh2mPct: h.rh2mPct,
       wetBulbC: h.wetBulbC,
       windSpeedKmh: h.windSpeedKmh,
       cloudCoverPct: h.cloudCoverPct,
@@ -2948,6 +2990,7 @@ export function simulateCoupledSnowTimeline(
           bDiag.airSnowSweMm > 0 ? bDiag.airSnowSweMm * (bEffSlr / 10) : 0;
         const bStep = stepSurfaceSnowEnergyBalance(bandStates[bIdx], {
           temp2mC: bTemp,
+          rh2mPct: bRh,
           wetBulbC: bTw,
           windSpeedKmh: h.windSpeedKmh * (dz > 500 ? 1.22 : 1),
           cloudCoverPct: h.cloudCoverPct,

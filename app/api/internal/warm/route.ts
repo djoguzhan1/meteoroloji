@@ -25,6 +25,7 @@ const VALID_SYNOPTIC_STREAMS = new Set<SynopticStreamKind>([
   "aqi",
   "marmara-sst",
   "bursa-stencil",
+  "bursa-microgrid-2d",
   "province-stencil"
 ]);
 
