@@ -1608,6 +1608,7 @@ export default function HeroSceneView() {
           hourly={bundle.hourly}
           subseasonal={bundle.subseasonal}
           summary={bundle.snowAndLightning}
+          cryosphere={bundle.cryosphere}
           temporalLightningRadar={temporalView.lightningRadar}
           focusedDate={focusedDate}
           onSelectDate={setFocusedDate}
@@ -1701,6 +1702,7 @@ export default function HeroSceneView() {
           hourly={bundle.hourly}
           subseasonal={bundle.subseasonal}
           summary={bundle.snowAndLightning}
+          cryosphere={bundle.cryosphere}
           temporalLightningRadar={temporalView.lightningRadar}
           focusedDate={focusedDate}
           onSelectDate={setFocusedDate}

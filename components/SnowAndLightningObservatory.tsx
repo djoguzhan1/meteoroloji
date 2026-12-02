@@ -46,6 +46,8 @@ import {
   PRECIP_WETNESS_CONTRACT,
   type AtmosEngineMeta,
   type BlowingSnowRisk,
+  type BursaCryosphereMatrixRow,
+  type BursaCryosphereSummary,
   type CurrentWeather,
   type DailyPoint,
   type DekSnowStatus,
@@ -55,6 +57,7 @@ import {
   type LightningProximityRadar,
   type LightningRangeRingSummary,
   type LightningSafetyLevel,
+  type PrecipPhase,
   type RoadIcingRisk,
   type SnowAndLightningObservatorySummary,
   type StormAssessment,
@@ -1654,12 +1657,554 @@ function SevenDayLightningCurveSvg({
   );
 }
 
+type CryoHorizonKey = "24h" | "72h" | "168h";
+type CryoMatrixFilter = "all" | "passes" | "highland" | "risk";
+
+function formatCryoClockTr(iso: string | null): string | null {
+  if (!iso) return null;
+  const m = /T(\d{2}:\d{2})/.exec(iso);
+  return m ? m[1] : iso.slice(11, 16) || null;
+}
+
+function formatCryoPhaseTr(phase: PrecipPhase): string {
+  switch (phase) {
+    case "snow":
+      return "Kar";
+    case "sleet":
+      return "Karla Karışık";
+    case "freezing_rain":
+      return "Donan Yağmur";
+    case "rain":
+      return "Yağmur";
+    default:
+      return "Yağışsız";
+  }
+}
+
+function formatCryoIcingShortTr(risk: RoadIcingRisk): { label: string; cls: string } {
+  switch (risk) {
+    case "black_ice":
+      return {
+        label: "Kara Buz",
+        cls: "border-rose-400/45 bg-rose-500/20 text-rose-100"
+      };
+    case "high":
+      return {
+        label: "Yüksek",
+        cls: "border-amber-400/40 bg-amber-500/15 text-amber-100"
+      };
+    case "low":
+      return {
+        label: "Düşük",
+        cls: "border-sky-400/30 bg-sky-500/10 text-sky-200"
+      };
+    default:
+      return {
+        label: "Yok",
+        cls: "border-white/10 bg-white/[0.03] text-ink-muted"
+      };
+  }
+}
+
+function formatCryoDekShortTr(
+  tier: BursaCryosphereMatrixRow["dekTier"]
+): { label: string; cls: string } | null {
+  switch (tier) {
+    case "extreme":
+      return {
+        label: "Şiddetli DEK",
+        cls: "border-cyan-300/50 bg-cyan-400/20 text-cyan-100"
+      };
+    case "strong":
+      return {
+        label: "Kuvvetli DEK",
+        cls: "border-sky-300/45 bg-sky-400/20 text-sky-100"
+      };
+    case "moderate":
+      return {
+        label: "Orta DEK",
+        cls: "border-sky-400/35 bg-sky-500/12 text-sky-200"
+      };
+    case "weak":
+      return {
+        label: "Hafif DEK",
+        cls: "border-white/15 bg-white/[0.06] text-ink-secondary"
+      };
+    default:
+      return null;
+  }
+}
+
+export function BursaCryosphereObservatoryPanel({
+  cryosphere,
+  unit
+}: {
+  cryosphere: BursaCryosphereSummary;
+  unit: UnitSystem;
+}) {
+  const [horizon, setHorizon] = useState<CryoHorizonKey>("72h");
+  const [matrixFilter, setMatrixFilter] = useState<CryoMatrixFilter>("all");
+
+  const q = cryosphere.quantumSnow;
+  const activeHorizon =
+    horizon === "24h"
+      ? q.horizon24h
+      : horizon === "168h"
+        ? q.horizon168h
+        : q.horizon72h;
+
+  const filteredRows = useMemo(() => {
+    const rows = cryosphere.matrix22;
+    if (matrixFilter === "passes") {
+      return rows.filter((r) => r.kind === "pass");
+    }
+    if (matrixFilter === "highland") {
+      return rows.filter(
+        (r) => r.kind === "summit" || r.kind === "foothill" || r.elevationM >= 500
+      );
+    }
+    if (matrixFilter === "risk") {
+      return rows.filter(
+        (r) =>
+          r.snow72hCm >= 0.5 ||
+          r.roadIcingRisk === "high" ||
+          r.roadIcingRisk === "black_ice" ||
+          r.phaseNow === "snow" ||
+          r.phaseNow === "sleet" ||
+          r.phaseNow === "freezing_rain"
+      );
+    }
+    return rows;
+  }, [cryosphere.matrix22, matrixFilter]);
+
+  const passCount = useMemo(
+    () => cryosphere.matrix22.filter((r) => r.kind === "pass").length,
+    [cryosphere.matrix22]
+  );
+
+  const flipClock = formatCryoClockTr(cryosphere.diabatic.rainToSnowFlipIso);
+  const stickClock = formatCryoClockTr(q.asphaltStickIso);
+
+  const loadRiskBadge =
+    q.wetSnowLoadRisk === "critical"
+      ? "border-rose-400/50 bg-rose-500/20 text-rose-100"
+      : q.wetSnowLoadRisk === "high"
+        ? "border-amber-400/45 bg-amber-500/15 text-amber-100"
+        : q.wetSnowLoadRisk === "moderate"
+          ? "border-sky-400/35 bg-sky-500/12 text-sky-100"
+          : "border-white/10 bg-white/[0.04] text-ink-secondary";
+
+  const loadRiskLabelTr =
+    q.wetSnowLoadRisk === "critical"
+      ? "Kritik Yük"
+      : q.wetSnowLoadRisk === "high"
+        ? "Yüksek Yük"
+        : q.wetSnowLoadRisk === "moderate"
+          ? "Orta Yük"
+          : "Düşük Yük";
+
+  return (
+    <div
+      data-testid="bursa-cryosphere-v62-panel"
+      className="rounded-xl border border-cyan-400/25 bg-[#060d19]/90 p-3.5 sm:p-4 space-y-3.5 tabular"
+    >
+      {/* 1. Üst Başlık + Canlı 3D Tomografi / Çift Deniz SST / 2x2 Radar / L4 Rozetleri */}
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/[0.08] pb-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded-md border border-cyan-300/35 bg-cyan-400/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-cyan-100">
+              <Layers className="h-3 w-3" />
+              BURSA CRYOSPHERE v{cryosphere.version}
+            </span>
+            <span className="font-mono text-[10px] text-ink-muted">
+              {q.matchedMemberCount > 0
+                ? `${q.matchedMemberCount} Eşleşmiş Ensemble Üyesi`
+                : "Deterministik + Fizik Sentezi"}
+            </span>
+          </div>
+          <h3 className="mt-1 font-display text-sm sm:text-base font-semibold text-ink-primary">
+            Bursa 3D Kar Sınırı, Olasılık Dağılımı & 22-Nokta Geçit Matrisi
+          </h3>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+          {cryosphere.marmaraSstC !== null && (
+            <span className="rounded-md border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-sky-100">
+              Marmara SST: <strong>{formatTemperature(cryosphere.marmaraSstC, unit)}</strong>
+            </span>
+          )}
+          {cryosphere.westBlackSeaSstC !== null && (
+            <span className="rounded-md border border-cyan-400/30 bg-cyan-500/10 px-2 py-0.5 text-cyan-100">
+              Batı Karadeniz SST:{" "}
+              <strong>{formatTemperature(cryosphere.westBlackSeaSstC, unit)}</strong>
+            </span>
+          )}
+          {cryosphere.tomography.observedSnowLineM !== null && (
+            <span className="rounded-md border border-emerald-400/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-100">
+              3D Gözlem Sınırı:{" "}
+              <strong>
+                {formatElevation(cryosphere.tomography.observedSnowLineM, unit)}
+              </strong>{" "}
+              ({cryosphere.tomography.stationCountUsed} ist.)
+            </span>
+          )}
+          {cryosphere.radar2d.available && (
+            <span className="rounded-md border border-white/15 bg-white/[0.05] px-2 py-0.5 text-ink-secondary">
+              2×2 Radar:{" "}
+              <strong className="text-ink-primary">
+                {cryosphere.radar2d.sector === "NORTHERLY_DEK"
+                  ? "Kuzeyli DEK"
+                  : "Güneyli Lodos"}
+              </strong>
+              {cryosphere.radar2d.currentDbz > 0
+                ? ` · ${cryosphere.radar2d.currentDbz} dBZ`
+                : ""}
+            </span>
+          )}
+          {(cryosphere.l4Cryo.precipBiasActive ||
+            cryosphere.l4Cryo.snowLineBiasActive) && (
+            <span className="rounded-md border border-amber-400/35 bg-amber-500/12 px-2 py-0.5 text-amber-100">
+              L4 Cryo{" "}
+              {cryosphere.l4Cryo.precipBiasActive
+                ? `×${cryosphere.l4Cryo.precipBiasMultiplier.toFixed(2)}`
+                : ""}
+              {cryosphere.l4Cryo.snowLineBiasActive
+                ? ` ${cryosphere.l4Cryo.snowLineBiasM >= 0 ? "+" : ""}${cryosphere.l4Cryo.snowLineBiasM} m`
+                : ""}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* 2. 212-Üye Kuantum Kar Dağılımı (P10 / P50 / P90 & Eşik Olasılıkları) */}
+      <div className="rounded-xl border border-white/[0.08] bg-obsidian-950/75 p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-mono text-[11px] font-semibold text-sky-200">
+            Olasılıksal Kar Dağılımı (P10 / P50 / P90)
+          </span>
+          <div
+            role="tablist"
+            aria-label="Kuantum kar ufku"
+            className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.03] p-0.5 font-mono text-[10px]"
+          >
+            {(
+              [
+                { key: "24h", label: "24 Saat" },
+                { key: "72h", label: "72 Saat" },
+                { key: "168h", label: "7 Gün" }
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                role="tab"
+                aria-selected={horizon === opt.key}
+                onClick={() => {
+                  atmosUiSfx.playNavTick();
+                  setHorizon(opt.key);
+                }}
+                className={`rounded-md px-2 py-0.5 transition-colors ${
+                  horizon === opt.key
+                    ? "bg-sky-400/25 text-sky-100 font-semibold"
+                    : "text-ink-muted hover:text-ink-primary"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 font-mono">
+          <div className="surface-tile p-2">
+            <span className="text-[10px] text-ink-muted">P10 (Alt Sınır)</span>
+            <p className="mt-0.5 text-sm font-semibold text-ink-secondary">
+              {formatSnowDepth(activeHorizon.p10Cm, unit)}
+            </p>
+          </div>
+          <div className="surface-tile border-sky-400/30 bg-sky-400/[0.08] p-2">
+            <span className="text-[10px] text-sky-200">P50 (Medyan)</span>
+            <p className="mt-0.5 text-sm font-bold text-sky-100">
+              {formatSnowDepth(activeHorizon.p50Cm, unit)}
+            </p>
+          </div>
+          <div className="surface-tile p-2">
+            <span className="text-[10px] text-ink-muted">P90 (Üst Senaryo)</span>
+            <p className="mt-0.5 text-sm font-semibold text-cyan-200">
+              {formatSnowDepth(activeHorizon.p90Cm, unit)}
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 font-mono text-[10px]">
+          {[
+            { label: "≥1 cm", pct: activeHorizon.probGe1CmPct },
+            { label: "≥5 cm", pct: activeHorizon.probGe5CmPct },
+            { label: "≥15 cm", pct: activeHorizon.probGe15CmPct },
+            { label: "≥30 cm", pct: activeHorizon.probGe30CmPct }
+          ].map((thr) => (
+            <div
+              key={thr.label}
+              className="rounded-lg border border-white/[0.07] bg-white/[0.02] px-2.5 py-1.5 space-y-1"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-ink-muted">{thr.label}</span>
+                <strong className={thr.pct >= 40 ? "text-sky-200" : "text-ink-secondary"}>
+                  %{thr.pct}
+                </strong>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                <div
+                  className="h-full rounded-full bg-sky-400/80 transition-all"
+                  style={{ width: `${Math.max(0, Math.min(100, thr.pct))}%` }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* 3. 4 Fizik & Risk Telemetri Kartı (Bıçak Sırtı, Kristal/Yük, Dönüşüm/Asfalt, Uludağ Toz Kar) */}
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4 font-mono text-[11px]">
+        {/* Bıçak Sırtı Duyarlılığı */}
+        <div
+          className={`surface-tile p-2.5 space-y-1 ${
+            q.knifeEdge72h.isKnifeEdge ? "border-amber-400/45 bg-amber-500/10" : ""
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1 text-[10px] text-ink-muted">
+            <span>±0.5°C Bıçak Sırtı</span>
+            {q.knifeEdge72h.isKnifeEdge && (
+              <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-100">
+                KRİTİK EŞİK
+              </span>
+            )}
+          </div>
+          <p className="text-xs font-semibold text-ink-primary">
+            -0.5°C: {formatSnowDepth(q.knifeEdge72h.snowAtMinus05Cm, unit)} · +0.5°C:{" "}
+            {formatSnowDepth(q.knifeEdge72h.snowAtPlus05Cm, unit)}
+          </p>
+          <p className="text-[10px] text-ink-secondary">
+            Duyarlılık: {q.knifeEdge72h.deltaCmPerDegC.toFixed(1)} cm/°C
+          </p>
+        </div>
+
+        {/* Kristal Alışkanlığı & Yapısal Islak Kar Yükü */}
+        <div className="surface-tile p-2.5 space-y-1">
+          <div className="flex items-center justify-between gap-1 text-[10px] text-ink-muted">
+            <span>Kristal & Islak Kar Yükü</span>
+            <span className={`rounded border px-1.5 py-0.5 text-[9px] ${loadRiskBadge}`}>
+              {loadRiskLabelTr}
+            </span>
+          </div>
+          <p className="text-xs font-semibold text-ink-primary">
+            {q.dominantCrystalHabit.labelTr}
+          </p>
+          <p className="text-[10px] text-ink-secondary">
+            SLR {q.dominantCrystalHabit.typicalSlrRange[0]}–
+            {q.dominantCrystalHabit.typicalSlrRange[1]}:1 · Maks{" "}
+            <strong className="text-ink-primary">
+              {q.maxWetSnowLoadKgM2.toFixed(1)} kg/m²
+            </strong>
+          </p>
+        </div>
+
+        {/* Yağmur→Kar Dönüşüm & Asfalt Tutma Saati */}
+        <div className="surface-tile p-2.5 space-y-1">
+          <span className="text-[10px] text-ink-muted">Dönüşüm & Asfalt Tutma</span>
+          <p className="text-xs font-semibold text-ink-primary">
+            {flipClock
+              ? `Kara Dönüş: ~${flipClock}`
+              : cryosphere.diabatic.diabaticSnowLineDropM > 0
+                ? `Diabatik Çöküş: -${formatElevation(cryosphere.diabatic.diabaticSnowLineDropM, unit)}`
+                : "Dönüşüm Eşiği Pasif"}
+          </p>
+          <p className="text-[10px] text-ink-secondary">
+            {stickClock
+              ? `Asfalt Tutma: ${stickClock}${
+                  q.asphaltStickLeadMinutes !== null
+                    ? ` (+${q.asphaltStickLeadMinutes} dk)`
+                    : ""
+                }`
+              : "Asfaltta kalıcı tutma sinyali yok"}
+          </p>
+        </div>
+
+        {/* Uludağ Toz Kar Skoru */}
+        <div className="surface-tile p-2.5 space-y-1.5">
+          <div className="flex items-center justify-between gap-1 text-[10px] text-ink-muted">
+            <span>Uludağ Toz Kar Skoru</span>
+            <strong className="text-cyan-200">{q.uludagPowderScore}/100</strong>
+          </div>
+          <p className="text-xs font-semibold text-ink-primary">
+            {q.uludagPowderLabelTr}
+          </p>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-sky-400 to-cyan-300"
+              style={{ width: `${Math.max(0, Math.min(100, q.uludagPowderScore))}%` }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* 4. İnteraktif 22-Nokta Bursa Matrisi (17 İlçe + Uludağ + Çekirge + 3 Kritik Kış Geçidi) */}
+      {cryosphere.matrix22.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-[11px] font-semibold text-ink-primary">
+              22-Nokta Bursa İlçe, Zirve & Kış Geçidi Matrisi
+            </span>
+            <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
+              {(
+                [
+                  { id: "all", label: `Tümü (${cryosphere.matrix22.length})` },
+                  { id: "passes", label: `Kış Geçitleri (${passCount})` },
+                  { id: "highland", label: "Zirve & Yamaç" },
+                  { id: "risk", label: "Kar / Buz Riski" }
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => {
+                    atmosUiSfx.playNavTick();
+                    setMatrixFilter(f.id);
+                  }}
+                  className={`rounded-md border px-2 py-0.5 transition-colors ${
+                    matrixFilter === f.id
+                      ? "border-cyan-300/45 bg-cyan-400/20 text-cyan-100 font-semibold"
+                      : "border-white/10 bg-white/[0.03] text-ink-muted hover:text-ink-primary"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="max-h-[300px] overflow-auto rounded-xl border border-white/[0.08] bg-obsidian-950/80">
+            <table className="w-full min-w-[600px] border-collapse text-left font-mono text-[11px]">
+              <thead className="sticky top-0 z-10 bg-[#081020] text-[10px] uppercase tracking-wider text-ink-muted">
+                <tr className="border-b border-white/[0.08]">
+                  <th className="px-2.5 py-2 font-medium">Konum / Geçit</th>
+                  <th className="px-2 py-2 font-medium">Rakım</th>
+                  <th className="px-2 py-2 font-medium">T / Tw</th>
+                  <th className="px-2 py-2 font-medium">Faz · Radar</th>
+                  <th className="px-2 py-2 font-medium">24s / 72s Kar</th>
+                  <th className="px-2 py-2 font-medium">Kar Sınırı</th>
+                  <th className="px-2.5 py-2 font-medium">Yol / DEK</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.05]">
+                {filteredRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="px-3 py-4 text-center text-ink-muted"
+                    >
+                      Seçili filtrede aktif kar veya buzlanma riski saptanmadı.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredRows.map((row) => {
+                    const rowIcing = formatCryoIcingShortTr(row.roadIcingRisk);
+                    const rowDek = formatCryoDekShortTr(row.dekTier);
+                    return (
+                      <tr
+                        key={row.id}
+                        className="hover:bg-white/[0.03] transition-colors"
+                      >
+                        <td className="px-2.5 py-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-sans font-semibold text-ink-primary">
+                              {row.nameTr}
+                            </span>
+                            {row.kind === "pass" && (
+                              <span className="rounded bg-amber-400/20 px-1 py-0.5 text-[9px] font-semibold text-amber-100">
+                                GEÇİT
+                              </span>
+                            )}
+                            {row.kind === "summit" && (
+                              <span className="rounded bg-cyan-400/20 px-1 py-0.5 text-[9px] font-semibold text-cyan-100">
+                                ZİRVE
+                              </span>
+                            )}
+                          </div>
+                          {row.highwayRouteTr && (
+                            <div className="text-[9px] text-ink-muted">
+                              {row.highwayRouteTr}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-2 py-1.5 text-ink-secondary">
+                          {formatElevation(row.elevationM, unit)}
+                        </td>
+                        <td className="px-2 py-1.5">
+                          <span className="text-ink-primary">
+                            {formatTemperature(row.tempNowC, unit)}
+                          </span>
+                          <span className="text-ink-muted">
+                            {" "}
+                            / {formatTemperature(row.wetBulbNowC, unit)}
+                          </span>
+                        </td>
+                        <td className="px-2 py-1.5 text-ink-secondary">
+                          <span>{formatCryoPhaseTr(row.phaseNow)}</span>
+                          {row.radarDbzNow > 0 && (
+                            <span className="ml-1 text-sky-300">
+                              · {row.radarDbzNow} dBZ
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-2 py-1.5">
+                          <strong className="text-sky-200">
+                            {formatSnowDepth(row.snow24hCm, unit)}
+                          </strong>
+                          <span className="text-ink-muted">
+                            {" "}
+                            / {formatSnowDepth(row.snow72hCm, unit)}
+                          </span>
+                        </td>
+                        <td className="px-2 py-1.5 text-ink-secondary">
+                          {formatElevation(row.snowLineNowM, unit)}
+                        </td>
+                        <td className="px-2.5 py-1.5">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[9px] ${rowIcing.cls}`}
+                            >
+                              {rowIcing.label}
+                            </span>
+                            {rowDek && (
+                              <span
+                                className={`rounded border px-1.5 py-0.5 text-[9px] ${rowDek.cls}`}
+                              >
+                                {rowDek.label}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export interface SnowAndLightningObservatoryProps {
   cityName?: string;
   daily: DailyPoint[];
   hourly: HourlyPoint[];
   subseasonal?: SubseasonalOutlookBundle | null;
   summary?: SnowAndLightningObservatorySummary;
+  cryosphere?: BursaCryosphereSummary | null;
   storm?: StormAssessment;
   temporalLightningRadar?: TemporalLightningRadar;
   bundle?: WeatherBundle | null;
@@ -1684,6 +2229,7 @@ function SnowAndLightningObservatoryBase({
   hourly,
   subseasonal,
   summary,
+  cryosphere: cryosphereProp,
   temporalLightningRadar,
   bundle: bundleProp,
   location: locationProp,
@@ -1721,6 +2267,18 @@ function SnowAndLightningObservatoryBase({
     effectiveProvinceSummary?.provinceCode ??
     effectiveEngineMeta?.provinceCode ??
     null;
+
+  const rawCryosphere = cryosphereProp ?? effectiveBundle?.cryosphere ?? null;
+  const isStrictBursaCryosphereScope =
+    resolvedProvinceCode === "TR-16" ||
+    Boolean(
+      effectiveLocation?.id &&
+        (effectiveLocation.id === "bursa-tr" ||
+          effectiveLocation.id.startsWith("bursa-") ||
+          effectiveLocation.id.startsWith("tr-16-"))
+    );
+  const effectiveCryosphere =
+    rawCryosphere && isStrictBursaCryosphereScope ? rawCryosphere : null;
 
   const ctxFrameIndex = scrubCtx?.frameIndex ?? null;
   const ctxTemporalView = scrubCtx?.temporalView ?? null;
@@ -3035,6 +3593,14 @@ function SnowAndLightningObservatoryBase({
               totalHourlyCount={hourly.length}
               unit={unit}
               onSelectGlobalHour={lockInspectHour}
+            />
+          )}
+
+          {/* ATMOS CRYOSPHERE v6.2 — Yalnız Bursa (TR-16) 3D Kar, Kuantum Dağılım & 22-Nokta Geçit Matrisi */}
+          {effectiveCryosphere && (
+            <BursaCryosphereObservatoryPanel
+              cryosphere={effectiveCryosphere}
+              unit={unit}
             />
           )}
 
