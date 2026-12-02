@@ -405,7 +405,7 @@ describe("ATMOS CRYOSPHERE v6.2 — Faz K5 Observatory UI & Zero-Bleed Contract"
       "utf8"
     );
     expect(weatherSrc).toContain(
-      '(!isBursaDomain || cloudDiskHit.bundle.cryosphere?.version === "6.2")'
+      '(!isBursaDomain || cloudDiskHit.bundle.cryosphere?.version === "6.3")'
     );
   });
 });

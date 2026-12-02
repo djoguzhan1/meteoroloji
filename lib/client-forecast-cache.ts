@@ -43,15 +43,19 @@ import type {
 
 export const MAX_ELEVATION_DELTA_CACHE_M = 65;
 
+const CLIENT_CACHE_SCHEMA_VERSION = "6.3" as const;
+
 interface StoredClientWeatherEntry {
   locKey: string;
   savedAtMs: number;
+  schemaVersion?: string;
   bundle: WeatherBundle;
 }
 
 interface StoredClientModelsEntry {
   locKey: string;
   savedAtMs: number;
+  schemaVersion?: string;
   models: MultiModelBundle;
 }
 
@@ -778,6 +782,19 @@ function hydrateWeatherRecord(
     return null;
   }
 
+  if (!options?.forceStale) {
+    if (entry.schemaVersion !== CLIENT_CACHE_SCHEMA_VERSION) {
+      return null;
+    }
+    if (
+      cachedProvinceCode === "TR-16" &&
+      entry.bundle.cryosphere &&
+      entry.bundle.cryosphere.version !== "6.3"
+    ) {
+      return null;
+    }
+  }
+
   const fetchedMs = Date.parse(entry.bundle.fetchedAt);
   const ageMs = Number.isFinite(fetchedMs) ? nowMs - fetchedMs : nowMs - entry.savedAtMs;
   const forceStale = Boolean(options?.forceStale);
@@ -829,6 +846,7 @@ export function writeCachedWeatherBundle(
   const fullRecord: StoredClientWeatherEntry = {
     locKey,
     savedAtMs: nowMs,
+    schemaVersion: CLIENT_CACHE_SCHEMA_VERSION,
     bundle
   };
 
@@ -857,6 +875,7 @@ export function writeCachedWeatherBundle(
     const compactEntry: StoredClientWeatherEntry = {
       locKey,
       savedAtMs: nowMs,
+      schemaVersion: CLIENT_CACHE_SCHEMA_VERSION,
       bundle: compactBundleForLocalStorage(bundle)
     };
 
@@ -1061,6 +1080,19 @@ function hydrateModelsRecord(
     return null;
   }
   if (nowMs - entry.savedAtMs > STALE_RETENTION_MAX_MS) return null;
+  if (!options?.forceStale) {
+    if (entry.schemaVersion !== CLIENT_CACHE_SCHEMA_VERSION) {
+      return null;
+    }
+    const cachedModelsProv = extractLocationProvinceCode(cachedLoc);
+    if (
+      cachedModelsProv === "TR-16" &&
+      entry.models.calibrationVersion !== undefined &&
+      entry.models.calibrationVersion !== "6.3"
+    ) {
+      return null;
+    }
+  }
 
   const fetchedMs = Date.parse(entry.models.fetchedAt);
   const ageMs = Number.isFinite(fetchedMs) ? nowMs - fetchedMs : nowMs - entry.savedAtMs;
@@ -1116,6 +1148,7 @@ export function writeCachedModelsBundle(
   const record: StoredClientModelsEntry = {
     locKey,
     savedAtMs: nowMs,
+    schemaVersion: CLIENT_CACHE_SCHEMA_VERSION,
     models
   };
 

@@ -182,6 +182,7 @@ export function fusePrecipitationHour({
   liveMetarWx?: MetarWxFlags | null;
 }): FusedPrecipResult {
   const detVals: number[] = [];
+  const detWeightedPairs: Array<{ v: number; w: number }> = [];
   let detWeightedMmNum = 0;
   let detWeightedPopNum = 0;
   let detWeightDen = 0;
@@ -192,6 +193,7 @@ export function fusePrecipitationHour({
     if (v !== null && v !== undefined && Number.isFinite(v) && w > 0) {
       const safeV = Math.max(0, v);
       detVals.push(safeV);
+      detWeightedPairs.push({ v: safeV, w });
       detWeightedMmNum += safeV * w;
       const wetSignal = safeV >= 0.1 ? 1 - Math.exp(-safeV / 0.25) : 0;
       detWeightedPopNum += wetSignal * 100 * w;
@@ -200,6 +202,7 @@ export function fusePrecipitationHour({
   }
 
   detVals.sort((a, b) => a - b);
+  detWeightedPairs.sort((a, b) => a.v - b.v);
   const agreeingModels = detVals.filter((v) => v >= 0.1).length;
   const totalModels = detVals.length;
   const detWeightedMean =
@@ -235,11 +238,17 @@ export function fusePrecipitationHour({
 
   let pmmMm = detWeightedMean;
   const pFrac = calibratedPop / 100;
+  const heavyFracDet = Math.max(0, Math.min(1, (detWeightedMean - 1.5) / 2.5));
 
   if (calibratedPop < 18 && agreeingModels < 2 && !metarWetNow) {
     pmmMm = 0;
   } else if (eps) {
-    const matchedQ = Math.max(0.5, Math.min(0.92, 1 - 0.5 * Math.max(0.15, pFrac)));
+    // Monotonic probability-matched quantile: anchored to skill-weighted mean for light/stratiform rain
+    // and smoothly lifted toward P68-P72 only when BOTH high PoP and heavy convective/frontal core agree.
+    const matchedQ = Math.max(
+      0.5,
+      Math.min(0.72, 0.48 + 0.12 * pFrac + 0.12 * heavyFracDet)
+    );
     const hasMemberWeights = Boolean(
       ensembleMemberWeights && ensembleMemberWeights.length === ensembleMembersMm!.length
     );
@@ -255,13 +264,19 @@ export function fusePrecipitationHour({
           [...ensembleMembersMm!].filter((v) => Number.isFinite(v)).sort((a, b) => a - b),
           matchedQ
         );
-    const wetScale = Math.min(1, calibratedPop / 55);
-    const highResAnchor = Math.max(detWeightedMean, quantileSorted(detVals, 0.65));
-    pmmMm = wetScale * (highResAnchor * 0.58 + epsMatched * 0.42);
+    const wetScale = Math.min(1, calibratedPop / 40);
+    const detQuant = weightedQuantile(detWeightedPairs, 0.58 + 0.12 * heavyFracDet);
+    const detAnchor =
+      (1 - 0.4 * heavyFracDet) * detWeightedMean +
+      0.4 * heavyFracDet * Math.max(detWeightedMean, detQuant);
+    pmmMm = wetScale * (detAnchor * 0.58 + epsMatched * 0.42);
   } else if (totalModels >= 3) {
-    const detP65 = quantileSorted(detVals, 0.65);
-    const wetScale = Math.min(1, calibratedPop / 55);
-    pmmMm = wetScale * (detWeightedMean * 0.6 + detP65 * 0.4);
+    const detQuant = weightedQuantile(detWeightedPairs, 0.58 + 0.12 * heavyFracDet);
+    const wetScale = Math.min(1, calibratedPop / 40);
+    pmmMm =
+      wetScale *
+      ((1 - 0.35 * heavyFracDet) * detWeightedMean +
+        0.35 * heavyFracDet * Math.max(detWeightedMean, detQuant));
   }
 
   if (leadHour <= 1 && nowcast15Mm !== null && Number.isFinite(nowcast15Mm)) {
@@ -282,6 +297,14 @@ export function fusePrecipitationHour({
     detVals.length > 0 ? Number(quantileSorted(detVals, 0.5).toFixed(1)) : 0;
   const maxMm =
     detVals.length > 0 ? Number(detVals[detVals.length - 1].toFixed(1)) : 0;
+  const rawP75Mm = eps
+    ? Number(eps.p75.toFixed(1))
+    : detVals.length > 0
+      ? Number(quantileSorted(detVals, 0.75).toFixed(1))
+      : maxMm;
+  const rawP90Mm = eps ? Number(eps.p90.toFixed(1)) : maxMm;
+  const safeP90Mm = Number(Math.max(finalMm, rawP90Mm).toFixed(1));
+  const safeP75Mm = Number(Math.min(safeP90Mm, Math.max(finalMm, rawP75Mm)).toFixed(1));
 
   return {
     precipitationMm: finalMm,
@@ -291,10 +314,11 @@ export function fusePrecipitationHour({
       totalModels,
       minMm,
       medianMm,
-      maxMm,
+      maxMm: Number(Math.max(maxMm, safeP90Mm).toFixed(1)),
       p10Mm: eps ? Number(eps.p10.toFixed(1)) : minMm,
       p50Mm: eps ? Number(eps.p50.toFixed(1)) : medianMm,
-      p90Mm: eps ? Number(eps.p90.toFixed(1)) : maxMm,
+      p75Mm: safeP75Mm,
+      p90Mm: safeP90Mm,
       heavyProbPct: eps
         ? Math.round(eps.probGe5)
         : totalModels > 0
@@ -544,18 +568,27 @@ export function fusePrecipitationPmqm(input: PrecipStepFusionInput): PrecipStepF
     .map((m) => ({ v: m.precipMmHr, w: m.w }))
     .sort((a, b) => a.v - b.v);
 
-  const targetQuantile = Math.min(0.80, 0.52 + 0.28 * (calibratedPopPct / 100));
-  let pmQmAmount = weightedQuantile(sortedModels, targetQuantile);
+  // Regime- & intensity-adaptive PM-QM: uses minimum-variance skill-weighted mean for light/stratiform
+  // rain (<= 1.5 mm/h) and smoothly engages P68-P72 core preservation on moderate/heavy convective systems.
+  const heavyFrac = Math.max(0, Math.min(1, (arithmeticMeanMm - 1.5) / 2.5));
+  const targetQuantile = Math.min(
+    0.72,
+    0.55 + 0.05 * (calibratedPopPct / 100) + 0.12 * heavyFrac
+  );
+  const qVal = weightedQuantile(sortedModels, targetQuantile);
+  const qWeight = 0.68 * heavyFrac;
+  let pmQmAmount = (1 - qWeight) * arithmeticMeanMm + qWeight * Math.max(arithmeticMeanMm, qVal);
 
   if (input.spatialNeighborhoodMm && input.spatialNeighborhoodMm.length >= 3) {
     const sortedSpatial = [...input.spatialNeighborhoodMm].sort((a, b) => a - b);
-    const spatialQ70 =
-      sortedSpatial[Math.min(sortedSpatial.length - 1, Math.floor(sortedSpatial.length * 0.70))];
-    pmQmAmount = 0.72 * pmQmAmount + 0.28 * spatialQ70;
+    const spatialQ50 =
+      sortedSpatial[Math.min(sortedSpatial.length - 1, Math.floor(sortedSpatial.length * 0.50))];
+    const cappedSpatial = Math.min(spatialQ50, Math.max(pmQmAmount, arithmeticMeanMm) * 1.25);
+    pmQmAmount = 0.90 * pmQmAmount + 0.10 * cappedSpatial;
   }
 
   if (input.leadHours >= 84 && input.ensembleP75Mm !== null && input.ensembleP75Mm !== undefined) {
-    pmQmAmount = 0.65 * pmQmAmount + 0.35 * input.ensembleP75Mm;
+    pmQmAmount = 0.78 * pmQmAmount + 0.22 * input.ensembleP75Mm;
   }
 
   const qpfMmHr = Number(

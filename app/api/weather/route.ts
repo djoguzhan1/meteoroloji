@@ -239,7 +239,7 @@ export async function GET(request: NextRequest) {
 
     const headers: Record<string, string> = {
       "Cache-Control": isFullyLive
-        ? "public, s-maxage=300, stale-while-revalidate=600"
+        ? "public, s-maxage=60, stale-while-revalidate=120"
         : "no-store, must-revalidate",
       "X-Atmos-Freshness": freshnessStatus,
       "X-Atmos-Source-Tier": sourceTier,

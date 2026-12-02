@@ -2879,9 +2879,77 @@ function SnowAndLightningObservatoryBase({
   };
 
   // Sakin Mod (mode === 0): Seçili konumun kendisinde aktif kar, buzlanma veya şimşek riski yoksa
-  // 64px kompakt şerit bile render edilmez — doğrudan null döner.
+  // 80 il ve küresel şehirlerde 64px kompakt şerit bile render edilmez — doğrudan null döner.
+  // Bursa (TR-16) Cryosphere v6.3 telemetrisi mevcutsa, sakin/yağmurlu rejimde dahi kompakt
+  // Bursa Cryosphere şeridi gösterilir (1 tıkla tam 22-nokta matrisi ve kuantum kar paneli açılır).
   if (densityMode === 0 && !userExpanded && !scrubbedHourHasActiveHazard) {
-    return null;
+    if (!effectiveCryosphere) {
+      return null;
+    }
+
+    const activeRisk22Count = effectiveCryosphere.matrix22.filter(
+      (r) =>
+        r.snow72hCm >= 0.5 ||
+        r.roadIcingRisk === "high" ||
+        r.roadIcingRisk === "black_ice" ||
+        r.phaseNow === "snow" ||
+        r.phaseNow === "sleet" ||
+        r.phaseNow === "freezing_rain"
+    ).length;
+
+    return (
+      <section id="kar-simsek" className="scroll-mt-28 sm:scroll-mt-20 atmos-cv-auto">
+        <div
+          data-testid="bursa-cryosphere-compact-strip"
+          className="surface-panel border border-cyan-400/25 bg-[#060d19]/90 min-h-[64px] px-4 py-3 flex flex-wrap items-center justify-between gap-3 tabular"
+        >
+          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 font-mono text-xs">
+            <span className="inline-flex items-center gap-1 rounded-md border border-cyan-300/35 bg-cyan-400/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-cyan-100">
+              <Layers className="h-3 w-3" />
+              BURSA CRYOSPHERE v{effectiveCryosphere.version}
+            </span>
+
+            {effectiveCryosphere.marmaraSstC !== null && (
+              <span className="rounded-md border border-sky-400/25 bg-sky-500/10 px-2 py-0.5 text-[11px] text-sky-100">
+                Marmara SST:{" "}
+                <strong>{formatTemperature(effectiveCryosphere.marmaraSstC, unit)}</strong>
+              </span>
+            )}
+
+            {effectiveCryosphere.tomography.observedSnowLineM !== null && (
+              <span className="rounded-md border border-emerald-400/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-100">
+                3D Kar Sınırı:{" "}
+                <strong>
+                  {formatElevation(effectiveCryosphere.tomography.observedSnowLineM, unit)}
+                </strong>
+              </span>
+            )}
+
+            <span className="text-[11px] text-ink-secondary">
+              22-Nokta &amp; 3 Geçit:{" "}
+              <strong className={activeRisk22Count > 0 ? "text-amber-200" : "text-ink-primary"}>
+                {activeRisk22Count > 0 ? `${activeRisk22Count} noktada kış/buz sinyali` : "İzleniyor"}
+              </strong>
+            </span>
+
+            {effectiveCryosphere.l4Cryo.precipBiasActive && (
+              <span className="rounded-md border border-amber-400/35 bg-amber-500/12 px-2 py-0.5 text-[10px] text-amber-100">
+                L4 Cryo ×{effectiveCryosphere.l4Cryo.precipBiasMultiplier.toFixed(2)}
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            aria-expanded={false}
+            onClick={handleExpandFull}
+            className="atmos-btn inline-flex items-center gap-1.5 rounded-xl border border-cyan-400/35 bg-cyan-400/12 px-3.5 py-2 font-mono text-xs font-semibold text-cyan-100 hover:border-cyan-300/55 hover:bg-cyan-400/20 transition-colors"
+          >
+            <span>22-Nokta Cryosphere Matrisi Aç ▾</span>
+          </button>
+        </div>
+      </section>
+    );
   }
 
   // Aktif modda (mode 1/2/3) kullanıcı manuel olarak 'Kompakt Görünüm' seçtiyse tek satır özet göster

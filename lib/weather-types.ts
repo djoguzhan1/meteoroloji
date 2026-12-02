@@ -206,6 +206,7 @@ export type PrecipitationConsensus = {
   maxMm: number;
   p10Mm?: number;
   p50Mm?: number;
+  p75Mm?: number;
   p90Mm?: number;
   heavyProbPct?: number; // P(>= 5 mm/s)
   extremeProbPct?: number; // P(>= 15 mm/s)
@@ -741,7 +742,7 @@ export type BursaCryosphereMatrixRow = {
 };
 
 export type BursaCryosphereSummary = {
-  version: "6.2";
+  version: "6.2" | "6.3";
   marmaraSstC: number | null;
   westBlackSeaSstC: number | null;
   tomography: {
@@ -862,6 +863,7 @@ export type ModelSeriesPoint = {
 
 export type MultiModelBundle = {
   fetchedAt: string;
+  calibrationVersion?: string;
   lat: number;
   lon: number;
   id?: string;

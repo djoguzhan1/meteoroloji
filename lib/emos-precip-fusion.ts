@@ -386,18 +386,27 @@ export function fusePrecipitationPmqm(input: PrecipStepFusionInput): PrecipStepF
     .map((m) => ({ v: m.precipMmHr, w: m.w }))
     .sort((a, b) => a.v - b.v);
 
-  const targetQuantile = Math.min(0.80, 0.52 + 0.28 * (calibratedPopPct / 100));
-  let pmQmAmount = weightedQuantile(sortedModels, targetQuantile);
+  // Regime- & intensity-adaptive PM-QM: uses minimum-variance skill-weighted mean for light/stratiform
+  // rain (<= 1.5 mm/h) and smoothly engages P68-P72 core preservation on moderate/heavy convective systems.
+  const heavyFrac = Math.max(0, Math.min(1, (arithmeticMeanMm - 1.5) / 2.5));
+  const targetQuantile = Math.min(
+    0.72,
+    0.55 + 0.05 * (calibratedPopPct / 100) + 0.12 * heavyFrac
+  );
+  const qVal = weightedQuantile(sortedModels, targetQuantile);
+  const qWeight = 0.68 * heavyFrac;
+  let pmQmAmount = (1 - qWeight) * arithmeticMeanMm + qWeight * Math.max(arithmeticMeanMm, qVal);
 
   if (input.spatialNeighborhoodMm && input.spatialNeighborhoodMm.length >= 3) {
     const sortedSpatial = [...input.spatialNeighborhoodMm].sort((a, b) => a - b);
-    const spatialQ70 =
-      sortedSpatial[Math.min(sortedSpatial.length - 1, Math.floor(sortedSpatial.length * 0.70))];
-    pmQmAmount = 0.72 * pmQmAmount + 0.28 * spatialQ70;
+    const spatialQ50 =
+      sortedSpatial[Math.min(sortedSpatial.length - 1, Math.floor(sortedSpatial.length * 0.50))];
+    const cappedSpatial = Math.min(spatialQ50, Math.max(pmQmAmount, arithmeticMeanMm) * 1.25);
+    pmQmAmount = 0.90 * pmQmAmount + 0.10 * cappedSpatial;
   }
 
   if (input.leadHours >= 84 && input.ensembleP75Mm !== null && input.ensembleP75Mm !== undefined) {
-    pmQmAmount = 0.65 * pmQmAmount + 0.35 * input.ensembleP75Mm;
+    pmQmAmount = 0.78 * pmQmAmount + 0.22 * input.ensembleP75Mm;
   }
 
   const qpfMmHr = Number(Math.max(0.10, pmQmAmount).toFixed(2));

@@ -24,7 +24,9 @@ import {
 import type { ProvinceCode, TrProvinceCode } from "./provinces/types";
 import {
   flushAllPendingSnapshotsSync,
-  flushPendingSnapshotsToCloud
+  flushPendingSnapshotsToCloud,
+  getWeatherSnapshotFromDisk,
+  hydrateSnapshotShardFromCloud
 } from "./snapshot-store";
 import {
   flushAllPendingLedgersSync,
@@ -35,8 +37,13 @@ import {
 } from "./state-ledger";
 import {
   flushAllPendingBursaCryoLedgersSync,
-  flushPendingBursaCryoLedgersToCloud
+  flushPendingBursaCryoLedgersToCloud,
+  hydrateBursaCryoLedgerFromCloud,
+  recordBursaCryoPrecipSample,
+  recordBursaCryoSnowLineSample
 } from "./bursa-cryosphere-ledger";
+import { solveBursa3dSnowLineTomography } from "./bursa-cryosphere-tomography";
+import { classifyBursaSynopticRegime } from "./topographic-cressman";
 import {
   flushPendingSynopticWritesToCloud,
   type SynopticStreamKind
@@ -512,9 +519,13 @@ export async function runMgmL4HarvestBatch(
       try {
         if (provinceCode === "TR-16") {
           if (isCloudKvEnabled()) {
-            await hydrateLedgerShardFromCloud("TR-16", {
-              includeBursaDistrict: false
-            });
+            await Promise.all([
+              hydrateLedgerShardFromCloud("TR-16", {
+                includeBursaDistrict: false
+              }),
+              hydrateSnapshotShardFromCloud("TR-16"),
+              hydrateBursaCryoLedgerFromCloud("canonical")
+            ]);
           }
 
           // Frozen `lib/bursa-mesh.ts` fetches live MGM/METAR/PWS (0 Open-Meteo calls)
@@ -537,6 +548,136 @@ export async function runMgmL4HarvestBatch(
               s.station.barrierGroup !== "YENISEHIR_BASIN" &&
               Number.isFinite(Date.parse(s.observedAtIso))
           ).length;
+
+          // Track 2 L4 Cryo Learning: pair live Bursa 19-station MGM mesh with cached v6.3 L3 forecast
+          // so `flushPendingBursaCryoLedgersToCloud()` actively learns precipitation & snow-line bias hourly.
+          const l3Snap = getWeatherSnapshotFromDisk(
+            DEFAULT_LOCATION.lat,
+            DEFAULT_LOCATION.lon,
+            harvestNowMs,
+            {
+              provinceCode: "TR-16",
+              elevationM: DEFAULT_LOCATION.elevation ?? 100,
+              id: "bursa-tr"
+            }
+          );
+          const l3Hourly = l3Snap?.bundle?.hourly;
+          const isV63Snap = l3Snap?.bundle?.cryosphere?.version === "6.3";
+          if (l3Snap && isV63Snap && Array.isArray(l3Hourly) && l3Hourly.length > 0) {
+            const offsetSec = Number.isFinite(l3Snap.bundle.utcOffsetSeconds)
+              ? l3Snap.bundle.utcOffsetSeconds
+              : 10800;
+            const localHourIso = new Date(
+              Math.floor(harvestNowMs / 3_600_000) * 3_600_000 + offsetSec * 1000
+            )
+              .toISOString()
+              .slice(0, 13) + ":00";
+            // Exact local-hour alignment only (never fall back to l3Hourly[0] on stale/mismatched snapshots)
+            const matchedHourIdx = l3Hourly.findIndex(
+              (h) => h.time.slice(0, 16) === localHourIso
+            );
+            const matchedHour = matchedHourIdx >= 0 ? l3Hourly[matchedHourIdx] : null;
+            const utcHourKey =
+              new Date(Math.floor(harvestNowMs / 3_600_000) * 3_600_000)
+                .toISOString()
+                .slice(0, 13) + ":00";
+
+            const ovaGauges = strictMesh.stations.filter(
+              (s) =>
+                s.qcWeight > 0.25 &&
+                s.station.tier <= 2 &&
+                s.station.barrierGroup === "BURSA_OVA"
+            );
+            const gaugePool =
+              ovaGauges.length > 0
+                ? ovaGauges
+                : strictMesh.stations.filter(
+                    (s) => s.qcWeight > 0.25 && s.station.barrierGroup !== "YENISEHIR_BASIN"
+                  );
+
+            if (gaugePool.length > 0 && matchedHour) {
+              let gW = 0;
+              let gP = 0;
+              for (const g of gaugePool) {
+                // Skip gauges with missing/null precipitation sensors (never coerce null -> 0 mm/h)
+                const pRate =
+                  g.precip1HrMm !== null && Number.isFinite(g.precip1HrMm)
+                    ? g.precip1HrMm
+                    : g.precip10MinMm !== null && Number.isFinite(g.precip10MinMm)
+                      ? g.precip10MinMm * 6
+                      : null;
+                if (pRate === null) continue;
+                const w =
+                  g.station.id === "17116" || g.station.id === "WMO_17116"
+                    ? g.qcWeight * 2.0
+                    : g.qcWeight;
+                gP += Math.max(0, pRate) * w;
+                gW += w;
+              }
+
+              if (gW > 0) {
+                const gaugeMmHr = Number((gP / gW).toFixed(2));
+                const localDate = new Date(harvestNowMs + offsetSec * 1000);
+                const regime = classifyBursaSynopticRegime({
+                  windDir10mDeg: matchedHour.windDirection ?? 0,
+                  windSpeed10mKt: (matchedHour.windSpeed ?? 0) * 0.539957,
+                  pressureMslHpa: matchedHour.pressure ?? 1015,
+                  cloudCoverPct: matchedHour.cloudCover ?? 50,
+                  localHour: localDate.getUTCHours(),
+                  month: localDate.getUTCMonth() + 1
+                });
+
+                // Undo any previously applied L4 Cryo bias on leadHour < 24 to prevent recursive bias wind-up
+                const rawMatchedPredMm = Math.max(0, matchedHour.precipitation ?? 0);
+                const l4Meta = l3Snap.bundle.cryosphere?.l4Cryo;
+                const appliedBiasFactor =
+                  l4Meta?.precipBiasActive &&
+                  Number.isFinite(l4Meta.precipBiasMultiplier) &&
+                  l4Meta.precipBiasMultiplier > 0.5 &&
+                  matchedHourIdx < 24
+                    ? 1 + (l4Meta.precipBiasMultiplier - 1) * Math.exp(-matchedHourIdx / 18)
+                    : 1;
+                const preCryoPredictedMmHr =
+                  appliedBiasFactor > 0.5
+                    ? Number((rawMatchedPredMm / appliedBiasFactor).toFixed(2))
+                    : rawMatchedPredMm;
+
+                recordBursaCryoPrecipSample("canonical", {
+                  locKey: "bursa-tr",
+                  utcHourKey,
+                  observedAtMs: harvestNowMs,
+                  regime,
+                  gaugeMmHr,
+                  predictedMmHr: preCryoPredictedMmHr
+                });
+              }
+
+              const modelSnowLineM =
+                typeof matchedHour.snowLineElevationM === "number" &&
+                Number.isFinite(matchedHour.snowLineElevationM)
+                  ? matchedHour.snowLineElevationM
+                  : null;
+              const tomo = solveBursa3dSnowLineTomography({
+                meshStations: strictMesh.stations,
+                metarObservations: [],
+                liveSnowRows: [],
+                modelBaselineSnowLineM: modelSnowLineM
+              });
+              if (
+                tomo.hasActivePrecipBracket &&
+                tomo.observedSnowLineM !== null &&
+                modelSnowLineM !== null
+              ) {
+                recordBursaCryoSnowLineSample("canonical", {
+                  locKey: "bursa-tr",
+                  utcHourKey,
+                  observedAtMs: harvestNowMs,
+                  observedSnowLineM: tomo.observedSnowLineM,
+                  predictedSnowLineM: modelSnowLineM
+                });
+              }
+            }
+          }
 
           return {
             provinceCode: "TR-16",

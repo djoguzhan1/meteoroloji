@@ -430,35 +430,65 @@ export function solveVerticalColumnPhysics(input: VerticalColumnInput): Vertical
     const coldPoolDepthM = 240;
     const poolFactor = Math.max(0, 1 - elevAboveFloorM / coldPoolDepthM);
     tempDeltaC = -Math.min(2.2, (0.45 + 0.35 * invJumpC) * poolFactor);
-  } else if (uNorthCrossMs >= 4.5) {
+  } else {
     const sstC = input.marmaraSstC ?? 13.5;
     const deltaSst850C = lvl850 ? sstC - lvl850.tempC : 8;
     const lowRh = lvl925?.relHumidityPct ?? 75;
+    const rawWind925Dir = lvl925?.windDirDeg ?? lvl850?.windDirDeg ?? null;
+    const normWind925Dir =
+      rawWind925Dir !== null && Number.isFinite(rawWind925Dir)
+        ? ((rawWind925Dir % 360) + 360) % 360
+        : null;
+    const rawWind850Dir = lvl850?.windDirDeg ?? normWind925Dir;
+    const normWind850Dir =
+      rawWind850Dir !== null && Number.isFinite(rawWind850Dir)
+        ? ((rawWind850Dir % 360) + 360) % 360
+        : null;
+    const wind925SpeedMs = lvl925
+      ? Math.max(0, lvl925.windSpeedKt * 0.514444)
+      : lvl850
+        ? Math.max(0, lvl850.windSpeedKt * 0.514444)
+        : 0;
 
-    if (deltaSst850C >= 11.5 && lowRh >= 72) {
+    // Genuine open-Marmara maritime fetch corridor for Bursa (295°..355°, west of Armutlu Peninsula).
+    // Evaluated directly on wind925SpeedMs (not ULUDAG_NORTH_NORMAL_DEG=30° cosine) so 295°–320° Karayel
+    // storms (e.g. Jan 2022 320°, Feb 2025 315°) are preserved while overland ENE/NE (0°..80°) never trigger DEK.
+    const isOpenMarmara925 =
+      normWind925Dir !== null && normWind925Dir >= 295 && normWind925Dir <= 355;
+    const isSteeredFromOverlandEne =
+      normWind850Dir !== null && normWind850Dir >= 25 && normWind850Dir <= 125;
+
+    if (
+      isOpenMarmara925 &&
+      !isSteeredFromOverlandEne &&
+      wind925SpeedMs >= 5.5 &&
+      deltaSst850C >= 12.5 &&
+      lowRh >= 75
+    ) {
       activeMechanism = 'MARMARA_SEA_EFFECT_DEK';
-      const dekInstabilityBoost = 1.0 + Math.min(0.65, 0.08 * (deltaSst850C - 11.0));
+      const dekInstabilityBoost = 1.0 + Math.min(0.32, 0.045 * (deltaSst850C - 12.0));
       const marineAndSlopeRef = Math.max(
         input.uludagSlopePrecipMmHr ?? 0,
         input.marineUpwindPrecipMmHr ?? 0,
       );
       const slopeRatio =
-        marineAndSlopeRef > 0 && input.rawModelPrecipMmHr > 0.05
+        marineAndSlopeRef > input.rawModelPrecipMmHr && input.rawModelPrecipMmHr > 0.1
           ? Math.min(
-              1.48,
+              1.15,
               Math.max(
                 1.0,
-                (0.68 * input.rawModelPrecipMmHr + 0.32 * marineAndSlopeRef) / input.rawModelPrecipMmHr,
+                (0.78 * input.rawModelPrecipMmHr + 0.22 * marineAndSlopeRef) /
+                  input.rawModelPrecipMmHr,
               ),
             )
-          : 1.18;
-      precipMultiplier = Math.min(1.85, dekInstabilityBoost * slopeRatio);
+          : 1.0;
+      precipMultiplier = Math.min(1.42, dekInstabilityBoost * slopeRatio);
       tempDeltaC = -0.35;
-    } else if (lowRh >= 78 && (lvl700?.relHumidityPct ?? 60) >= 65) {
+    } else if (uNorthCrossMs >= 4.5 && lowRh >= 80 && (lvl700?.relHumidityPct ?? 60) >= 68) {
       activeMechanism = 'POYRAZ_UPSLOPE_ENHANCEMENT';
-      const upslopeBoost = 1.0 + Math.min(0.45, 0.032 * (uNorthCrossMs - 3.5));
+      const upslopeBoost = 1.0 + Math.min(0.22, 0.018 * (uNorthCrossMs - 4.0));
       precipMultiplier = upslopeBoost;
-      tempDeltaC = -0.20;
+      tempDeltaC = -0.15;
     }
   }
 

@@ -2855,10 +2855,11 @@ export function evaluateBursaInnerRingHourlyPrecip(
   let precipMultiplier = 1.0;
   let activeMechanism: BursaDistrictMechanismTag = "STANDARD_PROFILE";
 
+  const isOpenMarmaraDekWind = isAngleInSectorDeg(windDir, 295, 355) && windKmh >= 14;
   const isNortherlyOnshore = isAngleInSectorDeg(windDir, 315, 65) && windKmh >= 12;
   const isSoutherlyLodos = isAngleInSectorDeg(windDir, 175, 250) && windKmh >= 18;
 
-  if (input.profile.subBasin === "MARMARA_COAST_GULF" && isNortherlyOnshore) {
+  if (input.profile.subBasin === "MARMARA_COAST_GULF" && isOpenMarmaraDekWind) {
     const sstDiff =
       input.marmaraSstC !== null &&
       input.marmaraSstC !== undefined &&
@@ -2866,13 +2867,20 @@ export function evaluateBursaInnerRingHourlyPrecip(
       input.temp850C !== undefined
         ? input.marmaraSstC - input.temp850C
         : 9.0;
-    if (sstDiff >= 11.5 && input.relHumidityPct >= 72) {
-      precipMultiplier = clamp(1.12 + 0.05 * (sstDiff - 11.5), 1.12, 1.38);
+    if (sstDiff >= 12.5 && input.relHumidityPct >= 75) {
+      precipMultiplier = clamp(1.08 + 0.04 * (sstDiff - 12.0), 1.08, 1.28);
       activeMechanism = "MARMARA_SEA_EFFECT_DEK";
     } else {
-      precipMultiplier = 1.08;
+      precipMultiplier = 1.05;
       activeMechanism = "POYRAZ_UPSLOPE_ENHANCEMENT";
     }
+  } else if (
+    input.profile.subBasin === "MARMARA_COAST_GULF" &&
+    isNortherlyOnshore &&
+    input.relHumidityPct >= 78
+  ) {
+    precipMultiplier = 1.05;
+    activeMechanism = "POYRAZ_UPSLOPE_ENHANCEMENT";
   } else if (zTarget >= 350 && isNortherlyOnshore && input.relHumidityPct >= 75) {
     precipMultiplier = clamp(1.06 + ((zTarget - 250) / 1000) * 0.25, 1.06, 1.24);
     activeMechanism = "POYRAZ_UPSLOPE_ENHANCEMENT";
@@ -3232,10 +3240,11 @@ export function evaluateBursaOuterRingHourly(
         input.marmaraSstC !== null && input.marmaraSstC !== undefined && t850 !== null
           ? input.marmaraSstC - t850
           : 9.0;
-      if (sstDiff >= 11.5 && rhIn >= 72) {
+      const isWestMarmaraOpenFetch = isAngleInSectorDeg(input.wind10mDirDeg, 295, 15);
+      if (isWestMarmaraOpenFetch && sstDiff >= 12.5 && rhIn >= 75) {
         activeMechanism = "MARMARA_SEA_EFFECT_DEK";
         tags.add("MARMARA_SEA_EFFECT_DEK");
-        precipMultiplier = clamp(1.12 + 0.055 * (sstDiff - 11.0), 1.12, 1.38);
+        precipMultiplier = clamp(1.08 + 0.04 * (sstDiff - 12.0), 1.08, 1.28);
         tempDeltaC -= 0.3;
       } else {
         activeMechanism = "VENTURI_CORRIDOR";

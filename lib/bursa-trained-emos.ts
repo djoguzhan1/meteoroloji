@@ -6806,9 +6806,42 @@ export function predictBursaTrainedPrecip(params: {
     return { isWet: false, popPct: Math.min(42, finalPop), qpfMmHr: 0 };
   }
 
-  const qRatio = finalPop >= 76 ? 0.78 : finalPop >= 60 ? 0.66 : 0.56;
-  const qIdx = Math.min(sp.length - 1, Math.floor(sp.length * qRatio));
-  const baseQpf = Math.max(sp[qIdx], params.leadHours >= 96 ? 0.75 * winMaxMed : 0);
-  const qpfMmHr = Number(Math.max(0.15, baseQpf).toFixed(2));
+  // Skill-weighted intensity-adaptive QPF (replaces unweighted 2nd-wettest model index 6/8 & 0.15 mm floor)
+  const modelSkillWeights =
+    pVec.length === 8
+      ? [0.24, 0.20, 0.16, 0.14, 0.10, 0.06, 0.06, 0.04]
+      : pVec.length === 7
+        ? [0.26, 0.22, 0.18, 0.15, 0.07, 0.07, 0.05]
+        : pVec.length === 5
+          ? [0.35, 0.30, 0.14, 0.12, 0.09]
+          : pVec.map(() => 1 / pLen);
+
+  let wSum = 0;
+  let wMeanNum = 0;
+  const weightedSorted: Array<{ v: number; w: number }> = [];
+  for (let i = 0; i < pVec.length; i++) {
+    const w = modelSkillWeights[i] ?? 1 / pLen;
+    wSum += w;
+    wMeanNum += pVec[i] * w;
+    weightedSorted.push({ v: pVec[i], w });
+  }
+  weightedSorted.sort((a, b) => a.v - b.v);
+  const wMeanMm = wSum > 0 ? wMeanNum / wSum : q50;
+  const heavyFrac = Math.max(0, Math.min(1, (wMeanMm - 1.5) / 2.5));
+  const targetQ = Math.min(0.72, 0.55 + 0.05 * (finalPop / 100) + 0.12 * heavyFrac);
+  let cumW = 0;
+  const qGoal = targetQ * wSum;
+  let wQuantMm = weightedSorted[weightedSorted.length - 1]?.v ?? wMeanMm;
+  for (const item of weightedSorted) {
+    cumW += item.w;
+    if (cumW >= qGoal) {
+      wQuantMm = item.v;
+      break;
+    }
+  }
+  const qWeight = 0.60 * heavyFrac;
+  const coreQpf = (1 - qWeight) * wMeanMm + qWeight * Math.max(wMeanMm, wQuantMm);
+  const baseQpf = Math.max(coreQpf, params.leadHours >= 96 ? 0.75 * winMaxMed : 0);
+  const qpfMmHr = Number(Math.max(0.10, baseQpf).toFixed(2));
   return { isWet: true, popPct: Math.max(50, finalPop), qpfMmHr };
 }

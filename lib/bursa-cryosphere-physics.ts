@@ -347,10 +347,16 @@ export function evaluateBursaDualSeaDekAndSeederFeeder(
   );
 
   // 3. Dual-Sea DEK intensity & precipitation multiplier (strictly gated by `allowDek`)
+  const normDir = Number.isFinite(input.wind850DirDeg)
+    ? ((input.wind850DirDeg % 360) + 360) % 360
+    : 0;
+  // Overland ENE/E/ESE trajectories (45°..135°) cross >160 km of Sakarya/Kocaeli/İznik landmass
+  // before reaching Bursa and cannot sustain sea-effect DEK convective bands.
+  const isOverlandEneSector = normDir >= 45 && normDir <= 135;
   let dekTier: BursaDekIntensityTier = "none";
   let dekPrecipMultiplier = 1.0;
 
-  if (input.allowDek) {
+  if (input.allowDek && !isOverlandEneSector) {
     const shearFactor =
       windShear850To700Deg <= 30
         ? 1.0
@@ -406,7 +412,6 @@ export function evaluateBursaDualSeaDekAndSeederFeeder(
   }
 
   // 4. Uludağ North-Slope Seeder-Feeder Enhancement (northerly moist flow impinging on Uludağ massif)
-  const normDir = ((input.wind850DirDeg % 360) + 360) % 360;
   const isNortherlyUpslope = normDir >= 290 || normDir <= 60;
   const isNorthSlopeTarget =
     input.isUludagSummit === true ||
