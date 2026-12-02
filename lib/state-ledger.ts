@@ -18,6 +18,14 @@
  *  4. Copy-on-write & `structuredClone` isolation (zero in-place `.push`/`.sort` mutation on shared arrays).
  */
 
+import {
+  buildCloudLedgerShardKey,
+  CLOUD_BURSA_DISTRICT_LEDGER_KEY,
+  cloudKvGetJson,
+  cloudKvSetJson,
+  hasCustomCloudKvTransport,
+  isCloudKvEnabled
+} from "./cloud-kv";
 import { resolveProvinceCode } from "./provinces/geo-adm1-resolver";
 import {
   cloneIsolatedValue,
@@ -136,17 +144,23 @@ interface LedgerDiskSchema {
 
 interface LedgerShardRuntime {
   filePath: string;
+  cloudKey: string;
   ledger: LedgerDiskSchema;
   lastDiskFlushWallMs: number;
   lastReferenceNowMs: number;
   dirty: boolean;
   pendingTimer: ReturnType<typeof setTimeout> | null;
   writeSeq: number;
+  cloudHydratedAtMs: number;
+  cloudDirty: boolean;
+  cloudWriteSeq: number;
 }
 
 const RETENTION_MS = 96 * 3600 * 1000; // 96 hours
 const MAX_RUNS_PER_LOC = 6;
 const LEDGER_WRITE_THROTTLE_MS = 15_000;
+const LEDGER_CLOUD_HYDRATE_TTL_MS = 180_000;
+const LEDGER_CLOUD_TTL_SECONDS = 96 * 3600;
 const PROVINCE_STATION_SEP = "::";
 
 /** Non-Bursa neighbor stations that must never enter Bursa's TR-16 or TR-16-DIST ledgers */
@@ -172,6 +186,7 @@ const NON_BURSA_LEDGER_STATION_IDS = new Set([
 ]);
 
 const ledgerShards = new Map<string, LedgerShardRuntime>();
+const ledgerHydrationInFlight = new Map<string, Promise<boolean>>();
 let cachedBaseDir: string | null = null;
 let cachedBaseDirEnv: string | undefined;
 
@@ -268,8 +283,15 @@ export function resolveBursaDistrictLedgerShardPath(): string {
   return nodePath.join(baseDir, "bursa-tr16", "district-stations-ledger.json");
 }
 
-function loadLedgerShardByFilePath(filePath: string): LedgerShardRuntime {
-  const existing = ledgerShards.get(filePath);
+function loadLedgerShardByFilePath(
+  filePath: string,
+  cloudKey: string
+): LedgerShardRuntime {
+  const registryKey =
+    hasExplicitLegacyLedgerPath() && hasCustomCloudKvTransport()
+      ? `${filePath}::${cloudKey}`
+      : filePath;
+  const existing = ledgerShards.get(registryKey);
   if (existing) return existing;
 
   let loaded: LedgerDiskSchema | null = null;
@@ -296,23 +318,33 @@ function loadLedgerShardByFilePath(filePath: string): LedgerShardRuntime {
   const ledger = loaded ?? emptySchema();
   const runtime: LedgerShardRuntime = {
     filePath,
+    cloudKey,
     ledger,
     lastDiskFlushWallMs: 0,
     lastReferenceNowMs: ledger.updatedAtMs || 0,
     dirty: false,
     pendingTimer: null,
-    writeSeq: 0
+    writeSeq: 0,
+    cloudHydratedAtMs: 0,
+    cloudDirty: false,
+    cloudWriteSeq: 0
   };
-  ledgerShards.set(filePath, runtime);
+  ledgerShards.set(registryKey, runtime);
   return runtime;
 }
 
 function loadLedgerShard(provinceCode: ProvinceCode): LedgerShardRuntime {
-  return loadLedgerShardByFilePath(resolveLedgerShardPath(provinceCode));
+  return loadLedgerShardByFilePath(
+    resolveLedgerShardPath(provinceCode),
+    buildCloudLedgerShardKey(provinceCode)
+  );
 }
 
 function loadBursaDistrictLedgerShard(): LedgerShardRuntime {
-  return loadLedgerShardByFilePath(resolveBursaDistrictLedgerShardPath());
+  return loadLedgerShardByFilePath(
+    resolveBursaDistrictLedgerShardPath(),
+    CLOUD_BURSA_DISTRICT_LEDGER_KEY
+  );
 }
 
 function pruneLedger(ledger: LedgerDiskSchema, referenceNowMs: number): void {
@@ -435,8 +467,214 @@ export function flushAllPendingLedgersSync(): void {
   }
 }
 
+export async function hydrateLedgerShardFromCloud(
+  provinceCode: ProvinceCode,
+  opts?: { includeBursaDistrict?: boolean; force?: boolean }
+): Promise<boolean> {
+  if (
+    !isCloudKvEnabled() ||
+    (hasExplicitLegacyLedgerPath() && !hasCustomCloudKvTransport())
+  ) {
+    return false;
+  }
+  if (!isValidProvinceCode(provinceCode)) {
+    return false;
+  }
+
+  const isBursaDistrictTarget =
+    provinceCode === "TR-16" && opts?.includeBursaDistrict === true;
+  const shard = isBursaDistrictTarget
+    ? loadBursaDistrictLedgerShard()
+    : loadLedgerShard(provinceCode);
+  const cloudKey = shard.cloudKey;
+  const nowMs = Date.now();
+
+  if (
+    !opts?.force &&
+    shard.cloudHydratedAtMs > 0 &&
+    nowMs - shard.cloudHydratedAtMs < LEDGER_CLOUD_HYDRATE_TTL_MS
+  ) {
+    return true;
+  }
+
+  if (!opts?.force) {
+    const existing = ledgerHydrationInFlight.get(cloudKey);
+    if (existing) {
+      return existing;
+    }
+  }
+
+  const task = (async (): Promise<boolean> => {
+    const remote = await cloudKvGetJson<LedgerDiskSchema>(cloudKey);
+    if (
+      !remote ||
+      remote.version !== 5 ||
+      typeof remote.stations !== "object" ||
+      remote.stations === null ||
+      typeof remote.targetHistory !== "object" ||
+      remote.targetHistory === null ||
+      typeof remote.calibratedRuns !== "object" ||
+      remote.calibratedRuns === null
+    ) {
+      return false;
+    }
+
+    // 1. Non-destructive station history merge (newer observedAtMs wins; strict TR-16 / TR-16-DIST perimeter filters)
+    for (const [stId, hourMap] of Object.entries(remote.stations)) {
+      if (!hourMap || typeof hourMap !== "object") continue;
+      if (provinceCode === "TR-16") {
+        if (stId.includes(PROVINCE_STATION_SEP)) continue;
+        if (NON_BURSA_LEDGER_STATION_IDS.has(stId.trim().toUpperCase())) continue;
+      }
+      for (const [uKey, rPt] of Object.entries(hourMap)) {
+        if (
+          !rPt ||
+          typeof rPt.observedAtMs !== "number" ||
+          !Number.isFinite(rPt.tempC)
+        ) {
+          continue;
+        }
+        if (isBursaDistrictTarget && !isStrictBursaDistrictStationPoint(rPt)) {
+          continue;
+        }
+        if (
+          provinceCode === "TR-16" &&
+          !isBursaDistrictTarget &&
+          !isStrictBursaTr16StationPoint(rPt)
+        ) {
+          continue;
+        }
+        const localStMap = shard.ledger.stations[stId]
+          ? { ...shard.ledger.stations[stId] }
+          : {};
+        const localPt = localStMap[uKey];
+        if (!localPt || rPt.observedAtMs > localPt.observedAtMs) {
+          localStMap[uKey] = cloneIsolatedValue(rPt);
+          shard.ledger.stations[stId] = localStMap;
+        }
+      }
+    }
+
+    // 2. Non-destructive target residual history merge (newer observedAtMs wins)
+    for (const [locKey, hourMap] of Object.entries(remote.targetHistory)) {
+      if (!hourMap || typeof hourMap !== "object") continue;
+      if (isBursaDistrictTarget && !isBursaDistrictLedgerKey(locKey)) continue;
+      if (
+        provinceCode === "TR-16" &&
+        !isBursaDistrictTarget &&
+        isBursaDistrictLedgerKey(locKey)
+      ) {
+        continue;
+      }
+      for (const [uKey, rPt] of Object.entries(hourMap)) {
+        if (!rPt || typeof rPt.observedAtMs !== "number") continue;
+        const localLocMap = shard.ledger.targetHistory[locKey]
+          ? { ...shard.ledger.targetHistory[locKey] }
+          : {};
+        const localPt = localLocMap[uKey];
+        if (!localPt || rPt.observedAtMs > localPt.observedAtMs) {
+          localLocMap[uKey] = cloneIsolatedValue(rPt);
+          shard.ledger.targetHistory[locKey] = localLocMap;
+        }
+      }
+    }
+
+    // 3. Non-destructive calibratedRuns merge (cycleId dedup with newer createdAtMs, sorted, max 6)
+    for (const [locKey, rRuns] of Object.entries(remote.calibratedRuns)) {
+      if (!Array.isArray(rRuns)) continue;
+      if (isBursaDistrictTarget && !isBursaDistrictLedgerKey(locKey)) continue;
+      if (
+        provinceCode === "TR-16" &&
+        !isBursaDistrictTarget &&
+        isBursaDistrictLedgerKey(locKey)
+      ) {
+        continue;
+      }
+      const byCycle = new Map<string, LedgerCalibratedRun>();
+      for (const localRun of shard.ledger.calibratedRuns[locKey] ?? []) {
+        if (localRun && typeof localRun.cycleId === "string") {
+          byCycle.set(localRun.cycleId, cloneIsolatedValue(localRun));
+        }
+      }
+      for (const remoteRun of rRuns) {
+        if (
+          !remoteRun ||
+          typeof remoteRun.cycleId !== "string" ||
+          typeof remoteRun.createdAtMs !== "number"
+        ) {
+          continue;
+        }
+        const existing = byCycle.get(remoteRun.cycleId);
+        if (!existing || remoteRun.createdAtMs > existing.createdAtMs) {
+          byCycle.set(remoteRun.cycleId, cloneIsolatedValue(remoteRun));
+        }
+      }
+      const mergedRuns = [...byCycle.values()]
+        .sort((a, b) => a.createdAtMs - b.createdAtMs)
+        .slice(-MAX_RUNS_PER_LOC);
+      if (mergedRuns.length > 0) {
+        shard.ledger.calibratedRuns[locKey] = mergedRuns;
+      }
+    }
+
+    const pruneRefMs = Math.max(
+      Date.now(),
+      shard.lastReferenceNowMs,
+      typeof remote.updatedAtMs === "number" ? remote.updatedAtMs : 0
+    );
+    pruneLedger(shard.ledger, pruneRefMs);
+    shard.ledger.updatedAtMs = pruneRefMs;
+    shard.lastReferenceNowMs = pruneRefMs;
+    shard.cloudHydratedAtMs = Date.now();
+    return true;
+  })();
+
+  ledgerHydrationInFlight.set(cloudKey, task);
+  try {
+    return await task;
+  } finally {
+    if (ledgerHydrationInFlight.get(cloudKey) === task) {
+      ledgerHydrationInFlight.delete(cloudKey);
+    }
+  }
+}
+
+export async function flushPendingLedgersToCloud(): Promise<number> {
+  if (
+    !isCloudKvEnabled() ||
+    (hasExplicitLegacyLedgerPath() && !hasCustomCloudKvTransport())
+  ) {
+    return 0;
+  }
+
+  let flushed = 0;
+  for (const shard of ledgerShards.values()) {
+    if (!shard.cloudDirty) continue;
+    const seqAtStart = shard.cloudWriteSeq;
+    const refNow =
+      shard.lastReferenceNowMs > 0 ? shard.lastReferenceNowMs : Date.now();
+    pruneLedger(shard.ledger, refNow);
+    shard.ledger.updatedAtMs = refNow;
+
+    const ok = await cloudKvSetJson(
+      shard.cloudKey,
+      shard.ledger,
+      LEDGER_CLOUD_TTL_SECONDS
+    );
+    if (ok) {
+      shard.cloudHydratedAtMs = Date.now();
+      if (shard.cloudWriteSeq === seqAtStart) {
+        shard.cloudDirty = false;
+      }
+      flushed += 1;
+    }
+  }
+  return flushed;
+}
+
 export function evictStateLedgerMemoryForTests(): void {
   flushAllPendingLedgersSync();
+  ledgerHydrationInFlight.clear();
   ledgerShards.clear();
   cachedBaseDir = null;
 }
@@ -448,6 +686,7 @@ export function resetStateLedgerForTests(): void {
       shard.pendingTimer = null;
     }
   }
+  ledgerHydrationInFlight.clear();
   ledgerShards.clear();
   cachedBaseDir = null;
 
@@ -697,6 +936,7 @@ export function recordStationObservationsToLedger(
   const shard = loadLedgerShard("TR-16");
   const ledger = shard.ledger;
   let maxObsMs = shard.lastReferenceNowMs;
+  let wroteAny = false;
 
   for (const pt of strictTr16Points) {
     const clonedPt = cloneIsolatedValue(pt);
@@ -710,9 +950,14 @@ export function recordStationObservationsToLedger(
     if (!existing || clonedPt.observedAtMs >= existing.observedAtMs) {
       stMap[clonedPt.utcHourKey] = clonedPt;
       ledger.stations[clonedPt.stationId] = stMap;
+      wroteAny = true;
     }
   }
 
+  if (wroteAny) {
+    shard.cloudWriteSeq += 1;
+    shard.cloudDirty = true;
+  }
   flushLedgerShardToDisk(shard, forceFlush, maxObsMs > 0 ? maxObsMs : undefined);
 }
 
@@ -836,6 +1081,8 @@ export function recordBursaDistrictStationObservationsToLedger(
   }
 
   if (wroteAny) {
+    shard.cloudWriteSeq += 1;
+    shard.cloudDirty = true;
     flushLedgerShardToDisk(
       shard,
       forceFlush,
@@ -959,6 +1206,8 @@ export function recordProvinceStationObservationsToLedger(
   }
 
   if (wroteAny) {
+    shard.cloudWriteSeq += 1;
+    shard.cloudDirty = true;
     flushLedgerShardToDisk(shard, forceFlush, maxObsMs > 0 ? maxObsMs : undefined);
   }
 }
@@ -1027,6 +1276,8 @@ export function recordTargetResidualToLedger(
   locMap[clonedPoint.utcHourKey] = clonedPoint;
   ledger.targetHistory[clonedPoint.locKey] = locMap;
   const refMs = Math.max(shard.lastReferenceNowMs, clonedPoint.observedAtMs);
+  shard.cloudWriteSeq += 1;
+  shard.cloudDirty = true;
   flushLedgerShardToDisk(shard, forceFlush, refMs > 0 ? refMs : undefined);
 }
 
@@ -1139,5 +1390,7 @@ export function saveCalibratedRunToLedger(
 
   shard.ledger.calibratedRuns[locKey] = nextRuns.slice(-MAX_RUNS_PER_LOC);
   const refMs = Math.max(shard.lastReferenceNowMs, clonedRun.createdAtMs);
+  shard.cloudWriteSeq += 1;
+  shard.cloudDirty = true;
   flushLedgerShardToDisk(shard, forceFlush, refMs > 0 ? refMs : undefined);
 }

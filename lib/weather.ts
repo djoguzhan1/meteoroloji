@@ -32,9 +32,11 @@ import {
   resetSubseasonalCacheForTests,
   summarizeDailyBimodalSplits
 } from "./extended-horizon";
+import { isCloudKvEnabled } from "./cloud-kv";
 import {
   areLocationsEquivalent,
   buildFreshnessMeta,
+  CLOUD_FRESH_SERVE_MAX_AGE_MS,
   reanchorMultiModelBundleToNow,
   reanchorWeatherBundleToNow
 } from "./forecast-resilience";
@@ -159,8 +161,11 @@ import {
   summarizeForecastStability
 } from "./run-consistency";
 import {
+  canonicalizeProvinceCenterIdAlias,
   getModelsSnapshotFromDisk,
   getWeatherSnapshotFromDisk,
+  hydrateSnapshotShardFromCloud,
+  isCanonicalProvinceCenterId,
   saveModelsSnapshotToDisk,
   saveWeatherSnapshotToDisk
 } from "./snapshot-store";
@@ -193,6 +198,7 @@ import {
   makeLedgerLocationKey,
   recordBursaDistrictStationObservationsToLedger,
   recordProvinceStationObservationsToLedger,
+  hydrateLedgerShardFromCloud,
   recordTargetResidualToLedger,
   saveCalibratedRunToLedger
 } from "./state-ledger";
@@ -860,7 +866,8 @@ function mergeLocationIdentity(base: GeoLocation, req: GeoLocation): GeoLocation
 
 function areMemoryFallbackLocationsCompatible(
   cachedLoc: GeoLocation,
-  reqLoc: GeoLocation
+  reqLoc: GeoLocation,
+  provinceCode?: ProvinceCode
 ): boolean {
   if (!areLocationsEquivalent(cachedLoc, reqLoc)) return false;
   if (
@@ -872,17 +879,38 @@ function areMemoryFallbackLocationsCompatible(
   ) {
     return false;
   }
-  const cId = (cachedLoc.id ?? "").trim().toLowerCase();
-  const rId = (reqLoc.id ?? "").trim().toLowerCase();
+  const effProv =
+    provinceCode ??
+    ((cachedLoc.provinceCode ?? reqLoc.provinceCode) as ProvinceCode | undefined);
+  const rawCId = (cachedLoc.id ?? "").trim().toLowerCase();
+  const rawRId = (reqLoc.id ?? "").trim().toLowerCase();
+  const canonCId = canonicalizeProvinceCenterIdAlias(
+    rawCId,
+    effProv,
+    cachedLoc.district
+  );
+  const canonRId = canonicalizeProvinceCenterIdAlias(
+    rawRId,
+    effProv,
+    reqLoc.district
+  );
+  const cId = canonCId ?? rawCId;
+  const rId = canonRId ?? rawRId;
   const isCanonPair =
-    (cId === "bursa-tr" || cId === "tr-16-bursa-merkez") &&
-    (rId === "bursa-tr" || rId === "tr-16-bursa-merkez");
+    Boolean(
+      effProv &&
+        cId &&
+        cId === rId &&
+        isCanonicalProvinceCenterId(cId, effProv)
+    ) ||
+    ((rawCId === "bursa-tr" || rawCId === "tr-16-bursa-merkez" || rawCId === "tr-16-bursa") &&
+      (rawRId === "bursa-tr" || rawRId === "tr-16-bursa-merkez" || rawRId === "tr-16-bursa"));
   if (
     !isCanonPair &&
     cId &&
     rId &&
-    (cId.startsWith("tr-") || cId.startsWith("bursa-")) &&
-    (rId.startsWith("tr-") || rId.startsWith("bursa-")) &&
+    (cId.startsWith("tr-") || cId.startsWith("bursa-") || cId.endsWith("-tr")) &&
+    (rId.startsWith("tr-") || rId.startsWith("bursa-") || rId.endsWith("-tr")) &&
     cId !== rId
   ) {
     return false;
@@ -890,6 +918,12 @@ function areMemoryFallbackLocationsCompatible(
   const cDist = (cachedLoc.district ?? "").trim().toLocaleLowerCase("tr-TR");
   const rDist = (reqLoc.district ?? "").trim().toLocaleLowerCase("tr-TR");
   if (!isCanonPair && cDist !== rDist) {
+    return false;
+  }
+  if (
+    isCanonPair &&
+    ((cDist !== "" && cDist !== "merkez") || (rDist !== "" && rDist !== "merkez"))
+  ) {
     return false;
   }
   return true;
@@ -913,7 +947,7 @@ function findMemoryWeatherEntry(
   for (const entry of sub.values()) {
     if (entry.staleUntil <= nowMs) continue;
     if (entry.provinceCode !== provinceCode) continue;
-    if (areMemoryFallbackLocationsCompatible(entry.value.location, location)) {
+    if (areMemoryFallbackLocationsCompatible(entry.value.location, location, provinceCode)) {
       if (!best || entry.cachedAtMs > best.cachedAtMs) {
         best = entry;
       }
@@ -986,7 +1020,7 @@ function resolveStaleWeatherFallback(
       nowMs,
       {
         status: "stale",
-        sourceTier: "disk-stale",
+        sourceTier: diskHit.fromCloud ? "cloud-vault" : "disk-stale",
         cachedAtMs: diskHit.savedAtMs,
         staleReason: reason,
         modelsRespondedCount: diskHit.bundle.hybrid.activeModels.length
@@ -1719,8 +1753,13 @@ function resolveSpecStationOverride(
   return overrides[trimmed] ?? overrides[upper] ?? overrides[stripped];
 }
 
+export interface WeatherBundleFetchOptions {
+  forceFreshUpstream?: boolean;
+}
+
 export async function fetchWeatherBundle(
-  rawLocation: GeoLocation = DEFAULT_LOCATION
+  rawLocation: GeoLocation = DEFAULT_LOCATION,
+  options?: WeatherBundleFetchOptions
 ): Promise<WeatherBundle> {
   // 0. Authoritative 81-Province ADM1 Topological Point-in-Polygon Resolution (Zero Cross-Border Bleed)
   const adm1Resolution = resolveProvinceCode({
@@ -1772,17 +1811,36 @@ export async function fetchWeatherBundle(
     resolvedProvinceCode === "TR-16" &&
     isWithinBursaDomain(location.lat, location.lon) &&
     isCanonicalBursaWmoOrigin(location);
+  const prelimDistrictForKey = prelimCanonBursa ? undefined : location.district;
+  const canonWeatherKeyId =
+    canonicalizeProvinceCenterIdAlias(
+      location.id,
+      resolvedProvinceCode,
+      prelimDistrictForKey
+    ) ?? location.id;
+  const effectiveDistrictForKey =
+    isCanonicalProvinceCenterId(canonWeatherKeyId, resolvedProvinceCode) &&
+    (prelimDistrictForKey ?? "").trim().toLocaleLowerCase("tr-TR") === "merkez"
+      ? undefined
+      : prelimDistrictForKey;
   const key = makeStrictProvinceCacheKey({
     provinceCode: resolvedProvinceCode,
-    locationId: location.id,
-    district: prelimCanonBursa ? undefined : location.district,
+    locationId: canonWeatherKeyId,
+    district: effectiveDistrictForKey,
     lat: location.lat,
     lon: location.lon,
     elevationM: location.elevation
   });
 
   const entryNowMs = Date.now();
-  const cached = getFreshPartitionEntry(weatherCacheByProvince, resolvedProvinceCode, key, entryNowMs);
+  const cached = !options?.forceFreshUpstream
+    ? getFreshPartitionEntry(
+        weatherCacheByProvince,
+        resolvedProvinceCode,
+        key,
+        entryNowMs
+      )
+    : null;
   if (cached) {
     return reanchorWeatherBundleToNow(
       {
@@ -1807,7 +1865,8 @@ export async function fetchWeatherBundle(
     location.elevation !== undefined && Number.isFinite(location.elevation)
       ? Math.round(location.elevation)
       : "auto";
-  const singleflightKey = `${resolvedProvinceCode}::${key}::e${singleflightElevTag}`;
+  const singleflightForceTag = options?.forceFreshUpstream ? "::force" : "";
+  const singleflightKey = `${resolvedProvinceCode}::${key}::e${singleflightElevTag}${singleflightForceTag}`;
   const existingInFlight = inFlightWeatherByKey.get(singleflightKey);
   if (existingInFlight) {
     const sharedBundle = await existingInFlight;
@@ -1887,6 +1946,68 @@ export async function fetchWeatherBundle(
       : isBursaDistrictMode && bursaDistrictProfile
         ? Math.round(bursaDistrictProfile.effectiveElevationM)
         : validFallbackCatalogElevM;
+
+  if (isCloudKvEnabled()) {
+    await Promise.all([
+      hydrateSnapshotShardFromCloud(resolvedProvinceCode),
+      hydrateLedgerShardFromCloud(resolvedProvinceCode, {
+        includeBursaDistrict: isBursaDistrictMode
+      })
+    ]);
+
+    if (!options?.forceFreshUpstream) {
+      const cloudLookupNowMs = Date.now();
+      const cloudDiskHit = getWeatherSnapshotFromDisk(
+        location.lat,
+        location.lon,
+        cloudLookupNowMs,
+        {
+          provinceCode: resolvedProvinceCode,
+          elevationM: resolvedQueryElevationM,
+          id: isCanonicalBursaCenter
+            ? (location.id || "bursa-tr")
+            : (location.id || undefined),
+          district: isCanonicalBursaCenter
+            ? undefined
+            : (location.district || undefined)
+        }
+      );
+
+      if (
+        cloudDiskHit &&
+        cloudDiskHit.fromCloud === true &&
+        cloudLookupNowMs - cloudDiskHit.savedAtMs <= CLOUD_FRESH_SERVE_MAX_AGE_MS &&
+        cloudDiskHit.bundle.hybrid.activeModels.length >= 4 &&
+        (cloudDiskHit.bundle.freshness?.status ?? "live") === "live"
+      ) {
+        const cloudReanchored = reanchorWeatherBundleToNow(
+          {
+            ...cloudDiskHit.bundle,
+            location: mergeLocationIdentity(cloudDiskHit.bundle.location, location)
+          },
+          cloudLookupNowMs,
+          {
+            status: "live",
+            sourceTier: "cloud-vault",
+            cachedAtMs: cloudDiskHit.savedAtMs,
+            modelsRespondedCount: cloudDiskHit.bundle.hybrid.activeModels.length
+          }
+        );
+        const remainingExpiresAt = Math.max(
+          cloudLookupNowMs + 1_000,
+          cloudDiskHit.savedAtMs + CLOUD_FRESH_SERVE_MAX_AGE_MS
+        );
+        setPartitionEntry(weatherCacheByProvince, resolvedProvinceCode, key, {
+          value: cloudReanchored,
+          expiresAt: remainingExpiresAt,
+          staleUntil: cloudDiskHit.savedAtMs + WEATHER_STALE_MS,
+          cachedAtMs: cloudDiskHit.savedAtMs,
+          provinceCode: resolvedProvinceCode
+        });
+        return cloneIsolatedValue(cloudReanchored);
+      }
+    }
+  }
 
   // 1. Ana dikey sondaj + 15dk nowcast + radyasyon + günlük güneş döngüsü
   const forecastUrl = new URL("https://api.open-meteo.com/v1/forecast");
@@ -8218,7 +8339,9 @@ export async function fetchWeatherBundle(
         ? {
             bundle: healthyDiskPrior.bundle,
             savedAtMs: healthyDiskPrior.savedAtMs,
-            tier: "disk-stale" as const
+            tier: healthyDiskPrior.fromCloud
+              ? ("cloud-vault" as const)
+              : ("disk-stale" as const)
           }
         : null;
 
@@ -8441,6 +8564,7 @@ export interface MultiModelFetchOptions {
   elevation?: number;
   timezone?: string;
   provinceCode?: string;
+  forceFreshUpstream?: boolean;
 }
 
 export async function fetchMultiModelBundle(
@@ -8589,10 +8713,22 @@ export async function fetchMultiModelBundle(
         ? validModelCatalogEntry.name
         : undefined));
 
+  const canonModelKeyId =
+    canonicalizeProvinceCenterIdAlias(
+      canonicalLoc.id,
+      resolvedProvinceCode,
+      effectiveModelDistrict
+    ) ?? canonicalLoc.id;
+  const effectiveModelDistrictForKey =
+    isCanonicalProvinceCenterId(canonModelKeyId, resolvedProvinceCode) &&
+    (effectiveModelDistrict ?? "").trim().toLocaleLowerCase("tr-TR") === "merkez"
+      ? undefined
+      : effectiveModelDistrict;
+
   const key = makeStrictProvinceCacheKey({
     provinceCode: resolvedProvinceCode,
-    locationId: canonicalLoc.id,
-    district: effectiveModelDistrict,
+    locationId: canonModelKeyId,
+    district: effectiveModelDistrictForKey,
     lat,
     lon,
     elevationM: elevRounded
@@ -8634,7 +8770,9 @@ export async function fetchMultiModelBundle(
   });
 
   const nowMs = Date.now();
-  const cached = getFreshPartitionEntry(modelCacheByProvince, resolvedProvinceCode, key, nowMs);
+  const cached = !options?.forceFreshUpstream
+    ? getFreshPartitionEntry(modelCacheByProvince, resolvedProvinceCode, key, nowMs)
+    : null;
   if (cached) {
     return reanchorMultiModelBundleToNow(attachIdentityMeta(cached.value), nowMs, {
       status: cached.value.freshness?.status ?? "live",
@@ -8642,6 +8780,70 @@ export async function fetchMultiModelBundle(
       cachedAtMs: cached.cachedAtMs,
       modelsRespondedCount: cached.value.freshness?.modelsRespondedCount
     });
+  }
+
+  const modelsDiskLookupOpts = {
+    provinceCode: resolvedProvinceCode,
+    elevationM: elevRounded,
+    id: isCanonBursaModel
+      ? (canonicalLoc.id || "bursa-tr")
+      : (canonicalLoc.id || undefined),
+    district: isCanonBursaModel
+      ? undefined
+      : (effectiveModelDistrict || undefined)
+  };
+
+  if (isCloudKvEnabled()) {
+    await hydrateSnapshotShardFromCloud(resolvedProvinceCode);
+
+    if (!options?.forceFreshUpstream) {
+      const cloudModelsNowMs = Date.now();
+      const cloudModelsHit =
+        getModelsSnapshotFromDisk(lat, lon, cloudModelsNowMs, modelsDiskLookupOpts) ??
+        (rawInputLat !== lat || rawInputLon !== lon
+          ? getModelsSnapshotFromDisk(
+              rawInputLat,
+              rawInputLon,
+              cloudModelsNowMs,
+              modelsDiskLookupOpts
+            )
+          : null);
+
+      if (
+        cloudModelsHit &&
+        cloudModelsHit.fromCloud === true &&
+        cloudModelsNowMs - cloudModelsHit.savedAtMs <= CLOUD_FRESH_SERVE_MAX_AGE_MS &&
+        (cloudModelsHit.models.freshness?.status ?? "live") === "live" &&
+        (cloudModelsHit.models.freshness?.modelsRespondedCount ?? 8) >= 4 &&
+        (elevRounded === undefined ||
+          cloudModelsHit.models.elevation === undefined ||
+          Math.abs(cloudModelsHit.models.elevation - elevRounded) <= 65)
+      ) {
+        const cloudModelsReanchored = reanchorMultiModelBundleToNow(
+          attachIdentityMeta(cloudModelsHit.models),
+          cloudModelsNowMs,
+          {
+            status: "live",
+            sourceTier: "cloud-vault",
+            cachedAtMs: cloudModelsHit.savedAtMs,
+            modelsRespondedCount:
+              cloudModelsHit.models.freshness?.modelsRespondedCount
+          }
+        );
+        const remainingExpiresAt = Math.max(
+          cloudModelsNowMs + 1_000,
+          cloudModelsHit.savedAtMs + CLOUD_FRESH_SERVE_MAX_AGE_MS
+        );
+        setPartitionEntry(modelCacheByProvince, resolvedProvinceCode, key, {
+          value: cloudModelsReanchored,
+          expiresAt: remainingExpiresAt,
+          staleUntil: cloudModelsHit.savedAtMs + MODEL_STALE_MS,
+          cachedAtMs: cloudModelsHit.savedAtMs,
+          provinceCode: resolvedProvinceCode
+        });
+        return cloneIsolatedValue(cloudModelsReanchored);
+      }
+    }
   }
 
   const resolveStaleModels = (reason: string): MultiModelBundle | null => {
@@ -8661,16 +8863,6 @@ export async function fetchMultiModelBundle(
         }
       );
     }
-    const modelsDiskLookupOpts = {
-      provinceCode: resolvedProvinceCode,
-      elevationM: elevRounded,
-      id: isCanonBursaModel
-        ? (canonicalLoc.id || "bursa-tr")
-        : (canonicalLoc.id || undefined),
-      district: isCanonBursaModel
-        ? undefined
-        : (effectiveModelDistrict || undefined)
-    };
     const diskHit =
       getModelsSnapshotFromDisk(lat, lon, fallbackNow, modelsDiskLookupOpts) ??
       (rawInputLat !== lat || rawInputLon !== lon
@@ -8687,7 +8879,7 @@ export async function fetchMultiModelBundle(
         fallbackNow,
         {
           status: "stale",
-          sourceTier: "disk-stale",
+          sourceTier: diskHit.fromCloud ? "cloud-vault" : "disk-stale",
           cachedAtMs: diskHit.savedAtMs,
           staleReason: reason,
           modelsRespondedCount: diskHit.models.freshness?.modelsRespondedCount

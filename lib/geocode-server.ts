@@ -87,6 +87,16 @@ const TR_CATALOG_BY_EXTENDED_ID: ReadonlyMap<string, CatalogLocationEntry> = (()
       if (!map.has(naturalId)) {
         map.set(naturalId, entry);
       }
+      if (entry.kind === "province_center") {
+        const centerMerkezId = `tr-${platePadded}-${naturalSlug}-merkez`;
+        if (!map.has(centerMerkezId)) {
+          map.set(centerMerkezId, entry);
+        }
+        const legacyTrId = `${naturalSlug}-tr`;
+        if (!map.has(legacyTrId)) {
+          map.set(legacyTrId, entry);
+        }
+      }
     }
     if (entry.aliases) {
       for (let a = 0; a < entry.aliases.length; a++) {
@@ -94,7 +104,9 @@ const TR_CATALOG_BY_EXTENDED_ID: ReadonlyMap<string, CatalogLocationEntry> = (()
         if (!rawAlias) continue;
         const lowerAlias = rawAlias.toLowerCase();
         if (
-          (lowerAlias.startsWith("tr-") || lowerAlias.startsWith("bursa-")) &&
+          (lowerAlias.startsWith("tr-") ||
+            lowerAlias.startsWith("bursa-") ||
+            (entry.kind === "province_center" && lowerAlias.endsWith("-tr"))) &&
           !map.has(lowerAlias)
         ) {
           map.set(lowerAlias, entry);

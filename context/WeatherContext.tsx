@@ -932,6 +932,7 @@ export function WeatherProvider({
   const frameIndexRef = useRef(0);
   const errorRef = useRef<string | null>(initialError);
   const retryAttemptRef = useRef(0);
+  const lastLiveBackgroundRefreshMsRef = useRef(0);
   const wasOfflineSinceLiveRef = useRef(false);
   const hadInitialFailureRef = useRef(
     sanitizedInitialBundle === null ||
@@ -1341,6 +1342,7 @@ export function WeatherProvider({
       setActiveLocationState(loc);
       activeLocRef.current = loc;
       retryAttemptRef.current = 0;
+      lastLiveBackgroundRefreshMsRef.current = 0;
       setRetryCountdownSec(null);
       frameIndexRef.current = 0;
       setFrameIndexState(0);
@@ -1715,11 +1717,19 @@ export function WeatherProvider({
 
       const cur = bundleRef.current;
       const curStatus = cur?.freshness?.status ?? "live";
+      const nowMs = Date.now();
       const fetchedMs = cur ? Date.parse(cur.fetchedAt) : 0;
-      const ageMs = Number.isFinite(fetchedMs) ? Date.now() - fetchedMs : Infinity;
+      const ageMs = Number.isFinite(fetchedMs) ? nowMs - fetchedMs : Infinity;
+      const needsImmediateRecovery = !cur || curStatus !== "live" || Boolean(errorRef.current);
+      const canLiveBgRefresh =
+        ageMs >= LIVE_FRESHNESS_MAX_AGE_MS &&
+        nowMs - lastLiveBackgroundRefreshMsRef.current >= 5 * 60 * 1000;
 
-      if (!cur || curStatus !== "live" || errorRef.current || ageMs >= LIVE_FRESHNESS_MAX_AGE_MS) {
+      if (needsImmediateRecovery || canLiveBgRefresh) {
         retryAttemptRef.current = 0;
+        if (!needsImmediateRecovery) {
+          lastLiveBackgroundRefreshMsRef.current = nowMs;
+        }
         void loadForLocation(activeLocRef.current, {
           background: Boolean(cur),
           epochId: requestEpochRef.current
@@ -1795,7 +1805,7 @@ export function WeatherProvider({
     };
   }, [needsAutoRecovery, isOffline, loading, isRevalidating, loadForLocation]);
 
-  // Steady-state 45s heartbeat: silently refreshes live data after 5 min & advances stale clock across hour boundaries
+  // Steady-state 45s heartbeat: silently refreshes live data after 15 min (min 5 min cooldown) & advances stale clock across hour boundaries
   useEffect(() => {
     const heartbeat = window.setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") {
@@ -1832,7 +1842,12 @@ export function WeatherProvider({
 
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       const fetchedMs = Date.parse(cur.fetchedAt);
-      if (Number.isFinite(fetchedMs) && nowMs - fetchedMs >= LIVE_FRESHNESS_MAX_AGE_MS) {
+      if (
+        Number.isFinite(fetchedMs) &&
+        nowMs - fetchedMs >= LIVE_FRESHNESS_MAX_AGE_MS &&
+        nowMs - lastLiveBackgroundRefreshMsRef.current >= 5 * 60 * 1000
+      ) {
+        lastLiveBackgroundRefreshMsRef.current = nowMs;
         void loadForLocation(activeLocRef.current, {
           background: true,
           epochId: requestEpochRef.current

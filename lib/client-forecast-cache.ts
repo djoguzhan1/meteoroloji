@@ -28,6 +28,7 @@
 
 import {
   areLocationsEquivalent,
+  LIVE_FRESHNESS_MAX_AGE_MS,
   makeLocationCacheKey,
   reanchorMultiModelBundleToNow,
   reanchorWeatherBundleToNow,
@@ -106,9 +107,17 @@ export function normalizeProvinceCodeToken(
 }
 
 const CURATED_TR_CENTER_ID_ALIASES: Readonly<Record<string, string>> = {
+  "tr-16-bursa": "bursa-tr",
   "tr-16-bursa-merkez": "bursa-tr",
+  "istanbul-tr": "tr-34-istanbul",
+  "ankara-tr": "tr-06-ankara",
+  "izmir-tr": "tr-35-izmir",
+  "trabzon-tr": "tr-61-trabzon",
+  "antalya-tr": "tr-07-antalya",
   "tr-07-antalya-merkez": "tr-07-antalya",
+  "erzurum-tr": "tr-25-erzurum",
   "tr-25-erzurum-merkez": "tr-25-erzurum",
+  "gaziantep-tr": "tr-27-gaziantep",
   "tr-27-gaziantep-merkez": "tr-27-gaziantep"
 };
 
@@ -124,6 +133,16 @@ export function canonicalizeCuratedTrId(id?: string): string | undefined {
   }
   if (lower.startsWith("bursa-")) {
     return lower;
+  }
+  const trMerkezCenterMatch = /^tr-(\d{2})-([a-z0-9-]+)-merkez$/.exec(lower);
+  if (trMerkezCenterMatch) {
+    const plateNum = Number(trMerkezCenterMatch[1]);
+    if (plateNum >= 1 && plateNum <= 81 && trMerkezCenterMatch[2] !== "merkez") {
+      if (plateNum === 16 && trMerkezCenterMatch[2] === "bursa") {
+        return "bursa-tr";
+      }
+      return `tr-${trMerkezCenterMatch[1]}-${trMerkezCenterMatch[2]}`;
+    }
   }
   const trCuratedMatch = /^tr-(\d{2})-(.+)$/.exec(lower);
   if (trCuratedMatch) {
@@ -170,10 +189,15 @@ export function extractLocationProvinceCode(
   if (typeof loc.id === "string") {
     const trimmedId = loc.id.trim();
     const lowerId = trimmedId.toLowerCase();
-    if (lowerId === "bursa-tr" || lowerId.startsWith("bursa-")) {
+    const canonForPlate = canonicalizeCuratedTrId(trimmedId) ?? lowerId;
+    if (
+      lowerId === "bursa-tr" ||
+      lowerId.startsWith("bursa-") ||
+      canonForPlate === "bursa-tr"
+    ) {
       return "TR-16";
     }
-    const trPlateMatch = /^tr-(\d{2})(?:-|$)/i.exec(trimmedId);
+    const trPlateMatch = /^tr-(\d{2})(?:-|$)/i.exec(canonForPlate);
     if (trPlateMatch) {
       const plateNum = Number(trPlateMatch[1]);
       if (plateNum >= 1 && plateNum <= 81) {
@@ -758,7 +782,7 @@ function hydrateWeatherRecord(
   const ageMs = Number.isFinite(fetchedMs) ? nowMs - fetchedMs : nowMs - entry.savedAtMs;
   const forceStale = Boolean(options?.forceStale);
   const silentRevalidate = Boolean(options?.silentRevalidate) && !forceStale;
-  const isStale = forceStale || (!silentRevalidate && ageMs > 5 * 60 * 1000);
+  const isStale = forceStale || (!silentRevalidate && ageMs > LIVE_FRESHNESS_MAX_AGE_MS);
   const baseStatus = entry.bundle.freshness?.status ?? "live";
   const effectiveStatus = isStale
     ? "stale"
@@ -1040,7 +1064,7 @@ function hydrateModelsRecord(
 
   const fetchedMs = Date.parse(entry.models.fetchedAt);
   const ageMs = Number.isFinite(fetchedMs) ? nowMs - fetchedMs : nowMs - entry.savedAtMs;
-  const isStale = Boolean(options?.forceStale) || ageMs > 10 * 60 * 1000;
+  const isStale = Boolean(options?.forceStale) || ageMs > LIVE_FRESHNESS_MAX_AGE_MS;
   const resolvedProv =
     extractLocationProvinceCode(probeLoc) ?? extractLocationProvinceCode(cachedLoc);
 

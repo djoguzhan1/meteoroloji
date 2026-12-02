@@ -1,5 +1,13 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { resolveTrCatalogEntryById } from "@/lib/geocode-server";
+import {
+  flushAllPendingSnapshotsSync,
+  flushPendingSnapshotsToCloud
+} from "@/lib/snapshot-store";
+import {
+  flushAllPendingLedgersSync,
+  flushPendingLedgersToCloud
+} from "@/lib/state-ledger";
 import {
   resolveProvinceCode,
   TR_PROVINCE_NAMES_BY_CODE
@@ -200,6 +208,21 @@ export async function GET(request: NextRequest) {
     if (!isFullyLive) {
       headers.Warning =
         '110 - "ATMOS serving cached multi-model series while upstream recovers"';
+    }
+
+    const runBackgroundFlush = () => {
+      flushAllPendingSnapshotsSync();
+      flushAllPendingLedgersSync();
+      return Promise.allSettled([
+        flushPendingSnapshotsToCloud(),
+        flushPendingLedgersToCloud()
+      ]);
+    };
+    try {
+      after(runBackgroundFlush);
+    } catch {
+      // Test ortamında (Next request scope dışı) doğrudan best-effort çalıştır
+      void runBackgroundFlush();
     }
 
     return NextResponse.json(data, { headers });

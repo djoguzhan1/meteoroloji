@@ -60,7 +60,8 @@ type ExtendedHourlyPoint = HourlyPoint & {
   subHourOffsetFrac?: number;
 };
 
-export const LIVE_FRESHNESS_MAX_AGE_MS = 5 * 60 * 1000;
+export const CLOUD_FRESH_SERVE_MAX_AGE_MS = 15 * 60 * 1000;
+export const LIVE_FRESHNESS_MAX_AGE_MS = 15 * 60 * 1000;
 export const STALE_RETENTION_MAX_MS = 72 * 3600 * 1000; // 72 hours
 
 export function makeLocationCacheKey(
@@ -1372,6 +1373,7 @@ export function formatClockTr(isoOrUtc: string, timezone?: string): string {
 
 export function formatSourceTierTr(tier: FreshnessSourceTier): string {
   if (tier === "live") return "Canlı Model Havuzu";
+  if (tier === "cloud-vault") return "Bulut Tahmin Kasası";
   if (tier === "memory-stale") return "Sunucu Önbelleği";
   if (tier === "disk-stale") return "Sunucu Disk Kasası";
   return "Tarayıcı Kasası";

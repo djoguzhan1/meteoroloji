@@ -19,7 +19,15 @@
  * never statically depend on `node:fs` or `node:path`.
  */
 
+import {
+  buildCloudSnapshotShardKey,
+  cloudKvGetJson,
+  cloudKvSetJson,
+  hasCustomCloudKvTransport,
+  isCloudKvEnabled
+} from "./cloud-kv";
 import { makeLocationCacheKey } from "./forecast-resilience";
+import { foldTrCatalog, TR_NATIONAL_CATALOG } from "./provinces/catalog-1102";
 import { resolveProvinceCode } from "./provinces/geo-adm1-resolver";
 import {
   buildLocationCacheSubKey,
@@ -65,6 +73,7 @@ export interface StoredWeatherSnapshot {
   district?: string;
   unit?: string;
   pinned?: boolean;
+  fromCloud?: boolean;
 }
 
 export interface StoredModelsSnapshot {
@@ -78,6 +87,7 @@ export interface StoredModelsSnapshot {
   district?: string;
   unit?: string;
   pinned?: boolean;
+  fromCloud?: boolean;
 }
 
 export interface SnapshotWriteOptions {
@@ -116,12 +126,16 @@ interface SnapshotVaultSchema {
 
 interface ShardRuntimeState {
   filePath: string;
+  provinceCode: ProvinceCode;
   vault: SnapshotVaultSchema;
   lastDiskWriteWallMs: number;
   lastReferenceNowMs: number;
   dirty: boolean;
   pendingTimer: ReturnType<typeof setTimeout> | null;
   writeSeq: number;
+  cloudHydratedAtMs: number;
+  cloudDirty: boolean;
+  cloudWriteSeq: number;
 }
 
 const WEATHER_RETENTION_MS = 72 * 3600 * 1000; // 72 hours
@@ -131,12 +145,15 @@ const MAX_MODELS_LOCATIONS_PER_SHARD = 24;
 const MAX_BURSA_WEATHER_LOCATIONS_PER_SHARD = 64;
 const MAX_BURSA_MODELS_LOCATIONS_PER_SHARD = 48;
 const SHARD_WRITE_THROTTLE_MS = 8_000;
+const SNAPSHOT_CLOUD_HYDRATE_TTL_MS = 120_000;
+const SNAPSHOT_CLOUD_TTL_SECONDS = 72 * 3600;
 
 const CANONICAL_BURSA_LAT = 40.2308;
 const CANONICAL_BURSA_LON = 29.0133;
 const CANONICAL_BURSA_ELEV_M = 100;
 
 const shardRegistry = new Map<string, ShardRuntimeState>();
+const snapshotHydrationInFlight = new Map<ProvinceCode, Promise<boolean>>();
 let cachedWritableBaseDir: string | null = null;
 let cachedBaseDirEnvSnapshot: string | undefined;
 
@@ -222,6 +239,120 @@ function normalizeIdentityToken(raw?: string | null): string | null {
   return cleaned;
 }
 
+const {
+  aliasByProvince: PROVINCE_CENTER_ALIAS_MAP,
+  canonicalByProvince: PROVINCE_CENTER_CANONICAL_ID_BY_PROV
+} = (() => {
+  const nonCenterIds = new Set<string>();
+  for (let i = 0; i < TR_NATIONAL_CATALOG.length; i++) {
+    const entry = TR_NATIONAL_CATALOG[i];
+    if (entry.kind !== "province_center") {
+      const tok = normalizeIdentityToken(entry.id);
+      if (tok) nonCenterIds.add(tok);
+    }
+  }
+
+  const aliasByProvince = new Map<string, ReadonlyMap<string, string>>();
+  const canonicalByProvince = new Map<string, string>();
+
+  for (let i = 0; i < TR_NATIONAL_CATALOG.length; i++) {
+    const entry = TR_NATIONAL_CATALOG[i];
+    if (entry.kind !== "province_center") continue;
+
+    const provCode = entry.provinceCode.toUpperCase();
+    const platePadded =
+      entry.plateNumber < 10 ? `0${entry.plateNumber}` : String(entry.plateNumber);
+    const provSlug = foldTrCatalog(entry.name).replace(/\s+/g, "-");
+    const canonicalId =
+      provCode === "TR-16"
+        ? "bursa-tr"
+        : (normalizeIdentityToken(entry.id) ?? `tr-${platePadded}-${provSlug}`);
+
+    const subMap = new Map<string, string>();
+    const rawCandidates = new Set<string>([
+      canonicalId,
+      normalizeIdentityToken(entry.id) ?? canonicalId,
+      `tr-${platePadded}-${provSlug}`,
+      `tr-${platePadded}-${provSlug}-merkez`,
+      `${provSlug}-tr`
+    ]);
+
+    if (entry.aliases) {
+      for (let a = 0; a < entry.aliases.length; a++) {
+        const alSlug = foldTrCatalog(entry.aliases[a]).replace(/\s+/g, "-");
+        if (!alSlug) continue;
+        if (
+          alSlug.endsWith("-tr") ||
+          alSlug === `tr-${platePadded}-${provSlug}` ||
+          alSlug === `tr-${platePadded}-${provSlug}-merkez`
+        ) {
+          rawCandidates.add(alSlug);
+        }
+      }
+    }
+
+    for (const cand of rawCandidates) {
+      if (!cand || nonCenterIds.has(cand)) continue;
+      if (provCode === "TR-16" && cand.startsWith("bursa-") && cand !== "bursa-tr") {
+        continue;
+      }
+      subMap.set(cand, canonicalId);
+    }
+
+    aliasByProvince.set(provCode, subMap);
+    canonicalByProvince.set(provCode, canonicalId);
+  }
+
+  return { aliasByProvince, canonicalByProvince };
+})();
+
+/**
+ * Deterministically normalizes synonymous provincial-center identifiers (`istanbul-tr`,
+ * `tr-34-istanbul`, `tr-34-istanbul-merkez`, `bursa-tr`, `tr-16-bursa`, `tr-16-bursa-merkez`, etc.)
+ * to a single canonical key strictly within the matching `provinceCode`.
+ *
+ * Isolation locks:
+ *  - Never merges when `rawDistrict` is present and not `"merkez"`.
+ *  - Never merges across mismatched `provinceCode`.
+ *  - Never merges Bursa sub-locations (`bursa-nilufer-tr`, `bursa-uludag-tr`, etc.) into `"bursa-tr"`.
+ */
+export function canonicalizeProvinceCenterIdAlias(
+  rawId: string | null | undefined,
+  provinceCode?: ProvinceCode | string | null,
+  rawDistrict?: string | null
+): string | null {
+  const normId = normalizeIdentityToken(rawId);
+  if (!normId) return null;
+
+  const normDist = normalizeIdentityToken(rawDistrict);
+  if (normDist !== null && normDist !== "merkez") {
+    return normId;
+  }
+
+  if (!provinceCode || typeof provinceCode !== "string") {
+    return normId;
+  }
+  const provUpper = provinceCode.trim().toUpperCase();
+  const subMap = PROVINCE_CENTER_ALIAS_MAP.get(provUpper);
+  if (!subMap) {
+    return normId;
+  }
+  return subMap.get(normId) ?? normId;
+}
+
+export function isCanonicalProvinceCenterId(
+  canonId: string | null | undefined,
+  provinceCode?: ProvinceCode | string | null
+): boolean {
+  if (!canonId || !provinceCode || typeof provinceCode !== "string") {
+    return false;
+  }
+  return (
+    PROVINCE_CENTER_CANONICAL_ID_BY_PROV.get(provinceCode.trim().toUpperCase()) ===
+    canonId
+  );
+}
+
 /**
  * Resolves authoritative `ProvinceCode` on read/write:
  *  1. Explicit `opts?.provinceCode` if valid
@@ -280,8 +411,15 @@ function isCanonicalBursaCenterMeta(params: {
   if (params.provinceCode && params.provinceCode !== "TR-16") {
     return false;
   }
-  const normId = normalizeIdentityToken(params.id);
   const normDist = normalizeIdentityToken(params.district);
+  if (normDist !== null && normDist !== "merkez") {
+    return false;
+  }
+  const normId = canonicalizeProvinceCenterIdAlias(
+    params.id,
+    params.provinceCode ?? "TR-16",
+    params.district
+  );
   if (normId === "bursa-tr") {
     return true;
   }
@@ -375,8 +513,29 @@ function isBursaShardPath(filePath: string): boolean {
   return filePath.includes("bursa-tr16");
 }
 
-function loadShardByFilePath(filePath: string): ShardRuntimeState {
-  const existing = shardRegistry.get(filePath);
+function inferProvinceFromShardPath(
+  filePath: string,
+  fallback: ProvinceCode = "TR-16"
+): ProvinceCode {
+  if (filePath.includes("bursa-tr16")) return "TR-16";
+  if (filePath.includes("/global/") || filePath.includes("\\global\\")) return "GLOBAL";
+  const m = filePath.match(/provinces[/\\](TR-\d{2})[/\\]/);
+  if (m && isValidProvinceCode(m[1])) {
+    return m[1];
+  }
+  return fallback;
+}
+
+function loadShardByFilePath(
+  filePath: string,
+  provinceCode?: ProvinceCode
+): ShardRuntimeState {
+  const resolvedProv = provinceCode ?? inferProvinceFromShardPath(filePath);
+  const registryKey =
+    hasExplicitLegacySnapshotPath() && hasCustomCloudKvTransport()
+      ? `${filePath}::${resolvedProv}`
+      : filePath;
+  const existing = shardRegistry.get(registryKey);
   if (existing) return existing;
 
   let loadedVault: SnapshotVaultSchema | null = null;
@@ -397,14 +556,18 @@ function loadShardByFilePath(filePath: string): ShardRuntimeState {
   const vault = loadedVault ?? emptyVault();
   const state: ShardRuntimeState = {
     filePath,
+    provinceCode: resolvedProv,
     vault,
     lastDiskWriteWallMs: 0,
     lastReferenceNowMs: vault.updatedAtMs || 0,
     dirty: false,
     pendingTimer: null,
-    writeSeq: 0
+    writeSeq: 0,
+    cloudHydratedAtMs: 0,
+    cloudDirty: false,
+    cloudWriteSeq: 0
   };
-  shardRegistry.set(filePath, state);
+  shardRegistry.set(registryKey, state);
   return state;
 }
 
@@ -548,9 +711,19 @@ function buildSnapshotSubAndStorageKey(params: {
   unit?: string | null;
 }): { subKey: string; storageKey: string; unitTag: string } {
   const unitTag = normalizeSnapshotUnit(params.unit);
+  const canonId = canonicalizeProvinceCenterIdAlias(
+    params.id,
+    params.provinceCode,
+    params.district
+  );
+  const normDist = normalizeIdentityToken(params.district);
+  const effectiveDistrict =
+    isCanonicalProvinceCenterId(canonId, params.provinceCode) && normDist === "merkez"
+      ? null
+      : (params.district ?? null);
   const subKey = buildLocationCacheSubKey({
-    id: params.id ?? null,
-    district: params.district ?? null,
+    id: canonId ?? params.id ?? null,
+    district: effectiveDistrict,
     lat: params.lat,
     lon: params.lon,
     elevationM: params.elevationM ?? undefined,
@@ -573,6 +746,7 @@ function areElevationsCompatible(
 }
 
 function areCuratedIdentitiesCompatible(params: {
+  provinceCode: ProvinceCode;
   entryId: string | null;
   entryDistrict: string | null;
   entryNameNorm: string | null;
@@ -582,14 +756,34 @@ function areCuratedIdentitiesCompatible(params: {
   queryDistrict: string | null;
 }): boolean {
   const {
-    entryId,
-    entryDistrict,
+    provinceCode,
+    entryId: rawEntryId,
+    entryDistrict: rawEntryDistrict,
     entryNameNorm,
     entryLat,
     entryLon,
-    queryId,
-    queryDistrict
+    queryId: rawQueryId,
+    queryDistrict: rawQueryDistrict
   } = params;
+
+  const entryId = canonicalizeProvinceCenterIdAlias(
+    rawEntryId,
+    provinceCode,
+    rawEntryDistrict
+  );
+  const queryId = canonicalizeProvinceCenterIdAlias(
+    rawQueryId,
+    provinceCode,
+    rawQueryDistrict
+  );
+  const entryDistrict =
+    isCanonicalProvinceCenterId(entryId, provinceCode) && rawEntryDistrict === "merkez"
+      ? null
+      : rawEntryDistrict;
+  const queryDistrict =
+    isCanonicalProvinceCenterId(queryId, provinceCode) && rawQueryDistrict === "merkez"
+      ? null
+      : rawQueryDistrict;
 
   // Strict curated ID lock: two distinct curated IDs NEVER match
   if (queryId !== null && entryId !== null && queryId !== entryId) {
@@ -711,7 +905,7 @@ export function saveWeatherSnapshotToDisk(
         : undefined;
 
   const shardPath = resolveSnapshotVaultShardPath(provinceCode);
-  const shard = loadShardByFilePath(shardPath);
+  const shard = loadShardByFilePath(shardPath, provinceCode);
 
   const legacyLocKey = makeLocationCacheKey(bundle.location);
   const { subKey, storageKey, unitTag } = buildSnapshotSubAndStorageKey({
@@ -746,6 +940,8 @@ export function saveWeatherSnapshotToDisk(
     ...(pinned ? { pinned: true } : {})
   };
 
+  shard.cloudWriteSeq += 1;
+  shard.cloudDirty = true;
   flushShardToDisk(shard, forceFlush || isNewLocation, nowMs);
 }
 
@@ -802,8 +998,14 @@ export function getWeatherSnapshotFromDisk(
   let bestPinCoord: StoredWeatherSnapshot | null = null;
   let bestCuratedIdMatch: StoredWeatherSnapshot | null = null;
 
+  const canonQueryId = canonicalizeProvinceCenterIdAlias(
+    queryId,
+    queryProvince,
+    queryDistrict
+  );
+
   for (const filePath of candidatePaths) {
-    const shard = loadShardByFilePath(filePath);
+    const shard = loadShardByFilePath(filePath, queryProvince);
 
     const directHit = shard.vault.weather[exactStorageKey];
     if (directHit && nowMs - directHit.savedAtMs <= WEATHER_RETENTION_MS) {
@@ -819,6 +1021,7 @@ export function getWeatherSnapshotFromDisk(
         normalizeSnapshotUnit(directHit.unit) === queryUnit &&
         areElevationsCompatible(dElev, opts?.elevationM) &&
         areCuratedIdentitiesCompatible({
+          provinceCode: queryProvince,
           entryId: normalizeIdentityToken(directHit.id ?? dLoc.id),
           entryDistrict: normalizeIdentityToken(directHit.district ?? dLoc.district),
           entryNameNorm: normalizeIdentityToken(dLoc.name),
@@ -864,6 +1067,7 @@ export function getWeatherSnapshotFromDisk(
       // Hard Gate 4: Curated location ID & district lock
       if (
         !areCuratedIdentitiesCompatible({
+          provinceCode: queryProvince,
           entryId,
           entryDistrict,
           entryNameNorm: normalizeIdentityToken(bLoc.name),
@@ -887,11 +1091,17 @@ export function getWeatherSnapshotFromDisk(
         continue;
       }
 
+      const canonEntryId = canonicalizeProvinceCenterIdAlias(
+        entryId,
+        queryProvince,
+        entryDistrict
+      );
+
       // Tier 2: Explicit identical curated ID match within ~2 km (strictly same province, district & elevation band)
       if (
-        queryId !== null &&
-        entryId !== null &&
-        queryId === entryId &&
+        canonQueryId !== null &&
+        canonEntryId !== null &&
+        canonQueryId === canonEntryId &&
         dLat <= 0.018 &&
         dLon <= 0.018
       ) {
@@ -941,7 +1151,7 @@ export function saveModelsSnapshotToDisk(
         : undefined;
 
   const shardPath = resolveSnapshotVaultShardPath(provinceCode);
-  const shard = loadShardByFilePath(shardPath);
+  const shard = loadShardByFilePath(shardPath, provinceCode);
 
   const legacyLocKey = makeLocationCacheKey(models.lat, models.lon);
   const { subKey, storageKey, unitTag } = buildSnapshotSubAndStorageKey({
@@ -976,6 +1186,8 @@ export function saveModelsSnapshotToDisk(
     ...(pinned ? { pinned: true } : {})
   };
 
+  shard.cloudWriteSeq += 1;
+  shard.cloudDirty = true;
   flushShardToDisk(shard, forceFlush || isNewLocation, nowMs);
 }
 
@@ -1032,8 +1244,14 @@ export function getModelsSnapshotFromDisk(
   let bestPinCoord: StoredModelsSnapshot | null = null;
   let bestCuratedIdMatch: StoredModelsSnapshot | null = null;
 
+  const canonQueryId = canonicalizeProvinceCenterIdAlias(
+    queryId,
+    queryProvince,
+    queryDistrict
+  );
+
   for (const filePath of candidatePaths) {
-    const shard = loadShardByFilePath(filePath);
+    const shard = loadShardByFilePath(filePath, queryProvince);
 
     const directHit = shard.vault.models[exactStorageKey];
     if (directHit && nowMs - directHit.savedAtMs <= MODELS_RETENTION_MS) {
@@ -1051,6 +1269,7 @@ export function getModelsSnapshotFromDisk(
         normalizeSnapshotUnit(directHit.unit) === queryUnit &&
         areElevationsCompatible(dElev, opts?.elevationM) &&
         areCuratedIdentitiesCompatible({
+          provinceCode: queryProvince,
           entryId: normalizeIdentityToken(directHit.id ?? dModels.id),
           entryDistrict: normalizeIdentityToken(directHit.district ?? dModels.district),
           entryNameNorm: normalizeIdentityToken(dModels.name),
@@ -1094,6 +1313,7 @@ export function getModelsSnapshotFromDisk(
 
       if (
         !areCuratedIdentitiesCompatible({
+          provinceCode: queryProvince,
           entryId,
           entryDistrict,
           entryNameNorm: normalizeIdentityToken(mAny.name),
@@ -1116,10 +1336,16 @@ export function getModelsSnapshotFromDisk(
         continue;
       }
 
+      const canonEntryId = canonicalizeProvinceCenterIdAlias(
+        entryId,
+        queryProvince,
+        entryDistrict
+      );
+
       if (
-        queryId !== null &&
-        entryId !== null &&
-        queryId === entryId &&
+        canonQueryId !== null &&
+        canonEntryId !== null &&
+        canonQueryId === canonEntryId &&
         dLat <= 0.018 &&
         dLon <= 0.018
       ) {
@@ -1134,9 +1360,185 @@ export function getModelsSnapshotFromDisk(
   return chosen ? cloneIsolatedValue(chosen) : null;
 }
 
+export async function hydrateSnapshotShardFromCloud(
+  provinceCode: ProvinceCode,
+  opts?: { force?: boolean }
+): Promise<boolean> {
+  if (
+    !isCloudKvEnabled() ||
+    (hasExplicitLegacySnapshotPath() && !hasCustomCloudKvTransport())
+  ) {
+    return false;
+  }
+  if (!isValidProvinceCode(provinceCode)) {
+    return false;
+  }
+
+  const shardPath = resolveSnapshotVaultShardPath(provinceCode);
+  const shard = loadShardByFilePath(shardPath, provinceCode);
+  const nowMs = Date.now();
+
+  if (
+    !opts?.force &&
+    shard.cloudHydratedAtMs > 0 &&
+    nowMs - shard.cloudHydratedAtMs < SNAPSHOT_CLOUD_HYDRATE_TTL_MS
+  ) {
+    return true;
+  }
+
+  if (!opts?.force) {
+    const existing = snapshotHydrationInFlight.get(provinceCode);
+    if (existing) {
+      return existing;
+    }
+  }
+
+  const task = (async (): Promise<boolean> => {
+    const cloudKey = buildCloudSnapshotShardKey(provinceCode);
+    const remote = await cloudKvGetJson<SnapshotVaultSchema>(cloudKey);
+    if (
+      !remote ||
+      remote.version !== 5 ||
+      typeof remote.weather !== "object" ||
+      remote.weather === null ||
+      typeof remote.models !== "object" ||
+      remote.models === null
+    ) {
+      return false;
+    }
+
+    for (const [sKey, rEntry] of Object.entries(remote.weather)) {
+      if (!rEntry || typeof rEntry.savedAtMs !== "number" || !rEntry.bundle) {
+        continue;
+      }
+      const bLoc = rEntry.bundle.location as WeatherBundle["location"] & {
+        provinceCode?: ProvinceCode;
+      };
+      const entryProv =
+        rEntry.provinceCode ??
+        resolveEffectiveProvinceCode(undefined, bLoc, bLoc.lat, bLoc.lon);
+      if (entryProv !== provinceCode) {
+        continue;
+      }
+      const local = shard.vault.weather[sKey];
+      if (
+        !local ||
+        rEntry.savedAtMs > local.savedAtMs ||
+        (rEntry.savedAtMs === local.savedAtMs && !local.fromCloud)
+      ) {
+        const pinned = isPinnedWeatherSnapshot(rEntry) || local?.pinned === true;
+        shard.vault.weather[sKey] = {
+          ...cloneIsolatedValue(rEntry),
+          provinceCode,
+          fromCloud: true,
+          ...(pinned ? { pinned: true } : {})
+        };
+      }
+    }
+
+    for (const [sKey, rEntry] of Object.entries(remote.models)) {
+      if (!rEntry || typeof rEntry.savedAtMs !== "number" || !rEntry.models) {
+        continue;
+      }
+      const mAny = rEntry.models as MultiModelBundle & {
+        provinceCode?: ProvinceCode;
+        id?: string;
+        district?: string;
+      };
+      const entryProv =
+        rEntry.provinceCode ??
+        resolveEffectiveProvinceCode(undefined, mAny, mAny.lat, mAny.lon);
+      if (entryProv !== provinceCode) {
+        continue;
+      }
+      const local = shard.vault.models[sKey];
+      if (
+        !local ||
+        rEntry.savedAtMs > local.savedAtMs ||
+        (rEntry.savedAtMs === local.savedAtMs && !local.fromCloud)
+      ) {
+        const pinned = isPinnedModelsSnapshot(rEntry) || local?.pinned === true;
+        shard.vault.models[sKey] = {
+          ...cloneIsolatedValue(rEntry),
+          provinceCode,
+          fromCloud: true,
+          ...(pinned ? { pinned: true } : {})
+        };
+      }
+    }
+
+    const pruneRefMs = Math.max(
+      Date.now(),
+      shard.lastReferenceNowMs,
+      typeof remote.updatedAtMs === "number" ? remote.updatedAtMs : 0
+    );
+    pruneVault(
+      shard.vault,
+      pruneRefMs,
+      provinceCode === "TR-16" || isBursaShardPath(shard.filePath)
+    );
+    shard.vault.updatedAtMs = pruneRefMs;
+    shard.cloudHydratedAtMs = Date.now();
+    return true;
+  })();
+
+  snapshotHydrationInFlight.set(provinceCode, task);
+  try {
+    return await task;
+  } finally {
+    if (snapshotHydrationInFlight.get(provinceCode) === task) {
+      snapshotHydrationInFlight.delete(provinceCode);
+    }
+  }
+}
+
+export async function flushPendingSnapshotsToCloud(): Promise<number> {
+  if (
+    !isCloudKvEnabled() ||
+    (hasExplicitLegacySnapshotPath() && !hasCustomCloudKvTransport())
+  ) {
+    return 0;
+  }
+
+  let flushed = 0;
+  for (const shard of shardRegistry.values()) {
+    if (!shard.cloudDirty) continue;
+    const seqAtStart = shard.cloudWriteSeq;
+    const refNow =
+      shard.lastReferenceNowMs > 0 ? shard.lastReferenceNowMs : Date.now();
+    pruneVault(
+      shard.vault,
+      refNow,
+      shard.provinceCode === "TR-16" || isBursaShardPath(shard.filePath)
+    );
+    shard.vault.updatedAtMs = refNow;
+
+    const ok = await cloudKvSetJson(
+      buildCloudSnapshotShardKey(shard.provinceCode),
+      shard.vault,
+      SNAPSHOT_CLOUD_TTL_SECONDS
+    );
+    if (ok) {
+      for (const entry of Object.values(shard.vault.weather)) {
+        if (entry) entry.fromCloud = true;
+      }
+      for (const entry of Object.values(shard.vault.models)) {
+        if (entry) entry.fromCloud = true;
+      }
+      shard.cloudHydratedAtMs = Date.now();
+      if (shard.cloudWriteSeq === seqAtStart) {
+        shard.cloudDirty = false;
+      }
+      flushed += 1;
+    }
+  }
+  return flushed;
+}
+
 /** Simulates a cold Node.js process restart by flushing pending writes and dropping RAM caches while keeping disk shards intact. */
 export function evictSnapshotMemoryForTests(): void {
   flushAllPendingSnapshotsSync();
+  snapshotHydrationInFlight.clear();
   shardRegistry.clear();
   cachedWritableBaseDir = null;
 }
@@ -1148,6 +1550,7 @@ export function resetSnapshotStoreForTests(): void {
       shard.pendingTimer = null;
     }
   }
+  snapshotHydrationInFlight.clear();
   shardRegistry.clear();
   cachedWritableBaseDir = null;
 

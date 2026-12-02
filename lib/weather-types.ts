@@ -146,6 +146,7 @@ export type FreshnessStatus = "live" | "degraded" | "stale";
 
 export type FreshnessSourceTier =
   | "live"
+  | "cloud-vault"
   | "memory-stale"
   | "disk-stale"
   | "client-cache";
