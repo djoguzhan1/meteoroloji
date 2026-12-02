@@ -60,7 +60,7 @@ import {
 const G0 = 9.80665; // m/s^2
 const CP_DRY_AIR_J_KG_K = 1004.0;
 const RD_DRY_AIR_J_KG_K = 287.05;
-const BOURGOUIN_SKEWT_COEFF = (CP_DRY_AIR_J_KG_K * G0) / (RD_DRY_AIR_J_KG_K * 273.15); // ~0.12557 J/(kg·K·m)
+const BOURGOUIN_HYDROSTATIC_COEFF = G0 / 273.15; // ~0.03590 J/(kg·K·m) — exact hydrostatic Skew-T melting integral coeff
 const LATENT_HEAT_FUSION_J_KG = 3.34e5; // J/kg (1 mm SWE = 1 kg/m^2 -> 3.34e5 J/m^2 = 92.78 W·h/m^2)
 const MELT_ENERGY_PER_MM_WH = LATENT_HEAT_FUSION_J_KG / 3600; // ~92.78 W·h / (m^2 · mm SWE)
 const EARTH_RADIUS_KM = 6371.0;
@@ -551,12 +551,16 @@ export function solveBourgouinSnowLine(
   let columnPhase: BourgouinSnowLineResult["columnPhase"] = "snow";
   let iceSurvival = 1;
 
-  if (finalMeJkg > 13.2 && negativeRefreezeJkg <= -14 && twSfc <= 0.1) {
-    columnPhase = "freezing_rain";
-    iceSurvival = 0;
-  } else if (finalMeJkg > 13.2 && negativeRefreezeJkg <= -45) {
+  // Exact Bourgouin (2000, Wea. Forecasting 15:589) ice-pellet refreezing discriminant:
+  // PA_neg <= -(46 + 0.66 * PA_pos) refreezes melted droplets into sleet (ice pellets);
+  // weaker sub-freezing surface layers (<= -14 J/kg, Tw <= 0.1°C) yield freezing rain (FZRA).
+  const bourgouinSleetRefreezeThresholdJkg = -(46 + 0.66 * finalMeJkg);
+  if (finalMeJkg > 13.2 && negativeRefreezeJkg <= bourgouinSleetRefreezeThresholdJkg) {
     columnPhase = "sleet";
     iceSurvival = 0.35;
+  } else if (finalMeJkg > 13.2 && negativeRefreezeJkg <= -14 && twSfc <= 0.1) {
+    columnPhase = "freezing_rain";
+    iceSurvival = 0;
   } else if (finalMeJkg <= 5.6 && twSfc <= 1.25) {
     columnPhase = "snow";
     iceSurvival =
@@ -597,13 +601,14 @@ export function solveBourgouinSnowLine(
     );
 
     if (positiveMeJkg >= 13.2 + diabaticCreditJkg) {
-      const zAnalytic = solveAnalyticalWarmLayerHeight(
+      // `13.2 + diabaticCreditJkg` already incorporates the heavy-precip diabatic melting credit
+      // inside the warm-layer integral — do NOT double-subtract `heavyDiabaticDropM` here!
+      resolvedSnowFloatM = solveAnalyticalWarmLayerHeight(
         warmSegments,
         13.2 + diabaticCreditJkg,
         elevM,
         resolvedWb0FloatM
       );
-      resolvedSnowFloatM = zAnalytic - heavyDiabaticDropM * 0.42;
     } else if (columnPhase === "snow") {
       resolvedSnowFloatM = elevM;
     } else if (columnPhase === "sleet") {
@@ -703,11 +708,11 @@ export function solveBourgouinSnowLine(
     resolvedWb0FloatM = clamp(zWb0Sub, 0, Math.min(elevM, resolvedFrzFloatM));
 
     const analyticMeltThicknessM = Math.sqrt(
-      (2 * 13.2) / (BOURGOUIN_SKEWT_COEFF * gammaSubPerM)
+      (2 * 13.2) / (BOURGOUIN_HYDROSTATIC_COEFF * gammaSubPerM)
     );
     const inversionMeltDamp = hasShallowSurfaceInversion ? 0.9 : 1.0;
     const deltaZMeltM =
-      clamp(analyticMeltThicknessM * inversionMeltDamp, 180, 260) +
+      clamp(analyticMeltThicknessM * inversionMeltDamp, 180, 340) +
       heavyDiabaticDropM * 0.45;
 
     resolvedSnowFloatM = clamp(
@@ -1556,6 +1561,14 @@ export interface SnowSimulationHourInput {
   subBasinId?: string | null;
   coastalDistanceKm?: number | null;
   maxDekReachKm?: number | null;
+  /** Faz 0 H7: Low cloud cover (%) for accurate nocturnal longwave radiative cooling under thin cirrus */
+  cloudCoverLowPct?: number | null;
+  /** Faz 0 H7: Observed/modeled 0 cm soil temperature (°C, null-safe for hours 361..383) */
+  soilTemp0cmC?: number | null;
+  /** Faz 0 H7: 700 hPa geometric vertical velocity w (m/s, positive = ascent!) */
+  verticalVelocity700Ms?: number | null;
+  /** Faz 0 H7: Model snow depth (cm, converted from Open-Meteo `snow_depth` meters) */
+  modelSnowDepthCm?: number | null;
 }
 
 export interface SimulateSnowTimelineInput {
@@ -1643,6 +1656,7 @@ function stepSurfaceSnowEnergyBalance(
     wetBulbC: number;
     windSpeedKmh: number;
     cloudCoverPct: number;
+    cloudCoverLowPct?: number | null;
     shortwaveWm2: number;
     liquidRainMm: number;
     fallingSnowSweMm: number;
@@ -1659,6 +1673,7 @@ function stepSurfaceSnowEnergyBalance(
     wetBulbC,
     windSpeedKmh,
     cloudCoverPct,
+    cloudCoverLowPct,
     shortwaveWm2,
     liquidRainMm,
     fallingSnowSweMm,
@@ -1667,7 +1682,12 @@ function stepSurfaceSnowEnergyBalance(
   } = params;
 
   const windMs = Math.max(0.5, windSpeedKmh / 3.6);
-  const cloudFrac = clamp(cloudCoverPct / 100, 0, 1);
+  // Thin high cirrus (`cloudCoverPct=90%, cloudCoverLowPct=5%`) is semi-transparent in longwave IR
+  const effectiveLwCloudPct =
+    typeof cloudCoverLowPct === "number" && Number.isFinite(cloudCoverLowPct)
+      ? Math.max(clamp(cloudCoverLowPct, 0, 100), clamp(cloudCoverPct, 0, 100) * 0.35)
+      : cloudCoverPct;
+  const cloudFrac = clamp(effectiveLwCloudPct / 100, 0, 1);
 
   const netLongwaveLossWm2 = 68 * (1 - 0.84 * Math.pow(cloudFrac, 1.25));
 
@@ -2498,6 +2518,9 @@ export function simulateCoupledSnowTimeline(
     initSoilT = clamp(meanPastT * 0.78 + first.temp2mC * 0.22 + 0.5, -8, 30);
     initRoadT = clamp(meanPastT * 0.72 + first.temp2mC * 0.28 + 1.1, -7, 34);
   }
+  if (typeof first.soilTemp0cmC === "number" && Number.isFinite(first.soilTemp0cmC)) {
+    initSoilT = clamp(first.soilTemp0cmC * 0.65 + initSoilT * 0.35, -14, 34);
+  }
 
   const recentWetAntecedent = antecedentHours
     .slice(-6)
@@ -2754,6 +2777,7 @@ export function simulateCoupledSnowTimeline(
       wetBulbC: h.wetBulbC,
       windSpeedKmh: h.windSpeedKmh,
       cloudCoverPct: h.cloudCoverPct,
+      cloudCoverLowPct: h.cloudCoverLowPct,
       shortwaveWm2: h.shortwaveWm2,
       liquidRainMm: snowDiag.liquidRainMm,
       fallingSnowSweMm: snowDiag.airSnowSweMm,
@@ -2927,6 +2951,7 @@ export function simulateCoupledSnowTimeline(
           wetBulbC: bTw,
           windSpeedKmh: h.windSpeedKmh * (dz > 500 ? 1.22 : 1),
           cloudCoverPct: h.cloudCoverPct,
+          cloudCoverLowPct: h.cloudCoverLowPct,
           shortwaveWm2: h.shortwaveWm2,
           liquidRainMm: bDiag.liquidRainMm,
           fallingSnowSweMm: bDiag.airSnowSweMm,

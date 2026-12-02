@@ -1367,14 +1367,14 @@ describe("ORCH-POLISH-04 — QA-SKEPTIC-04 Bulgularının Eksiksiz Kapatılması
 
     const uludagBundle = await fetchWeatherBundle(uludagLoc);
 
-    // waterBodies: [] olan Uludağ'da Marmara SST veya 17472s EMOS sızıntısı kesinlikle olmamalıdır!
+    // Uludağ (1850 m): 17472s Merkez EMOS sızıntısı kesinlikle yasak;
+    // Cryosphere v6.2 Karar 1A gereği Alpin Çift-Deniz DEK (`MARMARA_SEA`) aktiftir.
     const allAttrText = JSON.stringify(uludagBundle.hybrid.attributions);
-    expect(allAttrText).not.toContain("Marmara");
     expect(allAttrText).not.toContain("17,472s");
     expect(allAttrText).not.toContain("17472s");
     expect(uludagBundle.hybrid.engineVersion).toContain("Sinoptik+Orografik");
     expect(uludagBundle.hybrid.engineVersion).not.toContain("17472s");
-    expect(uludagBundle.provinceSummary?.activeWaterBodies).toEqual([]);
+    expect(uludagBundle.provinceSummary?.activeWaterBodies[0]?.id).toBe("MARMARA_BURSA_COAST");
     expect(uludagBundle.provinceSummary?.calibrationTier).toBe("TIER_A_WMO");
 
     const inegolSummaryBundle = await fetchWeatherBundle({

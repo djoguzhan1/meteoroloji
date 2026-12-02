@@ -64,6 +64,11 @@ import {
   type BursaSynopticRegime,
   type TargetPointSpec
 } from "../topographic-cressman";
+import {
+  BURSA_KNOWN_SNOW_STATION_META,
+  resolveBursaScopedSnowpackCm,
+  type BursaSnowObservationCandidate
+} from "../bursa-cryosphere-faz0";
 import type { PressureLevelSlice, VerticalPhysicsAdjustment } from "../vertical-physics";
 import type { CoreModelKey, HybridModelSnapshot } from "../weather-types";
 import type { ProvinceElevationBandAnchor } from "./types";
@@ -1253,8 +1258,8 @@ const BURSA_DISTRICT_SEEDS: readonly RawBursaDistrictSeed[] = Object.freeze([
     mgmSaatlikIstNo: 17676,
     mgmGunlukIstNo: 17676,
     wmoId: "17676",
-    waterBodies: [],
-    waterBodyLabelTr: null,
+    waterBodies: ["MARMARA_SEA"],
+    waterBodyLabelTr: "Marmara + Batı Karadeniz Alpin DEK",
     uhiFactor: 0.02,
     coastalMaritimity: 0.0,
     coldPoolStrength: 0.0,
@@ -1773,9 +1778,13 @@ export async function supplementUludag17676LiveAndForecast(
                   ? item.ilce
                   : ""
             );
-            const is17676 =
-              istNo === 17676 || (ilNorm === "bursa" && adNorm.includes("uludag"));
-            if (!is17676) continue;
+            const knownMeta = BURSA_KNOWN_SNOW_STATION_META[istNo];
+            const isUludagHigh =
+              istNo === 17676 ||
+              istNo === 19915 ||
+              (knownMeta !== undefined && knownMeta.elevationM >= 1500) ||
+              (ilNorm === "bursa" && adNorm.includes("uludag"));
+            if (!isUludagHigh) continue;
             const depth = cleanMgmNumber(item.karYukseklik);
             if (depth !== null && depth >= 0) {
               if (istNo === 17676 || liveSnowpackCm === null) {
@@ -2062,8 +2071,10 @@ export function reconcileBursaDistrictMeshAndUludag(
   const cloned = deepCloneBursaMesh(sourceMesh);
   const nowMs = opts.nowMs ?? Date.now();
 
-  // 1. Supplement / enrich WMO 17676 Uludag observation & snowpack if provided
-  let liveSnowpackCm: number | null = opts.uludagSupplement?.liveSnowpackCm ?? null;
+  // 1. Supplement / enrich WMO 17676 Uludag observation & snowpack if provided.
+  //    CRITICAL (Faz 0 H2): NEVER leak Uludag `17676` (`1877 m`) snow depth into coastal/plain
+  //    Bursa districts (`|Δz| <= 250 m && dist <= 20 km && same subBasin` strictly enforced below!).
+  const uludagRawSnowCm: number | null = opts.uludagSupplement?.liveSnowpackCm ?? null;
   const suppObs = opts.uludagSupplement?.liveObservation ?? null;
 
   const existing17676Idx = cloned.stations.findIndex(
@@ -2073,17 +2084,18 @@ export function reconcileBursaDistrictMeshAndUludag(
       s.station.id === "WMO_17676_ULUDAG"
   );
 
+  let uludagStationSnowCm: number | null = uludagRawSnowCm;
   if (existing17676Idx >= 0) {
     const st17676 = cloned.stations[existing17676Idx];
-    if (liveSnowpackCm !== null && (st17676.snowDepthCm === null || st17676.snowDepthCm < 0)) {
-      st17676.snowDepthCm = liveSnowpackCm;
+    if (uludagStationSnowCm !== null && (st17676.snowDepthCm === null || st17676.snowDepthCm < 0)) {
+      st17676.snowDepthCm = uludagStationSnowCm;
     } else if (
-      liveSnowpackCm === null &&
+      uludagStationSnowCm === null &&
       st17676.snowDepthCm !== null &&
       Number.isFinite(st17676.snowDepthCm) &&
       st17676.snowDepthCm >= 0
     ) {
-      liveSnowpackCm = st17676.snowDepthCm;
+      uludagStationSnowCm = st17676.snowDepthCm;
     }
     if (
       (st17676.tempC === null || !Number.isFinite(st17676.tempC)) &&
@@ -2096,7 +2108,7 @@ export function reconcileBursaDistrictMeshAndUludag(
       cloned.stations[existing17676Idx] = {
         ...suppObs,
         station: { ...suppObs.station },
-        snowDepthCm: liveSnowpackCm ?? suppObs.snowDepthCm,
+        snowDepthCm: uludagStationSnowCm ?? suppObs.snowDepthCm,
         ageMinutes: ageMin,
         freshnessWeight: freshW,
         qcWeight: freshW > 0 ? clamp(freshW, 0.88, 1.0) : 0,
@@ -2113,7 +2125,7 @@ export function reconcileBursaDistrictMeshAndUludag(
       cloned.stations.push({
         ...suppObs,
         station: { ...suppObs.station },
-        snowDepthCm: liveSnowpackCm ?? suppObs.snowDepthCm,
+        snowDepthCm: uludagStationSnowCm ?? suppObs.snowDepthCm,
         ageMinutes: ageMin,
         freshnessWeight: freshW,
         qcWeight: clamp(freshW, 0.88, 1.0),
@@ -2285,13 +2297,44 @@ export function reconcileBursaDistrictMeshAndUludag(
     urbanFraction: profile.uhiFactor
   };
 
+  // 4b. Faz 0 H2: Resolve strictly scoped snowpack (`|Δz| <= 250 m`, `d <= 20 km`, same `subBasin`)
+  //     so Uludag `17676`/`19915` (`1810-1877 m`) snow NEVER leaks into coastal/plain Bursa districts!
+  const snowCandidates: BursaSnowObservationCandidate[] = cloned.stations.map((s) => ({
+    istNo: s.station.mgmIstNo ?? (s.station.wmoId ? Number(s.station.wmoId) : null),
+    lat: s.station.lat,
+    lon: s.station.lon,
+    elevationM: s.station.elevationM,
+    subBasin: inferBursaStationSubBasin(s.station),
+    snowDepthCm: s.snowDepthCm,
+    stationName: s.station.name
+  }));
+  if (uludagStationSnowCm !== null && Number.isFinite(uludagStationSnowCm)) {
+    snowCandidates.push({
+      istNo: 17676,
+      lat: BURSA_KNOWN_SNOW_STATION_META[17676].lat,
+      lon: BURSA_KNOWN_SNOW_STATION_META[17676].lon,
+      elevationM: BURSA_KNOWN_SNOW_STATION_META[17676].elevationM,
+      subBasin: "SOUTH_ULUDAG_MOUNTAIN",
+      snowDepthCm: uludagStationSnowCm,
+      stationName: BURSA_KNOWN_SNOW_STATION_META[17676].labelTr
+    });
+  }
+  const scopedLiveSnowpackCm = resolveBursaScopedSnowpackCm({
+    targetLat,
+    targetLon,
+    targetElevationM: profile.effectiveElevationM,
+    targetSubBasin: profile.subBasin,
+    targetPreferredIstNo: profile.mgmSondurumIstNo,
+    candidates: snowCandidates
+  });
+
   return {
     mesh: cloned,
     profile,
     targetPointSpec,
     rescuedStationIds,
     easternBarrierAlignedIds,
-    liveSnowpackCm
+    liveSnowpackCm: scopedLiveSnowpackCm
   };
 }
 

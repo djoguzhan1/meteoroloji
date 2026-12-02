@@ -1302,28 +1302,28 @@ describe("RED-01 (Dalga 6A) — Kanonik `bursa-tr` Altın Sıfır-Sapma vs 19 Bu
         bursaBundle.current.temperature - 2.0
       );
 
-      // 3C. Uludağ ve İnegöl `attributions` + `provinceSummary.activeWaterBodies` içinde %0.00 Marmara SST Sızıntısı
-      for (const [label, inlandBundle] of [
-        ["Uludağ (1850 m)", uludagBundle],
-        ["İnegöl (295 m)", inegolBundle]
-      ] as const) {
-        expect(
-          inlandBundle.provinceSummary?.activeWaterBodies,
-          `${label} leaked activeWaterBodies`
-        ).toEqual([]);
-        const attrSerialized = JSON.stringify(inlandBundle.hybrid.attributions);
-        expect(attrSerialized, `${label} attributions leaked Marmara`).not.toContain(
-          "Marmara"
-        );
-        expect(attrSerialized, `${label} attributions leaked SST`).not.toContain("SST");
-        expect(inlandBundle.hybrid.engineMeta?.marmaraSstC).toBeNull();
-        expect(inlandBundle.hybrid.engineMeta?.seaOrLakeTempC).toBeNull();
-        expect(inlandBundle.hybrid.engineMeta?.waterBodyLabelTr).toBeNull();
-        expect(inlandBundle.hybrid.engineMeta?.activeMicroclimateTags).not.toContain(
-          "MARMARA_SST_COUPLED"
-        );
-        expect(inlandBundle.snowAndLightning?.dekStatus15d).toBe("none");
-      }
+      // 3C. Bariyer arkası iç havza İnegöl'de %0.00 Marmara SST sızıntısı;
+      //     Uludağ (1850 m) Cryosphere v6.2 Karar 1A gereği Alpin Çift-Deniz DEK (MARMARA_SEA) taşır.
+      expect(
+        inegolBundle.provinceSummary?.activeWaterBodies,
+        "İnegöl (295 m) leaked activeWaterBodies"
+      ).toEqual([]);
+      const inegolAttrSerialized = JSON.stringify(inegolBundle.hybrid.attributions);
+      expect(inegolAttrSerialized, "İnegöl (295 m) attributions leaked Marmara").not.toContain(
+        "Marmara"
+      );
+      expect(inegolAttrSerialized, "İnegöl (295 m) attributions leaked SST").not.toContain("SST");
+      expect(inegolBundle.hybrid.engineMeta?.marmaraSstC).toBeNull();
+      expect(inegolBundle.hybrid.engineMeta?.seaOrLakeTempC).toBeNull();
+      expect(inegolBundle.hybrid.engineMeta?.waterBodyLabelTr).toBeNull();
+      expect(inegolBundle.hybrid.engineMeta?.activeMicroclimateTags).not.toContain(
+        "MARMARA_SST_COUPLED"
+      );
+      expect(inegolBundle.snowAndLightning?.dekStatus15d).toBe("none");
+
+      expect(uludagBundle.provinceSummary?.activeWaterBodies[0]?.id).toBe("MARMARA_BURSA_COAST");
+      expect(uludagBundle.hybrid.engineVersion).toContain("Sinoptik+Orografik");
+      expect(uludagBundle.hybrid.engineVersion).not.toContain("17472s");
 
       // Kıyı/Ova kontrolü: Mudanya, Çekirge ve Bursa Merkez'de Marmara SST meşru olarak aktiftir
       for (const marineBundle of [mudanyaBundle, cekirgeBundle, bursaBundle]) {
@@ -1498,7 +1498,10 @@ describe("RED-01 (Dalga 6A) — Kanonik `bursa-tr` Altın Sıfır-Sapma vs 19 Bu
       }
 
       // 3E. `resolveBursaDistrictProfile` doğrulaması: İç/Dış halka ve su kütlesi sözleşmeleri
-      expect(resolveBursaDistrictProfile("bursa-uludag-tr").waterBodies).toEqual([]);
+      //     (Uludağ 1850 m: Cryosphere v6.2 Karar 1A Alpin Çift-Deniz DEK; İnegöl/Keles strictly [])
+      expect(resolveBursaDistrictProfile("bursa-uludag-tr").waterBodies).toEqual([
+        "MARMARA_SEA"
+      ]);
       expect(resolveBursaDistrictProfile("tr-16-inegol").waterBodies).toEqual([]);
       expect(resolveBursaDistrictProfile("tr-16-keles").waterBodies).toEqual([]);
       expect(resolveBursaDistrictProfile("tr-16-mudanya").waterBodies).toEqual([

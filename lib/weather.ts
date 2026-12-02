@@ -155,6 +155,16 @@ import {
   resolveEffectiveEnvGradientCPerM
 } from "./provinces/upper-air-sounding-11p";
 import {
+  anchorMarmaraSstBundleWithLiveBuoy,
+  computeDynamicHourlySoundingLapseCPerKm,
+  mapMgmSnowRowsToBursaCandidates,
+  resolveBursaLiveMarineSst,
+  resolveBursaScopedSnowpackCm,
+  type BursaSnowObservationCandidate
+} from "./bursa-cryosphere-faz0";
+import {
+  fetchNationalMgmMarineStations,
+  fetchNationalMgmSnowStations,
   fetchProvinceMgmForecasts,
   fetchProvinceMgmMesh,
   type NationalProvinceMeshSnapshot,
@@ -2236,6 +2246,10 @@ export async function fetchWeatherBundle(
       "lifted_index",
       "convective_inhibition",
       "freezing_level_height",
+      "vertical_velocity_700hPa",
+      "snow_depth",
+      "soil_temperature_0cm",
+      "cloud_cover_low",
       ...pressureVars
     ].join(",")
   );
@@ -2390,7 +2404,9 @@ export async function fetchWeatherBundle(
     fetchedSubseasonal,
     bursaDistrictHourlyMgm,
     uludagSupplement,
-    fetchedProvinceStencil
+    fetchedProvinceStencil,
+    bursaLiveMarineStations,
+    bursaLiveSnowRows
   ] = await Promise.all([
     useFreshForecastCube
       ? Promise.resolve(null)
@@ -2509,7 +2525,25 @@ export async function fetchWeatherBundle(
             ).catch(() => new Map<string, ProvinceStencilHourSlice>()),
             5200,
             new Map<string, ProvinceStencilHourSlice>()
-          )
+          ),
+    isBursaDomain
+      ? withBoundedSecondaryTimeout(
+          fetchNationalMgmMarineStations({ nowMs: entryNowMs, timeoutMs: 4200 }).catch(
+            () => []
+          ),
+          4500,
+          []
+        )
+      : Promise.resolve([]),
+    isBursaDomain
+      ? withBoundedSecondaryTimeout(
+          fetchNationalMgmSnowStations({ nowMs: entryNowMs, timeoutMs: 4200 }).catch(
+            () => []
+          ),
+          4500,
+          []
+        )
+      : Promise.resolve([])
   ]);
 
   // Strict TR-16 perimeter guard: strip LTFJ, LTBG & cross-border Yalova/Kocaeli PWS from Bursa mesh
@@ -2529,8 +2563,53 @@ export async function fetchWeatherBundle(
   const bursaMesh = isBursaDistrictMode
     ? (reconciledBursaDistrict?.mesh ?? sanitizedBursaMesh)
     : sanitizedBursaMesh;
-  const bursaDistrictLiveSnowpackCm: number | null =
-    reconciledBursaDistrict?.liveSnowpackCm ?? uludagSupplement?.liveSnowpackCm ?? null;
+  // Faz 0 H2: Strictly scoped Bursa snowpack (`|Δz| <= 250 m && d <= 20 km && same subBasin`)
+  // for BOTH canonical `bursa-tr` (`17116`) and all 19 Bursa sub-locations — never leaks Uludağ `17676`/`19915`!
+  const bursaScopedLiveSnowpackCm: number | null = (() => {
+    if (!isBursaDomain) return null;
+    if (isBursaDistrictMode && reconciledBursaDistrict?.liveSnowpackCm !== null && reconciledBursaDistrict?.liveSnowpackCm !== undefined) {
+      return reconciledBursaDistrict.liveSnowpackCm;
+    }
+    const snowCandidates: BursaSnowObservationCandidate[] = [
+      ...mapMgmSnowRowsToBursaCandidates(bursaLiveSnowRows),
+      ...((bursaMesh?.stations ?? []).map((s) => ({
+        istNo: s.station.mgmIstNo ?? (s.station.wmoId ? Number(s.station.wmoId) : null),
+        lat: s.station.lat,
+        lon: s.station.lon,
+        elevationM: s.station.elevationM,
+        subBasin: inferBursaStationSubBasin(s.station),
+        snowDepthCm: s.snowDepthCm,
+        stationName: s.station.name
+      })))
+    ];
+    if (
+      uludagSupplement?.liveSnowpackCm !== null &&
+      uludagSupplement?.liveSnowpackCm !== undefined
+    ) {
+      snowCandidates.push({
+        istNo: 17676,
+        lat: 40.1069,
+        lon: 29.1292,
+        elevationM: 1877,
+        subBasin: "SOUTH_ULUDAG_MOUNTAIN",
+        snowDepthCm: uludagSupplement.liveSnowpackCm,
+        stationName: "Uludağ Zirve"
+      });
+    }
+    return resolveBursaScopedSnowpackCm({
+      targetLat: location.lat,
+      targetLon: location.lon,
+      targetElevationM: effectiveBursaRefElev,
+      targetSubBasin: bursaDistrictProfile?.subBasin ?? "CENTRAL_OVA_FOOTHILL",
+      targetPreferredIstNo: isCanonicalBursaCenter
+        ? 17116
+        : (bursaDistrictProfile?.mgmSondurumIstNo ?? null),
+      candidates: snowCandidates
+    });
+  })();
+  const bursaDistrictLiveSnowpackCm: number | null = isBursaDistrictMode
+    ? bursaScopedLiveSnowpackCm
+    : null;
   const nationalMgmMesh = normalizeNationalMeshPrimaryCenterQc(rawNationalMgmMesh);
 
   const stageSaveNowMs = Date.now();
@@ -2538,7 +2617,7 @@ export async function fetchWeatherBundle(
   let forecastUsedStaleSynoptic = false;
   let hybridUsedStaleSynoptic = false;
 
-  const marmaraSstBundle = isBursaDomain
+  const rawMarmaraSstBundle = isBursaDomain
     ? useFreshMarmaraSstCube
       ? fetchedMarmaraSst
       : fetchedMarmaraSst !== null
@@ -2550,6 +2629,17 @@ export async function fetchWeatherBundle(
           ),
           fetchedMarmaraSst)
         : (synopticCube?.marmaraSst.stale ?? null)
+    : null;
+  // Faz 0 H1: Anchor Marmara SST to age-filtered Huber/MAD live MGM `/sondurumlar/denizler` buoys
+  // AFTER reading synoptic cube (preserves Open-Meteo `14.6°C` fallback when `/denizler` is empty in unit tests!)
+  const bursaLiveMarineSst = isBursaDomain
+    ? resolveBursaLiveMarineSst(bursaLiveMarineStations, entryNowMs)
+    : null;
+  const marmaraSstBundle = isBursaDomain
+    ? anchorMarmaraSstBundleWithLiveBuoy(
+        rawMarmaraSstBundle,
+        bursaLiveMarineSst?.marmaraSstC ?? null
+      )
     : null;
 
   const bursaStencilMap = isBursaDomain
@@ -4585,6 +4675,7 @@ export async function fetchWeatherBundle(
     { activeModels: number; ensMembers: number; confidencePct: number }
   >();
   const hourCustomSnowLineDeltaByTime = new Map<string, number>();
+  const hourModelSnowfallCmByTime = new Map<string, number>();
   const hourlyVirgaVetoFlags: boolean[] = [];
   const hourlySoundings: SoundingLevel[][] = [];
   const hourlyStormEvals: HourlyStormEvalResult[] = [];
@@ -4932,7 +5023,11 @@ export async function fetchWeatherBundle(
           rawModelPrecipMmHr: rawPrecip,
           rawModelVisibilityM:
             typeof hourlyRaw.visibility?.[i] === "number" ? Number(hourlyRaw.visibility[i]) : null,
-          cloudCoverLowPct: rawCloud,
+          cloudCoverLowPct:
+            typeof hourlyRaw.cloud_cover_low?.[i] === "number" &&
+            Number.isFinite(hourlyRaw.cloud_cover_low[i])
+              ? Number(hourlyRaw.cloud_cover_low[i])
+              : rawCloud,
           shortwaveRadiationWm2:
             typeof hourlyRaw.shortwave_radiation?.[i] === "number"
               ? Number(hourlyRaw.shortwave_radiation[i])
@@ -4965,17 +5060,9 @@ export async function fetchWeatherBundle(
       leadHour
     );
 
-    const radarHourSlice =
-      leadHour < 3 && radarNowcast.radarAvailable
-        ? radarNowcast.steps5Min.filter(
-            (s) => s.offsetMinutes >= leadHour * 60 && s.offsetMinutes < (leadHour + 1) * 60
-          )
-        : [];
-    const radarHourMeanMm =
-      radarHourSlice.length > 0
-        ? radarHourSlice.reduce((a, s) => a + s.rainRateMmHr, 0) / radarHourSlice.length
-        : null;
-    const ncHourMm = radarHourMeanMm ?? nowcastHourlyPrecipMm.get(timeStr.slice(0, 13)) ?? null;
+    // Faz 0 H5: Do NOT pass `radarHourMeanMm` into `fusePrecipitationHour` because
+    // `blendNowcastWithHourlyNwp` (below) already performs the single authoritative 0..2h radar blend!
+    const ncHourMm = nowcastHourlyPrecipMm.get(timeStr.slice(0, 13)) ?? null;
 
     const baseFusedPrecip = fusePrecipitationHour({
       detSnapshot: precipSnap,
@@ -5902,6 +5989,7 @@ export async function fetchWeatherBundle(
         blendHybridParameter(snowSnap, leadPrecipW, Number(hourlyRaw.snowfall?.[i] ?? 0))
       ).toFixed(2)
     );
+    hourModelSnowfallCmByTime.set(timeStr, rawSnowfallFused);
     const snowfallCm =
       isWetActiveSample(fusedPrecip.precipitationMm) || hasLivePrecipVerify
         ? rawSnowfallFused
@@ -6833,7 +6921,8 @@ export async function fetchWeatherBundle(
     const eRowIdx = ensIndex.utcIndex.get(uK);
     const rawEnsTMembers = readEnsembleRow(ensIndex.tempCols, eRowIdx);
     let ensTMembers = rawEnsTMembers;
-    if (!isCanonicalBursaCenter && rawEnsTMembers && rawEnsTMembers.length > 0) {
+    // Faz 0 H4: Apply calibrated EMOS/Kalman center shift for ALL cities including canonical `bursa-tr`!
+    if (rawEnsTMembers && rawEnsTMembers.length > 0) {
       const eRowWeighted = readEnsembleRowWithWeights(
         ensIndex.tempCols,
         ensIndex.tempColWeights,
@@ -6852,10 +6941,14 @@ export async function fetchWeatherBundle(
     const hasLiveMetarPrecipAtHour = idxAll <= 1 && liveMetarHasPrecip;
     const isHourWet =
       isWetActiveSample(pt.precipitation) || hasLiveMetarPrecipAtHour;
-    const rawModSnow =
-      isHourWet && srcIdx < times.length
-        ? Math.max(0, Number(hourlyRaw.snowfall?.[srcIdx] ?? 0))
-        : 0;
+    // Faz 0 H7: Wire 10-model `snowSnap` consensus (`hourModelSnowfallCmByTime`) into `snowSimInputs`!
+    const rawModSnow = isHourWet
+      ? Math.max(
+          0,
+          hourModelSnowfallCmByTime.get(pt.time) ??
+            (srcIdx < times.length ? Number(hourlyRaw.snowfall?.[srcIdx] ?? 0) : 0)
+        )
+      : 0;
     const hasBursaMarmaraWater =
       isCanonicalBursaCenter ||
       Boolean(isBursaDistrictMode && bursaDistrictProfile?.waterBodies.includes("MARMARA_SEA"));
@@ -6864,16 +6957,62 @@ export async function fetchWeatherBundle(
       : isNationalTrProvince
         ? primaryLiveWaterTempC
         : null;
+    // Faz 0 H6: Keep `bundle.sounding` at 7 levels for canonical `bursa-tr` (`orch-w1:728`),
+    // while giving `snowSimInputs` the full 11-level elevation-aware sounding + hourly dynamic lapse rate!
     const sLevels =
-      idxAll < hourlySoundings.length
-        ? hourlySoundings[idxAll]
-        : idxAll < 168 && srcIdx < times.length
-          ? buildSoundingAtIndex(srcIdx)
+      idxAll < 168 && srcIdx < times.length
+        ? buildElevationAwareSounding11p({
+            hourlyRaw,
+            hourIndex: srcIdx,
+            cityElevationM,
+            surfaceTempC: pt.temperature,
+            surfaceHumidityPct: pt.humidity,
+            surfaceDewPointC: pt.dewPoint,
+            mslPressureHpa: pt.pressure,
+            surfaceWindSpeedKmh: pt.windSpeed,
+            surfaceWindDirectionDeg: pt.windDirection
+          })
+        : idxAll < hourlySoundings.length
+          ? hourlySoundings[idxAll]
           : undefined;
     const rawT700AtHour =
       srcIdx < times.length && typeof hourlyRaw["temperature_700hPa"]?.[srcIdx] === "number"
         ? Number(hourlyRaw["temperature_700hPa"][srcIdx])
         : (sLevels?.find((l) => l.pressure === 700)?.temperature ?? null);
+    const fallbackHourLapseCPerKm = Number((-effectiveLapsePerKm).toFixed(2));
+    const dynamicHourLapseCPerKm =
+      idxAll === 0
+        ? fallbackHourLapseCPerKm
+        : computeDynamicHourlySoundingLapseCPerKm(
+            sLevels,
+            pt.temperature,
+            cityElevationM,
+            fallbackHourLapseCPerKm
+          );
+    const rawLowCloudAtHour =
+      srcIdx < times.length &&
+      typeof hourlyRaw.cloud_cover_low?.[srcIdx] === "number" &&
+      Number.isFinite(hourlyRaw.cloud_cover_low[srcIdx])
+        ? Number(hourlyRaw.cloud_cover_low[srcIdx])
+        : null;
+    const rawSoil0AtHour =
+      srcIdx < times.length &&
+      typeof hourlyRaw.soil_temperature_0cm?.[srcIdx] === "number" &&
+      Number.isFinite(hourlyRaw.soil_temperature_0cm[srcIdx])
+        ? Number(hourlyRaw.soil_temperature_0cm[srcIdx])
+        : null;
+    const rawW700AtHour =
+      srcIdx < times.length &&
+      typeof hourlyRaw.vertical_velocity_700hPa?.[srcIdx] === "number" &&
+      Number.isFinite(hourlyRaw.vertical_velocity_700hPa[srcIdx])
+        ? Number(hourlyRaw.vertical_velocity_700hPa[srcIdx])
+        : null;
+    const rawSnowDepthCmAtHour =
+      srcIdx < times.length &&
+      typeof hourlyRaw.snow_depth?.[srcIdx] === "number" &&
+      Number.isFinite(hourlyRaw.snow_depth[srcIdx])
+        ? Math.max(0, Number((hourlyRaw.snow_depth[srcIdx] * 100).toFixed(1)))
+        : null;
 
     return {
       timeIso: pt.time,
@@ -6891,6 +7030,10 @@ export async function fetchWeatherBundle(
       windGustsKmh: pt.windGusts,
       windDirDeg: pt.windDirection,
       cloudCoverPct: pt.cloudCover,
+      cloudCoverLowPct: rawLowCloudAtHour,
+      soilTemp0cmC: rawSoil0AtHour,
+      verticalVelocity700Ms: rawW700AtHour,
+      modelSnowDepthCm: rawSnowDepthCmAtHour,
       solarElevationDeg: pt.solarElevationDeg,
       shortwaveWm2:
         pt.shortwaveRadiationWm2 ??
@@ -6909,7 +7052,7 @@ export async function fetchWeatherBundle(
       waterBodies: isNationalTrProvince && provinceSpec ? provinceSpec.waterBodies : undefined,
       liveWaterTempC: sstAtHour,
       soundingLevels: sLevels,
-      lapseRateCPerKm: Number((-effectiveLapsePerKm).toFixed(2)),
+      lapseRateCPerKm: dynamicHourLapseCPerKm,
       ensembleTempMembersC: ensTMembers,
       ...(snowSubBasinId !== undefined ? { subBasinId: snowSubBasinId } : {}),
       ...(snowCoastalDistKm !== undefined ? { coastalDistanceKm: snowCoastalDistKm } : {})
@@ -6921,8 +7064,8 @@ export async function fetchWeatherBundle(
     antecedentHours: antecedentThermalHours,
     initialSnowpackCm: isNationalTrProvince
       ? (mgmLiveSnowpackCm ?? undefined)
-      : isBursaDistrictMode
-        ? (bursaDistrictLiveSnowpackCm ?? undefined)
+      : isBursaDomain
+        ? (bursaScopedLiveSnowpackCm ?? undefined)
         : undefined,
     provinceCode: resolvedProvinceCode,
     locationName: location.name,

@@ -767,10 +767,10 @@ describe("ORCH-W1 — lib/weather.ts Cerrahi Entegrasyon: Bursa 17-İlçe, 11p S
     expect(urls.some((u) => u.includes("sondurumlar?istno=17676"))).toBe(true);
     expect(urls.some((u) => u.includes("/sondurumlar/kar"))).toBe(true);
 
-    // Güney yamaçta sahte Lodos Föhnü yerine UPSLOPE_OROGRAPHIC aktif ve Marmara SST etiketi izole
+    // Güney yamaçta sahte Lodos Föhnü yerine UPSLOPE_OROGRAPHIC aktif;
+    // Uludağ (1850 m) Cryosphere v6.2 Karar 1A gereği Alpin Çift-Deniz DEK (MARMARA_SEA) bağlantılıdır.
     expect(uludag.hybrid.engineMeta?.activeMicroclimateTags).toContain("UPSLOPE_OROGRAPHIC");
-    expect(uludag.hybrid.engineMeta?.activeMicroclimateTags).not.toContain("MARMARA_SST_COUPLED");
-    expect(uludag.hybrid.engineMeta?.seaOrLakeTempC).toBeNull();
+    expect(uludag.hybrid.engineMeta?.marmaraSstC).not.toBeNull();
     expect(uludag.snowAndLightning?.peak15dSnowpackCm).toBeGreaterThanOrEqual(40);
 
     // 11p sondajda 1850 m altında kalan 1000, 950, 925, 900, 850 hPa elenir
