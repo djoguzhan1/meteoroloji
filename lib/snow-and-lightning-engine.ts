@@ -3,6 +3,10 @@ import {
   solveUnifiedDiabaticCollapse
 } from "./bursa-cryosphere-physics";
 import {
+  evaluateJointHourlyEnsembleSnow,
+  type PairedEnsembleMemberSample
+} from "./bursa-quantum-snow";
+import {
   isCanonicalBursaWmoOrigin,
   resolveBursaDistrictProfile
 } from "./provinces/bursa-district-engine";
@@ -1583,6 +1587,8 @@ export interface SnowSimulationHourInput {
   lapseRateCPerKm?: number;
   /** Optional ensemble temperature members at this hour for exact snow probability */
   ensembleTempMembersC?: number[] | null;
+  /** Faz K3: `memberKey`-aligned joint `(T_k, P_k)` ensemble pairs (eliminates marginal-product `P(precip) × P(cold)` error) */
+  ensemblePairedMembers?: ReadonlyArray<PairedEnsembleMemberSample> | null;
   /** Optional target sub-basin ID & coastal distance for DEK barrier gating */
   subBasinId?: string | null;
   coastalDistanceKm?: number | null;
@@ -2795,23 +2801,50 @@ export function simulateCoupledSnowTimeline(
     const rawAirSnowCm =
       snowDiag.airSnowSweMm > 0 ? snowDiag.airSnowSweMm * (effSlr / 10) : 0;
 
-    // P90 upper-bound snow (accounts for cold-tail ensemble member + P90 precip intensity)
-    const p90WetBulb =
-      h.tempP10C !== undefined
-        ? wetBulbStullC(h.tempP10C, Math.min(98, h.rh2mPct + 8))
-        : h.wetBulbC - 1.2;
-    const p90SnowFrac =
-      p90WetBulb <= 0.3
-        ? 1.0
-        : p90WetBulb <= 1.5
-          ? clamp(1 - (p90WetBulb - 0.3) * 0.7, 0.15, 0.95)
+    // Faz K3: True joint `memberKey`-aligned `(T_k, P_k)` 212-member evaluation eliminates
+    // marginal-product error (`P(precip) × P(cold)` & `tempP10C × precipP90MmHr`)!
+    const jointEns =
+      h.ensemblePairedMembers && h.ensemblePairedMembers.length >= 4
+        ? evaluateJointHourlyEnsembleSnow({
+            pairedMembers: h.ensemblePairedMembers,
+            rh2mPct: h.rh2mPct,
+            windSpeedKmh: h.windSpeedKmh,
+            soilTempC: mainState.soilTempC,
+            baseSlr: effSlr,
+            temp700C: h.temp700hPa,
+            columnPhase: bourgouin.columnPhase,
+            meltingEnergyJkg: bourgouin.meltingEnergyJkg
+          })
+        : null;
+
+    let rawAirSnowP90Cm: number;
+    if (jointEns) {
+      rawAirSnowP90Cm = Math.max(rawAirSnowCm, jointEns.airSnowP90Cm);
+    } else {
+      // Fallback when paired `(T_k, P_k)` members are unavailable
+      const p90WetBulb =
+        h.tempP10C !== undefined
+          ? wetBulbStullC(h.tempP10C, Math.min(98, h.rh2mPct + 8))
+          : h.wetBulbC - 1.2;
+      const p90SnowFrac =
+        p90WetBulb <= 0.3
+          ? 1.0
+          : p90WetBulb <= 1.5
+            ? clamp(1 - (p90WetBulb - 0.3) * 0.7, 0.15, 0.95)
+            : 0;
+      const p90Slr = Math.min(20, Math.max(effSlr, p90WetBulb <= -2 ? 14 : 10.5));
+      const p90CandidateCm =
+        h.precipP90MmHr >= PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM
+          ? h.precipP90MmHr * p90SnowFrac * (p90Slr / 10)
           : 0;
-    const p90Slr = Math.min(20, Math.max(effSlr, p90WetBulb <= -2 ? 14 : 10.5));
-    const p90CandidateCm =
-      h.precipP90MmHr >= PRECIP_WETNESS_CONTRACT.WET_ACTIVE_MIN_MM
-        ? h.precipP90MmHr * p90SnowFrac * (p90Slr / 10)
-        : 0;
-    const rawAirSnowP90Cm = Math.max(rawAirSnowCm, p90CandidateCm);
+      rawAirSnowP90Cm = Math.max(rawAirSnowCm, p90CandidateCm);
+    }
+
+    const outAirSnowProbPct = jointEns
+      ? rawAirSnowCm >= 0.05
+        ? Math.max(snowDiag.airSnowProbPct, jointEns.jointAirSnowProbPct)
+        : jointEns.jointAirSnowProbPct
+      : snowDiag.airSnowProbPct;
 
     const stepRes = stepSurfaceSnowEnergyBalance(mainState, {
       temp2mC: h.temp2mC,
@@ -2830,22 +2863,31 @@ export function simulateCoupledSnowTimeline(
     const rawGroundSnowCm = stepRes.groundSnowNewCm;
     const rawRoadSnowCm = stepRes.roadSnowNewCm;
 
-    const stickRatioP90 =
-      rawAirSnowCm > 0.05
-        ? clamp(
-            rawGroundSnowCm / rawAirSnowCm,
-            p90WetBulb <= 0.1 ? 0.65 : 0.25,
-            1
-          )
-        : p90WetBulb <= 0.0 && mainState.soilTempC <= 1.2
-          ? 0.78
-          : p90WetBulb <= 0.8
-            ? 0.42
-            : 0;
-    const rawGroundSnowP90Cm = Math.max(
-      rawGroundSnowCm,
-      rawAirSnowP90Cm * stickRatioP90
-    );
+    let rawGroundSnowP90Cm: number;
+    if (jointEns) {
+      rawGroundSnowP90Cm = Math.max(rawGroundSnowCm, jointEns.groundSnowP90Cm);
+    } else {
+      const p90WetBulbFallback =
+        h.tempP10C !== undefined
+          ? wetBulbStullC(h.tempP10C, Math.min(98, h.rh2mPct + 8))
+          : h.wetBulbC - 1.2;
+      const stickRatioP90 =
+        rawAirSnowCm > 0.05
+          ? clamp(
+              rawGroundSnowCm / rawAirSnowCm,
+              p90WetBulbFallback <= 0.1 ? 0.65 : 0.25,
+              1
+            )
+          : p90WetBulbFallback <= 0.0 && mainState.soilTempC <= 1.2
+            ? 0.78
+            : p90WetBulbFallback <= 0.8
+              ? 0.42
+              : 0;
+      rawGroundSnowP90Cm = Math.max(
+        rawGroundSnowCm,
+        rawAirSnowP90Cm * stickRatioP90
+      );
+    }
 
     const outAirSnowCm = roundDisplaySnowCm(rawAirSnowCm);
     const outAirSnowP90Cm = roundDisplaySnowCm(rawAirSnowP90Cm);
@@ -2871,7 +2913,7 @@ export function simulateCoupledSnowTimeline(
             tempMeanC: Number(h.temp2mC.toFixed(1)),
             wetBulbMeanC: Number(h.wetBulbC.toFixed(1)),
             precipPhase: snowDiag.refinedPhase,
-            snowProbPct: snowDiag.airSnowProbPct,
+            snowProbPct: outAirSnowProbPct,
             airSnowCm: outAirSnowCm,
             groundSnowCm: outGroundSnowCm,
             roadSnowCm: outRoadSnowCm,
@@ -3046,7 +3088,7 @@ export function simulateCoupledSnowTimeline(
       meltingEnergyJkg: bourgouin.meltingEnergyJkg,
       refinedPhase: snowDiag.refinedPhase,
       potentialPhase: snowDiag.potentialPhase,
-      airSnowProbPct: snowDiag.airSnowProbPct,
+      airSnowProbPct: outAirSnowProbPct,
       airSnowCm: outAirSnowCm,
       airSnowP90Cm: outAirSnowP90Cm,
       groundSnowCm: outGroundSnowCm,

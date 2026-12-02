@@ -297,11 +297,10 @@ export async function fetchBursaMicrogrid2d(
       });
       if (!res.ok) {
         await logOpenMeteoUpstreamFailure(rawUrl, res);
-        if (res.status === 429 || res.status >= 500) {
+        if (res.status === 429) {
           tripOpenMeteoHostCircuit(
             rawUrl,
-            res.status,
-            parseOpenMeteoRetryAfterMs(res.headers.get("retry-after")) ?? undefined
+            parseOpenMeteoRetryAfterMs(res.headers.get("retry-after"))
           );
         }
         return null;

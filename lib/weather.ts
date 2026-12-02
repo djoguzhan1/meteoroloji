@@ -188,6 +188,11 @@ import {
 } from "./bursa-microgrid-2d";
 import { evaluateBursaDualSeaDekAndSeederFeeder } from "./bursa-cryosphere-physics";
 import {
+  buildMemberKeyPairedEnsembleColumns,
+  readPairedEnsembleRowAtHour,
+  type PairedEnsembleColumnSeries
+} from "./bursa-quantum-snow";
+import {
   fetchNationalMgmMarineStations,
   fetchNationalMgmSnowStations,
   fetchProvinceMgmForecasts,
@@ -1401,6 +1406,7 @@ type EnsembleIndex = {
   gustColWeights: number[];
   capeCols: Array<Array<number | null>>;
   capeColWeights: number[];
+  pairedTempPrecipMembers: PairedEnsembleColumnSeries[];
   memberCount: number;
 };
 
@@ -1438,6 +1444,7 @@ function buildEnsembleIndex(eJson: Record<string, unknown> | null): EnsembleInde
       gustColWeights,
       capeCols,
       capeColWeights,
+      pairedTempPrecipMembers: [],
       memberCount: 0
     };
   }
@@ -1460,6 +1467,11 @@ function buildEnsembleIndex(eJson: Record<string, unknown> | null): EnsembleInde
     }
   }
 
+  const pairedTempPrecipMembers = buildMemberKeyPairedEnsembleColumns(
+    hourly,
+    ensembleWeightForColumnKey
+  );
+
   return {
     utcIndex,
     tempCols,
@@ -1470,6 +1482,7 @@ function buildEnsembleIndex(eJson: Record<string, unknown> | null): EnsembleInde
     gustColWeights,
     capeCols,
     capeColWeights,
+    pairedTempPrecipMembers,
     memberCount: Math.max(tempCols.length, precipCols.length)
   };
 }
@@ -7134,6 +7147,7 @@ export async function fetchWeatherBundle(
     const eRowIdx = ensIndex.utcIndex.get(uK);
     const rawEnsTMembers = readEnsembleRow(ensIndex.tempCols, eRowIdx);
     let ensTMembers = rawEnsTMembers;
+    let appliedCalShiftC = 0;
     // Faz 0 H4: Apply calibrated EMOS/Kalman center shift for ALL cities including canonical `bursa-tr`!
     if (rawEnsTMembers && rawEnsTMembers.length > 0) {
       const eRowWeighted = readEnsembleRowWithWeights(
@@ -7147,10 +7161,17 @@ export async function fetchWeatherBundle(
       if (ensStats !== null) {
         const calShiftC = pt.temperature - ensStats.p50;
         if (Number.isFinite(calShiftC) && Math.abs(calShiftC) > 1e-6) {
+          appliedCalShiftC = calShiftC;
           ensTMembers = rawEnsTMembers.map((m) => Number((m + calShiftC).toFixed(2)));
         }
       }
     }
+    // Faz K3: `memberKey`-aligned joint `(T_k, P_k)` ensemble pairs calibrated with exact `appliedCalShiftC`
+    const ensPairedMembers = readPairedEnsembleRowAtHour(
+      ensIndex.pairedTempPrecipMembers,
+      eRowIdx,
+      appliedCalShiftC
+    );
     const hasLiveMetarPrecipAtHour = idxAll <= 1 && liveMetarHasPrecip;
     const isHourWet =
       isWetActiveSample(pt.precipitation) || hasLiveMetarPrecipAtHour;
@@ -7267,6 +7288,7 @@ export async function fetchWeatherBundle(
       soundingLevels: sLevels,
       lapseRateCPerKm: dynamicHourLapseCPerKm,
       ensembleTempMembersC: ensTMembers,
+      ensemblePairedMembers: ensPairedMembers,
       ...(snowSubBasinId !== undefined ? { subBasinId: snowSubBasinId } : {}),
       ...(snowCoastalDistKm !== undefined ? { coastalDistanceKm: snowCoastalDistKm } : {})
     };
