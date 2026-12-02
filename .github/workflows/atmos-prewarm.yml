@@ -1,0 +1,151 @@
+name: ATMOS v5 Staggered Prewarm & 81-Province MGM L4 Harvester
+
+on:
+  schedule:
+    # Her saat :10 UTC'de çalışır (:00 GitHub kuyruk yığılmasından kaçınır ve MGM saat başı gözlemlerini yakalar)
+    - cron: "10 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Çalışma modu (both | synoptic | mgm-l4)"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - synoptic
+          - mgm-l4
+      tier:
+        description: "Sinoptik hedef katmanı (TOP16 ücretsiz varsayılan | ALL_81 ticari anahtar)"
+        required: false
+        default: "TOP16"
+        type: choice
+        options:
+          - TOP16
+          - ALL_81
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atmos-prewarm
+  cancel-in-progress: false
+
+jobs:
+  prewarm:
+    name: Staggered Synoptic & MGM L4 Prewarm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ATMOS_PROD_URL: ${{ secrets.ATMOS_PROD_URL || vars.ATMOS_PROD_URL || 'https://atmos-meteoroloji.vercel.app' }}
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+      VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+      DEFAULT_WARM_TIER: ${{ vars.ATMOS_WARM_TIER || 'TOP16' }}
+      EVENT_NAME: ${{ github.event_name }}
+      INPUT_MODE: ${{ inputs.mode || 'both' }}
+      INPUT_TIER: ${{ inputs.tier || '' }}
+    steps:
+      - name: Run ATMOS v5 Prewarm Batches
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+
+          if [ -z "${CRON_SECRET:-}" ]; then
+            echo "::warning::CRON_SECRET tanımlı değil; ATMOS v5 ön-ısıtma adımı güvenli biçimde atlandı."
+            exit 0
+          fi
+
+          BASE_URL="${ATMOS_PROD_URL%/}"
+          UA="ATMOS-Prewarm-Cron/5.0"
+
+          CURL_HEADERS=(
+            -H "Authorization: Bearer ${CRON_SECRET}"
+            -H "Accept: application/json"
+            -H "User-Agent: ${UA}"
+          )
+          if [ -n "${VERCEL_AUTOMATION_BYPASS_SECRET:-}" ]; then
+            CURL_HEADERS+=(-H "x-vercel-protection-bypass: ${VERCEL_AUTOMATION_BYPASS_SECRET}")
+          fi
+
+          TIER="${INPUT_TIER:-${DEFAULT_WARM_TIER:-TOP16}}"
+          if [ "${TIER}" != "ALL_81" ]; then
+            TIER="TOP16"
+          fi
+
+          RUN_MGM_L4="0"
+          RUN_SYNOPTIC="0"
+
+          if [ "${EVENT_NAME}" = "schedule" ]; then
+            RUN_MGM_L4="1"
+            UTC_HOUR=$(date -u +%H)
+            if (( (10#${UTC_HOUR}) % 3 == 0 )); then
+              RUN_SYNOPTIC="1"
+            fi
+          else
+            case "${INPUT_MODE}" in
+              both)
+                RUN_MGM_L4="1"
+                RUN_SYNOPTIC="1"
+                ;;
+              mgm-l4)
+                RUN_MGM_L4="1"
+                ;;
+              synoptic)
+                RUN_SYNOPTIC="1"
+                ;;
+            esac
+          fi
+
+          echo "[ATMOS-PREWARM] event=${EVENT_NAME} tier=${TIER} runMgmL4=${RUN_MGM_L4} runSynoptic=${RUN_SYNOPTIC}"
+
+          call_warm_batch() {
+            local query="$1"
+            local label="$2"
+            local resp_file
+            resp_file=$(mktemp)
+
+            local http_code
+            http_code=$(curl -sS -o "${resp_file}" -w "%{http_code}" \
+              --max-time 65 \
+              "${CURL_HEADERS[@]}" \
+              "${BASE_URL}/api/internal/warm?${query}")
+
+            if [ "${http_code}" != "200" ]; then
+              echo "::error::[ATMOS-PREWARM] ${label} HTTP ${http_code} ile başarısız oldu."
+              head -c 400 "${resp_file}" || true
+              echo ""
+              rm -f "${resp_file}"
+              exit 1
+            fi
+
+            echo -n "[ATMOS-PREWARM] ${label} OK (HTTP 200) "
+            jq -c '{mode,batchIndex,processed,succeeded,failed,durationMs}' "${resp_file}" 2>/dev/null || echo ""
+            rm -f "${resp_file}"
+          }
+
+          # Track 2: 0-Kota 81-İl Saatlik MGM L4 Kalman Toplayıcı (3 batch x 27 il = 81 il)
+          if [ "${RUN_MGM_L4}" = "1" ]; then
+            for batch in 0 1 2; do
+              call_warm_batch "mode=mgm-l4&batch=${batch}&batchSize=27" "mgm-l4 batch=${batch}/2"
+              if [ "${batch}" -lt 2 ]; then
+                sleep 1
+              fi
+            done
+          fi
+
+          # Track 1: Kademeli Sinoptik Küp + L3 + 0-Kota /api/models Ön-Isıtıcı
+          if [ "${RUN_SYNOPTIC}" = "1" ]; then
+            if [ "${TIER}" = "ALL_81" ]; then
+              MAX_SYN_BATCH=21
+            else
+              MAX_SYN_BATCH=3
+            fi
+
+            for (( batch=0; batch<=MAX_SYN_BATCH; batch++ )); do
+              call_warm_batch "mode=synoptic&tier=${TIER}&batch=${batch}&batchSize=4&deriveModels=1" "synoptic(${TIER}) batch=${batch}/${MAX_SYN_BATCH}"
+              if [ "${batch}" -lt "${MAX_SYN_BATCH}" ]; then
+                sleep 3
+              fi
+            done
+          fi
