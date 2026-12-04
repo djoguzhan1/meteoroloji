@@ -167,6 +167,54 @@ function loadModelForecasts(cacheDir) {
   return byModel;
 }
 
+function loadWindForecasts(cacheDir) {
+  const byModel = new Map();
+  if (!fs.existsSync(cacheDir)) return byModel;
+  const files = fs
+    .readdirSync(cacheDir)
+    .filter((f) => f.startsWith("wind17116_") && f.endsWith(".json"));
+
+  for (const modelKey of MODEL_KEYS) {
+    const mMap = new Map();
+    const prefix = `wind17116_${modelKey}_`;
+    for (const f of files) {
+      if (!f.startsWith(prefix)) continue;
+      const json = JSON.parse(fs.readFileSync(path.join(cacheDir, f), "utf8"));
+      const h = json?.hourly;
+      if (!h || !Array.isArray(h.time)) continue;
+      const ws10Arr = h.wind_speed_10m_previous_day1 ?? h.wind_speed_10m;
+      const wd10Arr = h.wind_direction_10m_previous_day1 ?? h.wind_direction_10m;
+      const ws850Arr = h.wind_speed_850hPa;
+      const wd850Arr = h.wind_direction_850hPa;
+      for (let i = 0; i < h.time.length; i++) {
+        const k = String(h.time[i]).slice(0, 16);
+        const ws10 = typeof ws10Arr?.[i] === "number" && Number.isFinite(ws10Arr[i]) ? ws10Arr[i] : null;
+        const wd10 = typeof wd10Arr?.[i] === "number" && Number.isFinite(wd10Arr[i]) ? wd10Arr[i] : null;
+        const ws850 = typeof ws850Arr?.[i] === "number" && Number.isFinite(ws850Arr[i]) ? ws850Arr[i] : null;
+        const wd850 = typeof wd850Arr?.[i] === "number" && Number.isFinite(wd850Arr[i]) ? wd850Arr[i] : null;
+        if (ws10 !== null || wd10 !== null || ws850 !== null || wd850 !== null) {
+          mMap.set(k, { ws10, wd10, ws850, wd850 });
+        }
+      }
+    }
+    if (mMap.size > 0) byModel.set(modelKey, mMap);
+  }
+  return byModel;
+}
+
+function circularDiffDeg(a, b) {
+  const d = Math.abs(a - b) % 360;
+  return d > 180 ? 360 - d : d;
+}
+
+function isDekCorridor(deg) {
+  return deg !== null && (deg >= 315 || deg <= 45);
+}
+
+function isEneVetoCorridor(deg) {
+  return deg !== null && deg > 45 && deg <= 135;
+}
+
 function computePrecipMetrics(pairs, wetThr = 0.2) {
   let n = 0;
   let absErr = 0;
@@ -230,6 +278,7 @@ function runKatmanA(prod) {
     path.join(CACHE_DIR, "meteostat_LTBR0_2026.csv")
   ]);
   const modelForecasts = loadModelForecasts(CACHE_DIR);
+  const windForecasts = loadWindForecasts(CACHE_DIR);
 
   const perModelAll = Object.fromEntries(MODEL_KEYS.map((k) => [k, []]));
   const perModelCold = Object.fromEntries(MODEL_KEYS.map((k) => [k, []]));
@@ -239,6 +288,24 @@ function runKatmanA(prod) {
   const cryoModHeavy = [];
   const cryoCold8 = [];
   const cryoFreeze = [];
+  const coldDekQpfPairs = [];
+  let coldDekPhaseTotal = 0;
+  let coldDekPhaseCorrect = 0;
+  let coldDekPhaseBrierSum = 0;
+  let wsN = 0;
+  let wsAbsErr = 0;
+  let wsSqErr = 0;
+  let wsBiasSum = 0;
+  let wsObsSum = 0;
+  let wsPredSum = 0;
+  let wdN = 0;
+  let wdAbsErr = 0;
+  let dekHits = 0;
+  let dekMisses = 0;
+  let dekFalseAlarms = 0;
+  let eneObsTotal = 0;
+  let eneVetoCorrect = 0;
+  let eneFalseDekCount = 0;
   let phaseTotal = 0;
   let phaseCorrect = 0;
   let phaseBrierSum = 0;
@@ -394,6 +461,63 @@ function runKatmanA(prod) {
       phaseTotal++;
       phaseBrierSum += Math.pow(probSnow - yObs, 2);
       if ((probSnow >= 0.5 ? 1 : 0) === yObs) phaseCorrect++;
+      if (obs.tempC !== null && obs.tempC <= 8.0 && isDekCorridor(obs.windDirDeg)) {
+        coldDekPhaseTotal++;
+        coldDekPhaseBrierSum += Math.pow(probSnow - yObs, 2);
+        if ((probSnow >= 0.5 ? 1 : 0) === yObs) coldDekPhaseCorrect++;
+      }
+    }
+
+    // Wind & DEK-corridor verification
+    let ws10Sum = 0;
+    let ws10W = 0;
+    let wdSinSum = 0;
+    let wdCosSum = 0;
+    let wdW = 0;
+    for (const mk of MODEL_KEYS) {
+      const wRow = windForecasts.get(mk)?.get(utcKey);
+      if (!wRow) continue;
+      const w = MODEL_WEIGHTS[mk];
+      if (wRow.ws10 !== null) {
+        ws10Sum += w * wRow.ws10;
+        ws10W += w;
+      }
+      if (wRow.wd10 !== null) {
+        const rad = (wRow.wd10 * Math.PI) / 180;
+        wdSinSum += w * Math.sin(rad);
+        wdCosSum += w * Math.cos(rad);
+        wdW += w;
+      }
+    }
+    const predWs10 = ws10W > 0 ? ws10Sum / ws10W : null;
+    const predWd10 = wdW > 0 ? ((Math.atan2(wdSinSum, wdCosSum) * 180) / Math.PI + 360) % 360 : null;
+
+    if (obs.windSpeedKmh !== null && predWs10 !== null) {
+      wsN++;
+      const err = predWs10 - obs.windSpeedKmh;
+      wsAbsErr += Math.abs(err);
+      wsSqErr += err * err;
+      wsBiasSum += err;
+      wsObsSum += obs.windSpeedKmh;
+      wsPredSum += predWs10;
+    }
+    if (obs.windDirDeg !== null && predWd10 !== null) {
+      wdN++;
+      wdAbsErr += circularDiffDeg(predWd10, obs.windDirDeg);
+      const obsDek = isDekCorridor(obs.windDirDeg);
+      const predDek = isDekCorridor(predWd10);
+      if (obsDek && predDek) dekHits++;
+      else if (obsDek && !predDek) dekMisses++;
+      else if (!obsDek && predDek) dekFalseAlarms++;
+
+      if (isEneVetoCorridor(obs.windDirDeg)) {
+        eneObsTotal++;
+        if (!predDek) eneVetoCorrect++;
+        else eneFalseDekCount++;
+      }
+    }
+    if (obs.tempC !== null && obs.tempC <= 8.0 && isDekCorridor(obs.windDirDeg)) {
+      coldDekQpfPairs.push(pair);
     }
   }
 
@@ -503,6 +627,36 @@ function runKatmanA(prod) {
   const cryoModHeavyStats = computePrecipMetrics(cryoModHeavy);
   const cryoCold8Stats = computePrecipMetrics(cryoCold8);
   const cryoFreezeStats = computePrecipMetrics(cryoFreeze);
+  const coldDekQpfStats = computePrecipMetrics(coldDekQpfPairs);
+  const windAndDekStats = {
+    windSpeedMatchedHours: wsN,
+    windSpeedMaeKmh: wsN > 0 ? Number((wsAbsErr / wsN).toFixed(3)) : null,
+    windSpeedRmseKmh: wsN > 0 ? Number(Math.sqrt(wsSqErr / wsN).toFixed(3)) : null,
+    windSpeedBiasKmh: wsN > 0 ? Number((wsBiasSum / wsN).toFixed(3)) : null,
+    windSpeedBiasRatio: wsObsSum > 0 ? Number((wsPredSum / wsObsSum).toFixed(3)) : null,
+    windDirMatchedHours: wdN,
+    windDirCircularMaeDeg: wdN > 0 ? Number((wdAbsErr / wdN).toFixed(2)) : null,
+    dekCorridor315to45: {
+      hits: dekHits,
+      misses: dekMisses,
+      falseAlarms: dekFalseAlarms,
+      pod: dekHits + dekMisses > 0 ? Number((dekHits / (dekHits + dekMisses)).toFixed(4)) : 0,
+      far: dekHits + dekFalseAlarms > 0 ? Number((dekFalseAlarms / (dekHits + dekFalseAlarms)).toFixed(4)) : 0,
+      csi: dekHits + dekMisses + dekFalseAlarms > 0 ? Number((dekHits / (dekHits + dekMisses + dekFalseAlarms)).toFixed(4)) : 0
+    },
+    eneVeto45to135: {
+      obsEneHours: eneObsTotal,
+      vetoCorrectHours: eneVetoCorrect,
+      falseDekHours: eneFalseDekCount,
+      vetoAccuracyPct: eneObsTotal > 0 ? Number(((eneVetoCorrect / eneObsTotal) * 100).toFixed(2)) : 0
+    },
+    coldDekWindAlignedQpf: coldDekQpfStats,
+    coldDekWindAlignedPhase: {
+      matchedPhaseHours: coldDekPhaseTotal,
+      phaseAccuracyPct: coldDekPhaseTotal > 0 ? Number(((coldDekPhaseCorrect / coldDekPhaseTotal) * 100).toFixed(2)) : 0,
+      phaseBrierScore: coldDekPhaseTotal > 0 ? Number((coldDekPhaseBrierSum / coldDekPhaseTotal).toFixed(4)) : 0
+    }
+  };
   const phaseStats = {
     matchedPhaseHours: phaseTotal,
     phaseAccuracyPct: phaseTotal > 0 ? Number(((phaseCorrect / phaseTotal) * 100).toFixed(2)) : 0,
@@ -517,6 +671,7 @@ function runKatmanA(prod) {
     cold8C: cryoCold8Stats,
     cold: cryoFreezeStats,
     phase: phaseStats,
+    windAndDek: windAndDekStats,
     eneDekFalsePositiveGuard: {
       activeMechanism: eneCheck.activeMechanism,
       precipMultiplier: eneCheck.precipMultiplier,
@@ -809,6 +964,16 @@ async function main() {
     );
     console.log(
       `  17116+LTBR0 Phase    : N=${c.phase.matchedPhaseHours}h | Acc=${c.phase.phaseAccuracyPct}% | Brier=${c.phase.phaseBrierScore}`
+    );
+    const w = c.windAndDek;
+    console.log(
+      `[WIND & DEK] Speed(N=${w.windSpeedMatchedHours}h): MAE=${w.windSpeedMaeKmh} km/h, RMSE=${w.windSpeedRmseKmh} km/h, Bias=${w.windSpeedBiasKmh} km/h (${w.windSpeedBiasRatio}x) | Dir(N=${w.windDirMatchedHours}h): CircularMAE=${w.windDirCircularMaeDeg} deg`
+    );
+    console.log(
+      `  DEK 315-45 Corridor  : CSI=${w.dekCorridor315to45.csi} (POD=${w.dekCorridor315to45.pod}, FAR=${w.dekCorridor315to45.far}) | ENE 45-135 Veto Acc=${w.eneVeto45to135.vetoAccuracyPct}% (${w.eneVeto45to135.vetoCorrectHours}/${w.eneVeto45to135.obsEneHours}, falseDEK=${w.eneVeto45to135.falseDekHours})`
+    );
+    console.log(
+      `  Cold DEK-Aligned     : QPF N=${w.coldDekWindAlignedQpf.n}h (Wet=${w.coldDekWindAlignedQpf.wetN}h) MAE=${w.coldDekWindAlignedQpf.mae} CSI=${w.coldDekWindAlignedQpf.csi} | Phase N=${w.coldDekWindAlignedPhase.matchedPhaseHours}h Acc=${w.coldDekWindAlignedPhase.phaseAccuracyPct}% Brier=${w.coldDekWindAlignedPhase.phaseBrierScore}`
     );
     console.log(
       `[KATMAN B] 4 Historic Storms: 24h QPF MAE ${katmanB.summary.baseline24hQpfMaeMm} -> ${katmanB.summary.cryo24hQpfMaeMm} mm | SnowLine MAE ${katmanB.summary.baselineSnowLineMaeM} -> ${katmanB.summary.cryoSnowLineMaeM} m | Uludağ Depth MAE=${katmanB.summary.uludagDepthMaeCm} cm | Phase Brier=${katmanB.summary.phaseBrierScore}`

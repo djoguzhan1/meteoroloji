@@ -350,9 +350,10 @@ export function evaluateBursaDualSeaDekAndSeederFeeder(
   const normDir = Number.isFinite(input.wind850DirDeg)
     ? ((input.wind850DirDeg % 360) + 360) % 360
     : 0;
-  // Overland ENE/E/ESE trajectories (45°..135°) cross >160 km of Sakarya/Kocaeli/İznik landmass
-  // before reaching Bursa and cannot sustain sea-effect DEK convective bands.
-  const isOverlandEneSector = normDir >= 45 && normDir <= 135;
+  // Overland ENE/NE/E/ESE trajectories (25°..135° at 850 hPa, accounting for +22.4° Ekman
+  // veering over Bursa) cross >160 km of Sakarya/Kocaeli/İznik landmass before reaching Bursa
+  // and cannot sustain sea-effect DEK convective bands.
+  const isOverlandEneSector = normDir >= 25 && normDir <= 135;
   let dekTier: BursaDekIntensityTier = "none";
   let dekPrecipMultiplier = 1.0;
 
