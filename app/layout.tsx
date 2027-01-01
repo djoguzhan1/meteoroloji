@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import { Inter, JetBrains_Mono, Space_Grotesk } from "next/font/google";
 import { cookies, headers } from "next/headers";
 import "./globals.css";
-import { ATMOS_LOCATION_COOKIE } from "@/lib/location-url";
+import { ATMOS_LOCATION_COOKIE, parseLocationFromSearchParams } from "@/lib/location-url";
+import CoordinateWarning from "@/components/CoordinateWarning";
 import { resolveInitialServerLocation } from "@/lib/geocode-server";
 import {
   resolveProvinceCode,
@@ -13,6 +14,7 @@ import { fetchWeatherBundle } from "@/lib/weather";
 import type { GeoLocation } from "@/lib/weather-types";
 import { WeatherProvider } from "@/context/WeatherContext";
 import AppShell from "@/components/AppShell";
+import ServiceWorkerRegister from "@/components/ServiceWorkerRegister";
 
 const inter = Inter({
   subsets: ["latin", "latin-ext"],
@@ -114,13 +116,23 @@ function buildMetadataForLocation(location: GeoLocation): Metadata {
   };
 }
 
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "https://atmos-meteoroloji.vercel.app";
+
 export async function generateMetadata(): Promise<Metadata> {
   const { searchStr, cookieVal } = await readActiveRequestContext();
   const { location } = await resolveInitialServerLocation({
     searchStr,
     cookieVal
   });
-  return buildMetadataForLocation(location);
+  const base = buildMetadataForLocation(location);
+  // Canonical: rota yolu (query parametreleri hariç) — aynı içerikte tekrar URL'leri önlenir.
+  const pathname = (await headers()).get("x-atmos-pathname") ?? "/";
+  return {
+    ...base,
+    metadataBase: new URL(SITE_URL),
+    alternates: { canonical: pathname },
+    openGraph: { ...base.openGraph, url: pathname }
+  };
 }
 
 export const dynamic = "force-dynamic";
@@ -138,12 +150,23 @@ export default async function RootLayout({
     cookieVal
   });
 
+  const coordWarning =
+    /(^|[?&])(lat|lon)=/.test(searchStr ?? "") &&
+    parseLocationFromSearchParams(searchStr ?? "").kind !== "coords";
+
+  // Only the real app routes need the weather bundle. Unknown paths (404) render
+  // the root layout too, and serializing the bundle there shipped ~1 MB for nothing.
+  const pathname = (await headers()).get("x-atmos-pathname") ?? "/";
+  const APP_ROUTES = new Set(["/", "/world", "/dashboard", "/lab", "/play"]);
+
   let initialBundle = null;
   let initialError: string | null = null;
-  try {
-    initialBundle = await fetchWeatherBundle(initialLocation);
-  } catch {
-    initialError = "Meteoroloji veri servisine şu an ulaşılamıyor.";
+  if (APP_ROUTES.has(pathname)) {
+    try {
+      initialBundle = await fetchWeatherBundle(initialLocation);
+    } catch {
+      initialError = "Meteoroloji veri servisine şu an ulaşılamıyor.";
+    }
   }
 
   return (
@@ -152,11 +175,31 @@ export default async function RootLayout({
       className={`dark ${inter.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable}`}
     >
       <body className="min-h-screen bg-obsidian-950 text-ink-primary antialiased">
+        <a
+          href="#main"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-lg focus:bg-obsidian-900 focus:px-3 focus:py-2 focus:text-sm focus:text-ink-primary"
+        >
+          İçeriğe atla
+        </a>
         <WeatherProvider
           initialBundle={initialBundle}
           initialLocation={initialLocation}
           initialError={initialError}
         >
+          <script
+            type="application/ld+json"
+            dangerouslySetInnerHTML={{
+              __html: JSON.stringify({
+                "@context": "https://schema.org",
+                "@type": "WebSite",
+                name: "ATMOS",
+                url: SITE_URL,
+                inLanguage: "tr-TR"
+              }).replace(/</g, "\\u003c")
+            }}
+          />
+          {coordWarning ? <CoordinateWarning /> : null}
+          <ServiceWorkerRegister />
           <AppShell>{children}</AppShell>
         </WeatherProvider>
       </body>

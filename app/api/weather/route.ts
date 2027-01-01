@@ -12,6 +12,10 @@ import {
   flushAllPendingBursaCryoLedgersSync,
   flushPendingBursaCryoLedgersToCloud
 } from "@/lib/bursa-cryosphere-ledger";
+import {
+  flushAllPendingBursaRadarAdaptiveSync,
+  flushPendingBursaRadarAdaptiveToCloud
+} from "@/lib/bursa-radar-adaptive-store";
 import { flushPendingSynopticWritesToCloud } from "@/lib/synoptic-cube";
 import {
   resolveProvinceCode,
@@ -255,10 +259,12 @@ export async function GET(request: NextRequest) {
       flushAllPendingSnapshotsSync();
       flushAllPendingLedgersSync();
       flushAllPendingBursaCryoLedgersSync();
+      flushAllPendingBursaRadarAdaptiveSync();
       return Promise.allSettled([
         flushPendingSnapshotsToCloud(),
         flushPendingLedgersToCloud(),
         flushPendingBursaCryoLedgersToCloud(),
+        flushPendingBursaRadarAdaptiveToCloud(),
         flushPendingSynopticWritesToCloud()
       ]);
     };

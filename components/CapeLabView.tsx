@@ -1,8 +1,11 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { calibrationTierLabelTr } from "@/lib/labels-tr";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import dynamic from "next/dynamic";
 import {
+  ArrowLeft,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -10,6 +13,7 @@ import {
   Droplets,
   Layers,
   Mountain,
+  Radio,
   RefreshCw,
   ShieldCheck
 } from "lucide-react";
@@ -19,6 +23,10 @@ import {
   isClientCacheLocationCompatible
 } from "@/lib/client-forecast-cache";
 import { areLocationsEquivalent } from "@/lib/forecast-resilience";
+import {
+  buildLocationHref,
+  parseLocationFromSearchParams
+} from "@/lib/location-url";
 import type { CalibrationTier } from "@/lib/provinces/types";
 import { resolveActiveTemporalView } from "@/lib/temporal-view";
 import {
@@ -169,7 +177,150 @@ function resolveLabTierBadge(params: {
   return null;
 }
 
-export default function CapeLabView() {
+export interface CapeLabViewProps {
+  initialLabHour?: string | null;
+  initialLabSource?: string | null;
+  initialLabMass?: string | null;
+  initialLabLayer?: number | null;
+}
+
+export interface LabDeepLinkParams {
+  labHour: string | null;
+  labSource: string | null;
+  labMass: string | null;
+  labLayer: number | null;
+}
+
+function normalizeLabLayerValue(raw: number | string | null | undefined): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "string" && raw.trim() === "") return null;
+  const num = typeof raw === "number" ? raw : Number(raw.trim());
+  if (!Number.isFinite(num) || num < 100 || num > 1100) return null;
+  return Math.round(num);
+}
+
+export function parseLabDeepLinkSearch(search: string | URLSearchParams): LabDeepLinkParams {
+  const sp =
+    search instanceof URLSearchParams
+      ? search
+      : new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const rawHour = sp.get("labHour")?.trim() ?? "";
+  const rawSource = sp.get("labSource")?.trim().toLowerCase() ?? "";
+  const rawMass = sp.get("labMass")?.trim() ?? "";
+  return {
+    labHour: rawHour || null,
+    labSource: rawSource || null,
+    labMass: rawMass || null,
+    labLayer: normalizeLabLayerValue(sp.get("labLayer"))
+  };
+}
+
+const EXPLICIT_TZ_OFFSET_RE = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
+
+function normalizeExplicitOffsetIso(raw: string): string {
+  const m =
+    /^(.+[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)([+-])(\d{2})(?::?(\d{2}))?$/.exec(
+      raw
+    );
+  if (!m) return raw;
+  return `${m[1]}${m[2]}${m[3]}:${m[4] ?? "00"}`;
+}
+
+function parseIsoToUtcMs(
+  rawIso: string,
+  utcOffsetSeconds?: number | null
+): number {
+  const trimmed = rawIso.trim();
+  if (!trimmed) return Number.NaN;
+  if (EXPLICIT_TZ_OFFSET_RE.test(trimmed)) {
+    return Date.parse(normalizeExplicitOffsetIso(trimmed));
+  }
+  const m =
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2})(?::(\d{2})(?::(\d{2}))?)?$/.exec(
+      trimmed
+    );
+  if (!m) return Number.NaN;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = m[5] ? Number(m[5]) : 0;
+  const second = m[6] ? Number(m[6]) : 0;
+  const localAsUtcMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const offsetMs =
+    typeof utcOffsetSeconds === "number" && Number.isFinite(utcOffsetSeconds)
+      ? utcOffsetSeconds * 1000
+      : 0;
+  return localAsUtcMs - offsetMs;
+}
+
+export function resolveLabHourIndex(
+  hourly: ReadonlyArray<{ time: string }>,
+  targetIso?: string | null,
+  utcOffsetSeconds?: number | null
+): number {
+  if (!hourly.length || !targetIso) return 0;
+  const trimmed = targetIso.trim();
+  if (!trimmed) return 0;
+
+  const exactIdx = hourly.findIndex((h) => h.time.trim() === trimmed);
+  if (exactIdx !== -1) return exactIdx;
+
+  const targetHasOffset = EXPLICIT_TZ_OFFSET_RE.test(trimmed);
+
+  // Only run naive YYYY-MM-DDTHH prefix matching when BOTH targetIso and hourly[i].time lack explicit offset
+  if (!targetHasOffset) {
+    const minuteMatch = /T\d{2}:(\d{2})/.exec(trimmed);
+    const minuteVal = minuteMatch ? Number(minuteMatch[1]) : 0;
+    const prefix = trimmed.slice(0, 13);
+    if (prefix.length === 13 && minuteVal === 0) {
+      const prefixIdx = hourly.findIndex((h) => {
+        const ht = h.time.trim();
+        return !EXPLICIT_TZ_OFFSET_RE.test(ht) && ht.slice(0, 13) === prefix;
+      });
+      if (prefixIdx !== -1) return prefixIdx;
+    }
+  }
+
+  // Normalized UTC epoch ms comparison (never browser-local Date.parse for naive timestamps)
+  const targetMs = parseIsoToUtcMs(trimmed, utcOffsetSeconds);
+  if (Number.isFinite(targetMs)) {
+    let bestIdx = -1;
+    let bestDiff = Infinity;
+    for (let i = 0; i < hourly.length; i++) {
+      const hMs = parseIsoToUtcMs(hourly[i].time, utcOffsetSeconds);
+      if (!Number.isFinite(hMs)) continue;
+      const diff = Math.abs(hMs - targetMs);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx !== -1 && bestDiff <= 1_800_000) {
+      return bestIdx;
+    }
+  }
+
+  if (!targetHasOffset) {
+    const prefix = trimmed.slice(0, 13);
+    if (prefix.length === 13) {
+      const prefixIdx = hourly.findIndex((h) => {
+        const ht = h.time.trim();
+        return !EXPLICIT_TZ_OFFSET_RE.test(ht) && ht.slice(0, 13) === prefix;
+      });
+      if (prefixIdx !== -1) return prefixIdx;
+    }
+  }
+
+  return 0;
+}
+
+export default function CapeLabView({
+  initialLabHour = null,
+  initialLabSource = null,
+  initialLabMass = null,
+  initialLabLayer = null
+}: CapeLabViewProps = {}) {
   const { bundle: rawBundle, activeLocation, requestEpochId, unit } =
     useWeatherData();
   const { error, isStale, isOffline, loading, refreshWeather } =
@@ -260,24 +411,201 @@ export default function CapeLabView() {
     [activeLocation, resolvedProvinceCode, targetElevationM]
   );
 
-  const locIsolationKey = `${activeLocation.id}::${activeLocation.district ?? ""}::${resolvedProvinceCode ?? ""}`;
+  const targetCoordKey = `${activeLocation.id}::${activeLocation.district ?? ""}::${activeLocation.lat.toFixed(4)}_${activeLocation.lon.toFixed(4)}::${activeLocation.elevation ?? ""}`;
+  const activeCoordLat = activeLocation.lat;
+  const activeCoordLon = activeLocation.lon;
+  const activeCoordDistrict = activeLocation.district?.trim() ?? "";
+  const activeCoordName = activeLocation.name?.trim() ?? "";
+
+  const normalizedInitialDeepLink = useMemo<LabDeepLinkParams>(() => {
+    const labHour =
+      typeof initialLabHour === "string" && initialLabHour.trim().length > 0
+        ? initialLabHour.trim()
+        : null;
+    const labSource =
+      typeof initialLabSource === "string" && initialLabSource.trim().length > 0
+        ? initialLabSource.trim().toLowerCase()
+        : null;
+    const labMass =
+      typeof initialLabMass === "string" && initialLabMass.trim().length > 0
+        ? initialLabMass.trim()
+        : null;
+    const labLayer = normalizeLabLayerValue(initialLabLayer);
+    return { labHour, labSource, labMass, labLayer };
+  }, [initialLabHour, initialLabSource, initialLabMass, initialLabLayer]);
+
+  const initialDeepLinkSig = `${normalizedInitialDeepLink.labHour ?? ""}|${normalizedInitialDeepLink.labSource ?? ""}|${normalizedInitialDeepLink.labMass ?? ""}|${normalizedInitialDeepLink.labLayer ?? ""}`;
+  const hasInitialDeepLink = Boolean(
+    normalizedInitialDeepLink.labHour ||
+      normalizedInitialDeepLink.labSource ||
+      normalizedInitialDeepLink.labMass ||
+      normalizedInitialDeepLink.labLayer !== null
+  );
+
+  const [deepLinkState, setDeepLinkState] = useState<{
+    targetKey: string;
+    params: LabDeepLinkParams;
+  } | null>(() =>
+    hasInitialDeepLink
+      ? { targetKey: targetCoordKey, params: normalizedInitialDeepLink }
+      : null
+  );
+
+  const lastConsumedUrlRef = useRef<{
+    sig: string;
+    lat: number;
+    lon: number;
+    district: string;
+  } | null>(null);
+  const lastPropSigRef = useRef<string>(initialDeepLinkSig);
 
   const [labTimeState, setLabTimeState] = useState<{
-    locKey: string;
+    targetKey: string;
     iso: string | null;
     source: "sounding" | "chart";
   }>({
-    locKey: locIsolationKey,
+    targetKey: targetCoordKey,
     iso: null,
     source: "sounding"
   });
   const [parcelMode, setParcelMode] = useState<ParcelMode>("mu");
-  const [showRawTable, setShowRawTable] = useState(false);
+  const [showRawTable, setShowRawTable] = useState(
+    () =>
+      normalizedInitialDeepLink.labSource === "radar" ||
+      normalizedInitialDeepLink.labLayer !== null
+  );
 
-  const activeLabTimeIso =
-    labTimeState.locKey === locIsolationKey ? labTimeState.iso : null;
-  const activeTimeSource =
-    labTimeState.locKey === locIsolationKey ? labTimeState.source : "sounding";
+  useEffect(() => {
+    if (lastPropSigRef.current === initialDeepLinkSig) return;
+    lastPropSigRef.current = initialDeepLinkSig;
+    if (hasInitialDeepLink) {
+      queueMicrotask(() => {
+        setDeepLinkState({
+          targetKey: targetCoordKey,
+          params: normalizedInitialDeepLink
+        });
+        if (
+          normalizedInitialDeepLink.labSource === "radar" ||
+          normalizedInitialDeepLink.labLayer !== null
+        ) {
+          setShowRawTable(true);
+        }
+      });
+    }
+  }, [
+    initialDeepLinkSig,
+    hasInitialDeepLink,
+    normalizedInitialDeepLink,
+    targetCoordKey
+  ]);
+
+  // SSR-safe client query parsing (no useSearchParams): waits until WeatherProvider aligns
+  // activeLocation with the URL target, then consumes once per target coordinate & lab* signature
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const search = window.location.search;
+    const parsed = parseLabDeepLinkSearch(search);
+    const sig = `${parsed.labHour ?? ""}|${parsed.labSource ?? ""}|${parsed.labMass ?? ""}|${parsed.labLayer ?? ""}`;
+    if (
+      !parsed.labHour &&
+      !parsed.labSource &&
+      !parsed.labMass &&
+      parsed.labLayer === null
+    ) {
+      queueMicrotask(() => {
+        setDeepLinkState((cur) =>
+          cur && cur.targetKey !== targetCoordKey ? null : cur
+        );
+        setLabTimeState((cur) =>
+          cur.targetKey !== targetCoordKey
+            ? { targetKey: targetCoordKey, iso: null, source: "sounding" }
+            : cur
+        );
+      });
+      return;
+    }
+
+    const urlLoc = parseLocationFromSearchParams(search);
+    if (urlLoc.kind === "coords") {
+      const latMatch = Math.abs(activeCoordLat - urlLoc.location.lat) <= 0.02;
+      const lonMatch = Math.abs(activeCoordLon - urlLoc.location.lon) <= 0.02;
+      const urlDistrict = urlLoc.location.district?.trim().toLowerCase() ?? "";
+      const activeDistrictNorm = activeCoordDistrict.toLowerCase();
+      const districtMatch =
+        !urlDistrict || !activeDistrictNorm || urlDistrict === activeDistrictNorm;
+      if (!latMatch || !lonMatch || !districtMatch) {
+        return;
+      }
+    } else if (urlLoc.kind === "city-only") {
+      const q = urlLoc.cityQuery.trim().toLocaleLowerCase("tr-TR");
+      const nameNorm = activeCoordName.toLocaleLowerCase("tr-TR");
+      const distNorm = activeCoordDistrict.toLocaleLowerCase("tr-TR");
+      if (q && !nameNorm.includes(q) && !distNorm.includes(q)) {
+        return;
+      }
+    }
+
+    const prevConsumed = lastConsumedUrlRef.current;
+    if (prevConsumed && prevConsumed.sig === sig) {
+      const sameTargetCoord =
+        Math.abs(prevConsumed.lat - activeCoordLat) <= 0.02 &&
+        Math.abs(prevConsumed.lon - activeCoordLon) <= 0.02 &&
+        prevConsumed.district === activeCoordDistrict;
+      if (!sameTargetCoord) {
+        queueMicrotask(() => {
+          setDeepLinkState((cur) =>
+            cur && cur.targetKey !== targetCoordKey ? null : cur
+          );
+        });
+        return;
+      }
+      queueMicrotask(() => {
+        setDeepLinkState((cur) =>
+          cur && cur.targetKey === targetCoordKey
+            ? cur
+            : { targetKey: targetCoordKey, params: parsed }
+        );
+      });
+      return;
+    }
+
+    lastConsumedUrlRef.current = {
+      sig,
+      lat: activeCoordLat,
+      lon: activeCoordLon,
+      district: activeCoordDistrict
+    };
+    queueMicrotask(() => {
+      setDeepLinkState({
+        targetKey: targetCoordKey,
+        params: parsed
+      });
+      if (parsed.labSource === "radar" || parsed.labLayer !== null) {
+        setShowRawTable(true);
+      }
+    });
+  }, [
+    targetCoordKey,
+    activeCoordLat,
+    activeCoordLon,
+    activeCoordDistrict,
+    activeCoordName
+  ]);
+
+  const activeDeepLink =
+    deepLinkState && deepLinkState.targetKey === targetCoordKey
+      ? deepLinkState.params
+      : null;
+
+  const manualLabTimeIso =
+    labTimeState.targetKey === targetCoordKey ? labTimeState.iso : null;
+  const activeLabTimeIso = manualLabTimeIso ?? activeDeepLink?.labHour ?? null;
+  const activeTimeSource: "sounding" | "chart" | "deeplink" =
+    manualLabTimeIso !== null
+      ? labTimeState.source
+      : activeDeepLink?.labHour
+        ? "deeplink"
+        : "sounding";
 
   // Gerçek saatlik radyosonda kapsamı (canlıda 168s, localStorage çevrimdışı yedeğinde 24s olabilir)
   const availableSoundingHours = useMemo(() => {
@@ -296,13 +624,11 @@ export default function CapeLabView() {
 
   const requestedHourIdx = useMemo(() => {
     if (!bundle || !activeLabTimeIso) return 0;
-    const exactIdx = bundle.hourly.findIndex((h) => h.time === activeLabTimeIso);
-    if (exactIdx !== -1) return exactIdx;
-    const prefix = activeLabTimeIso.slice(0, 13);
-    const prefixIdx = bundle.hourly.findIndex(
-      (h) => h.time.slice(0, 13) === prefix
+    return resolveLabHourIndex(
+      bundle.hourly,
+      activeLabTimeIso,
+      bundle.utcOffsetSeconds
     );
-    return prefixIdx !== -1 ? prefixIdx : 0;
   }, [bundle, activeLabTimeIso]);
 
   const isClampedToSoundingCeiling =
@@ -318,24 +644,24 @@ export default function CapeLabView() {
       const clamped = Math.max(0, Math.min(maxSoundingIdx, idx));
       const targetIso = bundle.hourly[clamped]?.time ?? null;
       setLabTimeState({
-        locKey: locIsolationKey,
+        targetKey: targetCoordKey,
         iso: targetIso,
         source: "sounding"
       });
     },
-    [bundle, maxSoundingIdx, locIsolationKey]
+    [bundle, maxSoundingIdx, targetCoordKey]
   );
 
   const handleChartTimeSync = useCallback(
     (iso: string | null) => {
       if (!iso) return;
       setLabTimeState({
-        locKey: locIsolationKey,
+        targetKey: targetCoordKey,
         iso,
         source: "chart"
       });
     },
-    [locIsolationKey]
+    [targetCoordKey]
   );
 
   const selectedLevels = useMemo(() => {
@@ -437,10 +763,48 @@ export default function CapeLabView() {
     return base;
   }, [maxSoundingIdx]);
 
+  const resolvedRequestedIso =
+    bundle && activeLabTimeIso
+      ? (bundle.hourly[requestedHourIdx]?.time ?? activeLabTimeIso)
+      : activeLabTimeIso;
+
   const syncedChartIso =
     activeTimeSource === "chart" && activeLabTimeIso
       ? activeLabTimeIso
-      : (activeHour?.time ?? null);
+      : activeTimeSource === "deeplink" && resolvedRequestedIso
+        ? resolvedRequestedIso
+        : (activeHour?.time ?? null);
+
+  const backToRadarHref = useMemo(
+    () => buildLocationHref("/world", enrichedLocation),
+    [enrichedLocation]
+  );
+
+  const radarBannerLocationLabel = useMemo(() => {
+    const dist = activeLocation.district?.trim();
+    if (
+      dist &&
+      dist.toLocaleLowerCase("tr-TR") !==
+        activeLocation.name.toLocaleLowerCase("tr-TR")
+    ) {
+      return `${activeLocation.name} · ${dist}`;
+    }
+    return activeLocation.name;
+  }, [activeLocation.district, activeLocation.name]);
+
+  const radarBannerHourLabel = useMemo(() => {
+    if (activeHour) {
+      return activeHour.dayLabel
+        ? `${activeHour.dayLabel} ${activeHour.hourLabel}`
+        : activeHour.hourLabel;
+    }
+    const rawIso = activeDeepLink?.labHour;
+    if (rawIso) {
+      const m = /T(\d{2}:\d{2})/.exec(rawIso);
+      return m ? m[1] : rawIso;
+    }
+    return "Canlı";
+  }, [activeHour, activeDeepLink?.labHour]);
 
   const activeParcel = analysis ? analysis.parcels[parcelMode] : null;
   const activeParcelMeta =
@@ -570,7 +934,7 @@ export default function CapeLabView() {
             >
               <ShieldCheck className="h-3.5 w-3.5" />
               <span>
-                {tierBadge.code} · {tierBadge.detail}
+                {calibrationTierLabelTr(tierBadge.code)} · {tierBadge.detail}
               </span>
             </span>
           )}
@@ -628,6 +992,32 @@ export default function CapeLabView() {
                 {tag}
               </span>
             ))}
+          </div>
+        )}
+
+        {activeDeepLink?.labSource === "radar" && (
+          <div
+            data-testid="lab-radar-coupling-banner"
+            className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-signal-sky/35 bg-signal-sky/10 px-3.5 py-2 font-mono text-xs text-sky-100"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <Radio className="h-3.5 w-3.5 shrink-0 text-signal-sky" />
+              <span>
+                Radar Kütle Bağlantısı · {radarBannerLocationLabel} ·{" "}
+                {radarBannerHourLabel}
+                {activeDeepLink.labMass ? ` · ${activeDeepLink.labMass}` : ""}
+                {activeDeepLink.labLayer !== null
+                  ? ` · ${activeDeepLink.labLayer} hPa`
+                  : ""}
+              </span>
+            </div>
+            <Link
+              href={backToRadarHref}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-signal-sky/40 bg-obsidian-950/75 px-2.5 py-1 text-[11px] font-medium text-sky-200 transition-colors hover:border-signal-sky/70 hover:text-white"
+            >
+              <ArrowLeft className="h-3 w-3" />
+              <span>Radara Dön (/world)</span>
+            </Link>
           </div>
         )}
       </div>
@@ -1132,16 +1522,30 @@ export default function CapeLabView() {
                         unit === "imperial"
                           ? `${Math.round(lvl.windSpeedKt * 1.15078)} mph (${lvl.windSpeedKt} kt)`
                           : `${Math.round(lvl.windSpeedKt * 1.852)} km/s (${lvl.windSpeedKt} kt)`;
+                      const targetLabLayer = activeDeepLink?.labLayer ?? null;
+                      const isLayerHighlighted =
+                        targetLabLayer !== null &&
+                        Math.abs(lvl.pressure - targetLabLayer) <= 1;
                       return (
                         <tr
                           key={lvl.isSurface ? `sfc-${lvl.pressure}` : `lvl-${lvl.pressure}`}
-                          className="hover:bg-white/[0.025]"
+                          data-lab-layer-highlighted={isLayerHighlighted ? "true" : undefined}
+                          className={
+                            isLayerHighlighted
+                              ? "bg-signal-sky/15 ring-1 ring-inset ring-signal-sky/45"
+                              : "hover:bg-white/[0.025]"
+                          }
                         >
                           <td className="py-2.5 pr-3 font-semibold text-signal-sky">
                             <span>{formatPressure(lvl.pressure, unit)}</span>
                             {lvl.isSurface && (
                               <span className="ml-1.5 inline-flex items-center rounded border border-emerald-400/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200">
                                 Yüzey
+                              </span>
+                            )}
+                            {isLayerHighlighted && (
+                              <span className="ml-1.5 inline-flex items-center rounded border border-signal-sky/40 bg-signal-sky/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-200">
+                                Radar Odağı
                               </span>
                             )}
                           </td>

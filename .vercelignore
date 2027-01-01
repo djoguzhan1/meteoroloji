@@ -3,3 +3,7 @@ node_modules/
 .next/
 coverage/
 *.tsbuildinfo
+.cache/
+.data/
+ml/
+reports/

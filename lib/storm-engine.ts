@@ -394,7 +394,7 @@ export function evaluateHourlyStormRisk(
   if (dcape >= 700 && convective >= 30)
     drivers.push(`DCAPE ${dcape} J/kg (downburst)`);
   if (pDrop3 >= 2.8)
-    drivers.push(`Basınç düşüşü -${pDrop3.toFixed(1)} hPa/3s`);
+    drivers.push(`Basınç düşüşü -${pDrop3.toFixed(1)} hPa/3 sa`);
   if (input.precipitationMm >= 4)
     drivers.push(`Sağanak ${input.precipitationMm.toFixed(1)} mm/sa`);
   if (wmoRatio >= 0.4 && input.wmoTotalModels >= 3) {

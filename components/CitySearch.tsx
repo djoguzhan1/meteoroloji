@@ -7,7 +7,7 @@ import type { GeoLocation } from "@/lib/weather-types";
 import { DEFAULT_LOCATION, formatElevation, GLOBE_CITIES } from "@/lib/weather-client";
 
 export const DEFAULT_CITY_SEARCH_PLACEHOLDER =
-  "81 il, 973 ilçe, plaka (38 Erciyes, 16 İnegöl) veya dünya şehri ara...";
+  "81 il, 973 ilçe, plaka ara...";
 
 type CitySearchProps = {
   onSelect: (loc: GeoLocation) => void;
@@ -318,6 +318,7 @@ export default function CitySearch({
   placeholder = DEFAULT_CITY_SEARCH_PLACEHOLDER
 }: CitySearchProps) {
   const { bundle, unit, gpsLoading, gpsError, requestGpsLocation } = useWeatherData();
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const instanceId = useId();
   const listboxId = `${instanceId}-listbox`;
@@ -418,18 +419,29 @@ export default function CitySearch({
     const timer = window.setTimeout(async () => {
       setLoading(true);
       try {
+        setSearchError(null);
         const res = await fetch(
           `/api/geocode?q=${encodeURIComponent(remoteApiQuery)}`,
           { signal: controller.signal }
         );
-        if (!res.ok) return;
+        if (!res.ok) {
+          setSearchError(
+            res.status === 429
+              ? "Çok fazla arama yapıldı; biraz sonra tekrar deneyin."
+              : "Konum arama servisi şu an yanıt vermiyor."
+          );
+          return;
+        }
         const data = await res.json();
         const rawList: GeoLocation[] = Array.isArray(data.results) ? data.results : [];
         const nextList = prioritizePlateMatches(rawList, plateQuery);
         setResults(nextList);
         setActiveIndex(nextList.length > 0 ? 0 : -1);
       } catch {
-        // aborted or network error
+        // İptal (yeni arama) sessiz; ağ hatası kullanıcıya bildirilir
+        if (!controller.signal.aborted) {
+          setSearchError("Ağ hatası: arama yapılamadı.");
+        }
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false);
@@ -642,7 +654,7 @@ export default function CitySearch({
             }
           }}
           placeholder={placeholder}
-          className="w-full bg-transparent text-sm text-ink-primary placeholder:text-slate-300/70 focus:outline-none"
+          className="w-full bg-transparent text-sm text-ink-primary placeholder:text-slate-300/70"
         />
         {query && (
           <button
@@ -702,6 +714,11 @@ export default function CitySearch({
               className="border-b border-white/[0.08] bg-red-500/10 px-3.5 py-2 text-xs text-red-300"
             >
               {gpsError}
+            </p>
+          )}
+          {searchError && (
+            <p role="alert" className="border-b border-white/[0.08] bg-red-500/10 px-3.5 py-2 text-xs text-red-300">
+              {searchError}
             </p>
           )}
 

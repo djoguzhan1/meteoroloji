@@ -117,7 +117,7 @@ describe("weather-client WMO, NOAA, EEA, 8-model uzlaşı ve v5 depolama göçü
     expect(formatTemperature(20, "imperial")).toBe("68.0°F");
     expect(formatTemperature(20, "metric", { decimals: 0 })).toBe("20°");
     expect(formatTemperature(20, "imperial", { decimals: 0 })).toBe("68°F");
-    expect(formatWindSpeed(100, "metric")).toBe("100 km/s");
+    expect(formatWindSpeed(100, "metric")).toBe("100 km/sa");
     expect(formatWindSpeed(100, "imperial")).toBe("62 mph");
   });
 

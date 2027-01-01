@@ -37,6 +37,7 @@ import {
 import type {
   BlowingSnowRisk,
   CoreModelKey,
+  CoupledAtmosphericLayerSnapshot,
   CurrentWeather,
   DailyPoint,
   DataFreshnessMeta,
@@ -45,14 +46,20 @@ import type {
   FreshnessStatus,
   GeoLocation,
   HourlyPoint,
+  LifecycleWaypoint,
+  MassInitiationHotspot,
   ModelSeriesPoint,
   MultiModelBundle,
   PrecipPhase,
   PrecipType,
+  RadarExtractedMass,
+  RadarSystemIntelligencePayload,
   RoadIcingRisk,
   SnowAndLightningObservatorySummary,
   SubseasonalOutlookBundle,
-  WeatherBundle
+  WeatherBundle,
+  BursaRadarWarningPayload,
+  BursaRadarWarningSymbol
 } from "./weather-types";
 
 type ExtendedHourlyPoint = HourlyPoint & {
@@ -385,7 +392,26 @@ export function reanchorSnowAndLightningSummary(
   const hasAnySnow15d =
     Boolean(nextSnowDay) || Boolean(nextSnowHour) || total15dAirSnowCm >= 0.1;
 
-  let lightningRadar = prev.lightningRadar;
+  const cloneRingsTuple = (
+    rings: SnowAndLightningObservatorySummary["lightningRadar"]["rings"],
+    clearStats = false
+  ): SnowAndLightningObservatorySummary["lightningRadar"]["rings"] => [
+    clearStats
+      ? { ...rings[0], activeCellCount: 0, maxDbz: 0, status: "clear" as const }
+      : { ...rings[0] },
+    clearStats
+      ? { ...rings[1], activeCellCount: 0, maxDbz: 0, status: "clear" as const }
+      : { ...rings[1] },
+    clearStats
+      ? { ...rings[2], activeCellCount: 0, maxDbz: 0, status: "clear" as const }
+      : { ...rings[2] }
+  ];
+
+  let lightningRadar: SnowAndLightningObservatorySummary["lightningRadar"] = {
+    ...prev.lightningRadar,
+    rings: cloneRingsTuple(prev.lightningRadar.rings, false),
+    cells: prev.lightningRadar.cells.map((c) => ({ ...c }))
+  };
   if ((ageMs >= 30 * 60 * 1000 || hourOffset > 0) && h0) {
     const h0Lt: LightningHourPhysicsResult = {
       lightningProbPct: nextCurrent.lightningProbPct ?? h0.lightningProbPct ?? 0,
@@ -415,6 +441,16 @@ export function reanchorSnowAndLightningSummary(
       surfaceTempC: nextCurrent.temperature,
       dekStatus: nextCurrent.dekStatus ?? h0.dekStatus ?? "none"
     });
+  } else if (ageMs > 90 * 60 * 1000) {
+    lightningRadar = {
+      ...lightningRadar,
+      radarBacked: false,
+      nearestCellKm: null,
+      nearestBearingTr: null,
+      approachingEtaMin: null,
+      cells: [],
+      rings: cloneRingsTuple(lightningRadar.rings, true)
+    };
   }
 
   const peak48hLightningProbPct = first48Hours.reduce(
@@ -967,7 +1003,8 @@ export function reanchorWeatherBundleToNow(
       isThundersnow: nextCurrent.isThundersnow ?? h0.isThundersnow,
       solarElevationDeg: nextCurrent.solarElevationDeg,
       daylight: nextCurrent.daylight,
-      temp850hPa: nextCurrent.temp850hPa ?? h0.temp850hPa ?? null
+      temp850hPa: nextCurrent.temp850hPa ?? h0.temp850hPa ?? null,
+      verticalVelocity700Ms: h0.verticalVelocity700Ms ?? null
     };
     nextHourly[0] = syncedH0;
   }
@@ -1223,7 +1260,275 @@ export function reanchorWeatherBundleToNow(
     };
   }
 
-  return {
+  const normalizeProvCode = (code?: string | null): string | null => {
+    if (typeof code !== "string") return null;
+    const trimmed = code.trim().toUpperCase();
+    return trimmed.length > 0 ? trimmed : null;
+  };
+  const bPc = normalizeProvCode(bundle.location.provinceCode);
+
+  // 5c. Re-anchor or expire Bursa Brain 24h radar warnings (strictly TR-16 only)
+  let nextBursaBrainWarnings: BursaRadarWarningPayload | undefined = undefined;
+  if (bundle.bursaBrainWarnings && bPc === "TR-16") {
+    const prevWarnings = bundle.bursaBrainWarnings;
+    const genMs = Date.parse(prevWarnings.generatedAtIso);
+    const warnAgeMs = Number.isFinite(genMs) ? Math.max(0, nowMs - genMs) : ageMs;
+    if (warnAgeMs > 90 * 60 * 1000) {
+      nextBursaBrainWarnings = {
+        ...prevWarnings,
+        learningActive: false,
+        learningSampleCount: 0,
+        learningConfidencePct: 0,
+        activeSystemId: null,
+        activeSystemRegime: null,
+        symbols: []
+      };
+    } else {
+      const elapsedMin = Math.max(0, Math.round(warnAgeMs / 60_000));
+      nextBursaBrainWarnings = {
+        ...prevWarnings,
+        symbols: prevWarnings.symbols.map((sym): BursaRadarWarningSymbol => {
+          const clonedDrivers = Array.isArray(sym.driversTr) ? [...sym.driversTr] : [];
+          if (sym.etaMinutes !== null && Number.isFinite(sym.etaMinutes) && sym.etaMinutes > 0 && elapsedMin > 0) {
+            const nextEta = Math.max(0, sym.etaMinutes - elapsedMin);
+            return {
+              ...sym,
+              etaMinutes: nextEta,
+              status: nextEta === 0 ? ("active" as const) : ("approaching" as const),
+              driversTr: clonedDrivers
+            };
+          }
+          return {
+            ...sym,
+            driversTr: clonedDrivers
+          };
+        })
+      };
+    }
+  }
+
+  // 5d. Re-anchor or isolate multi-brain `radarSystemIntel`
+  let nextRadarSystemIntel: RadarSystemIntelligencePayload | undefined = undefined;
+  if (bundle.radarSystemIntel) {
+    const prevIntel = bundle.radarSystemIntel;
+    const pPc = normalizeProvCode(prevIntel.provinceCode);
+    const isCrossProvinceContaminated = Boolean(bPc && pPc && bPc !== pPc);
+
+    if (!isCrossProvinceContaminated) {
+      const genMs = Date.parse(prevIntel.generatedAtIso);
+      const intelAgeMs = Number.isFinite(genMs) ? Math.max(0, nowMs - genMs) : ageMs;
+      const elapsedMin = Math.max(0, Math.round(intelAgeMs / 60_000));
+      const nextRadarBacked = prevIntel.radarBacked && intelAgeMs < 30 * 60 * 1000;
+      const isExpiredBeyond90m = intelAgeMs > 90 * 60 * 1000;
+
+      const cloneCoupledLayer = (
+        l: CoupledAtmosphericLayerSnapshot,
+        overrides: Partial<CoupledAtmosphericLayerSnapshot>
+      ): CoupledAtmosphericLayerSnapshot => ({
+        ...l,
+        ...overrides,
+        levels: Array.isArray(l.levels) ? l.levels.map((row) => ({ ...row })) : []
+      });
+
+      const reanchorCoupledLayers = (
+        layers: ReadonlyArray<CoupledAtmosphericLayerSnapshot>
+      ): CoupledAtmosphericLayerSnapshot[] => {
+        const out: CoupledAtmosphericLayerSnapshot[] = [];
+        for (const l of layers) {
+          if (nextHourly.length > 0) {
+            const matchedIdx = l.timeIso
+              ? nextHourly.findIndex((hp) => hp.time === l.timeIso)
+              : -1;
+            if (matchedIdx >= 0) {
+              out.push(cloneCoupledLayer(l, { hourIdx: matchedIdx }));
+              continue;
+            }
+          }
+          const shiftedIdx = l.hourIdx - hourOffset;
+          if (shiftedIdx >= 0) {
+            if (nextHourly.length > 0) {
+              const clampedIdx = Math.max(
+                0,
+                Math.min(
+                  nextHourly.length - 1,
+                  Number.isFinite(shiftedIdx) ? shiftedIdx : 0
+                )
+              );
+              out.push(
+                cloneCoupledLayer(l, {
+                  hourIdx: clampedIdx,
+                  timeIso: nextHourly[clampedIdx]?.time ?? l.timeIso,
+                  hourLabel: nextHourly[clampedIdx]?.hourLabel ?? l.hourLabel
+                })
+              );
+            } else {
+              out.push(cloneCoupledLayer(l, { hourIdx: shiftedIdx }));
+            }
+          }
+        }
+        return out;
+      };
+
+      const reanchorWaypoints = (
+        waypoints: ReadonlyArray<LifecycleWaypoint>
+      ): LifecycleWaypoint[] => {
+        const out: LifecycleWaypoint[] = [];
+        for (const wp of waypoints) {
+          const rawNextOffset = wp.offsetMin - elapsedMin;
+          if (rawNextOffset < 0) continue;
+          const nextOffsetMin = Math.max(
+            0,
+            Number.isFinite(rawNextOffset) ? rawNextOffset : 0
+          );
+
+          let nextCoupledHourIdx = wp.coupledHourIdx - hourOffset;
+          let nextCoupledHourIso = wp.coupledHourIso;
+          if (nextHourly.length > 0) {
+            const matchedIdx = wp.coupledHourIso
+              ? nextHourly.findIndex((hp) => hp.time === wp.coupledHourIso)
+              : -1;
+            if (matchedIdx >= 0) {
+              nextCoupledHourIdx = matchedIdx;
+            } else {
+              nextCoupledHourIdx = Math.max(
+                0,
+                Math.min(
+                  nextHourly.length - 1,
+                  Number.isFinite(nextCoupledHourIdx) ? nextCoupledHourIdx : 0
+                )
+              );
+              nextCoupledHourIso =
+                nextHourly[nextCoupledHourIdx]?.time ?? wp.coupledHourIso;
+            }
+          } else if (nextCoupledHourIdx < 0) {
+            nextCoupledHourIdx = 0;
+          }
+
+          out.push({
+            ...wp,
+            offsetMin: nextOffsetMin,
+            coupledHourIdx: nextCoupledHourIdx,
+            coupledHourIso: nextCoupledHourIso
+          });
+        }
+        return out;
+      };
+
+      const nextExtractedMasses: RadarExtractedMass[] = isExpiredBeyond90m
+        ? []
+        : prevIntel.extractedMasses.reduce<RadarExtractedMass[]>((acc, m) => {
+            if (m.dissipationMinutes !== null && elapsedMin > m.dissipationMinutes) {
+              return acc;
+            }
+            const nextWaypoints = reanchorWaypoints(m.waypoints);
+            if (m.waypoints.length > 0 && nextWaypoints.length === 0) {
+              return acc;
+            }
+            const nextDissipMin =
+              m.dissipationMinutes !== null
+                ? Math.max(0, m.dissipationMinutes - elapsedMin)
+                : null;
+            acc.push({
+              ...m,
+              peakAtMin: Math.max(0, m.peakAtMin - elapsedMin),
+              dissipationMinutes: nextDissipMin,
+              waypoints: nextWaypoints,
+              brainVotes: Array.isArray(m.brainVotes)
+                ? m.brainVotes.map((bv) => ({ ...bv }))
+                : [],
+              coupledLayers: reanchorCoupledLayers(m.coupledLayers)
+            });
+            return acc;
+          }, []);
+
+      const nextInitiationHotspots: MassInitiationHotspot[] = isExpiredBeyond90m
+        ? []
+        : prevIntel.initiationHotspots.reduce<MassInitiationHotspot[]>((acc, h) => {
+            if (h.dissipationMinutes !== null && elapsedMin > h.dissipationMinutes) {
+              return acc;
+            }
+            const nextWaypoints = reanchorWaypoints(h.waypoints);
+            if (h.waypoints.length > 0 && nextWaypoints.length === 0) {
+              return acc;
+            }
+            const nextLayers = reanchorCoupledLayers(h.coupledLayers);
+            let nextHourIdx = h.coupledHourIdx - hourOffset;
+            let nextHourIso = h.coupledHourIso;
+            if (nextHourly.length > 0) {
+              const matchedIdx = h.coupledHourIso
+                ? nextHourly.findIndex((hp) => hp.time === h.coupledHourIso)
+                : -1;
+              if (matchedIdx >= 0) {
+                nextHourIdx = matchedIdx;
+              } else if (nextHourIdx >= 0 && nextHourIdx < nextHourly.length) {
+                nextHourIso = nextHourly[nextHourIdx].time;
+              } else if (nextLayers.length > 0) {
+                nextHourIdx = Math.max(
+                  0,
+                  Math.min(nextHourly.length - 1, nextLayers[0].hourIdx)
+                );
+                nextHourIso = nextHourly[nextHourIdx]?.time ?? nextLayers[0].timeIso;
+              } else {
+                nextHourIdx = Math.max(
+                  0,
+                  Math.min(
+                    nextHourly.length - 1,
+                    Number.isFinite(nextHourIdx) ? nextHourIdx : 0
+                  )
+                );
+                nextHourIso = nextHourly[nextHourIdx]?.time ?? h.coupledHourIso;
+              }
+            } else if (nextHourIdx < 0) {
+              nextHourIdx = nextLayers[0]?.hourIdx ?? 0;
+              nextHourIso = nextLayers[0]?.timeIso ?? h.coupledHourIso;
+            }
+
+            acc.push({
+              ...h,
+              ...(bPc !== "TR-16" ? { dominantPhenomenon: null } : {}),
+              expectedOnsetMin: Math.max(0, h.expectedOnsetMin - elapsedMin),
+              dissipationMinutes:
+                h.dissipationMinutes !== null
+                  ? Math.max(0, h.dissipationMinutes - elapsedMin)
+                  : null,
+              coupledHourIdx: nextHourIdx,
+              coupledHourIso: nextHourIso,
+              waypoints: nextWaypoints,
+              brainVotes: Array.isArray(h.brainVotes)
+                ? h.brainVotes.map((bv) => ({ ...bv }))
+                : [],
+              coupledLayers: nextLayers
+            });
+            return acc;
+          }, []);
+
+      const clearedToMonitoring =
+        isExpiredBeyond90m &&
+        nextExtractedMasses.length === 0 &&
+        prevIntel.systemRegime !== "CLEAR_MONITORING";
+
+      nextRadarSystemIntel = {
+        ...prevIntel,
+        radarBacked: nextRadarBacked,
+        ...(clearedToMonitoring
+          ? {
+              systemRegime: "CLEAR_MONITORING" as const,
+              systemRegimeLabelTr: "Açık Sektör · Oluşum Taraması"
+            }
+          : {}),
+        ...(isExpiredBeyond90m
+          ? {
+              decompositionSummaryTr:
+                "Radar kütle takibi zaman aşımına uğradı; yeni radar taraması bekleniyor."
+            }
+          : {}),
+        extractedMasses: nextExtractedMasses,
+        initiationHotspots: nextInitiationHotspots
+      };
+    }
+  }
+
+  const reanchoredBundle: WeatherBundle = {
     ...bundle,
     ...(nextCryosphere !== undefined ? { cryosphere: nextCryosphere } : {}),
     fetchedAt: authenticFetchedAt,
@@ -1249,6 +1554,17 @@ export function reanchorWeatherBundleToNow(
           }
         : bundle.nativeConvective
   };
+  if (nextBursaBrainWarnings !== undefined) {
+    reanchoredBundle.bursaBrainWarnings = nextBursaBrainWarnings;
+  } else {
+    delete reanchoredBundle.bursaBrainWarnings;
+  }
+  if (nextRadarSystemIntel !== undefined) {
+    reanchoredBundle.radarSystemIntel = nextRadarSystemIntel;
+  } else {
+    delete reanchoredBundle.radarSystemIntel;
+  }
+  return reanchoredBundle;
 }
 
 /**

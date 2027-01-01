@@ -333,12 +333,23 @@ export default function CommandPalette({
   const [query, setQuery] = useState("");
   const [remoteCities, setRemoteCities] = useState<GeoLocation[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [activeIdx, setActiveIdx] = useState(0);
 
   const handleClosePalette = useCallback(() => {
     setQuery("");
     onClose();
   }, [onClose]);
+
+  // Modal açıkken arka plan kaymasın (mobilde arka plan scroll'u sızıntısı)
+  useEffect(() => {
+    if (!open || typeof document === "undefined") return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open]);
 
   // Açılışta önceki odaklanan elemanı sakla, kapanışta (veya unmount anında) odağı geri döndür
   useEffect(() => {
@@ -439,14 +450,25 @@ export default function CommandPalette({
         const res = await fetch(`/api/geocode?q=${encodeURIComponent(remoteApiQuery)}`, {
           signal: controller.signal
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          setSearchError(
+            res.status === 429
+              ? "Çok fazla arama yapıldı; biraz sonra tekrar deneyin."
+              : "Konum arama servisi şu an yanıt vermiyor."
+          );
+          return;
+        }
+        setSearchError(null);
         const data = await res.json();
         const rawList: GeoLocation[] = Array.isArray(data.results) ? data.results : [];
         const ordered = prioritizePlateMatches(rawList, plateQuery).slice(0, 8);
         setRemoteCities(ordered);
         setActiveIdx(0);
       } catch {
-        // aborted
+        // İptal (yeni arama) sessiz; ağ hatası bildirilir
+        if (!controller.signal.aborted) {
+          setSearchError("Ağ hatası: arama yapılamadı.");
+        }
       } finally {
         if (!controller.signal.aborted) {
           setSearching(false);
@@ -670,7 +692,7 @@ export default function CommandPalette({
             }}
             placeholder="Plaka (01-81), şehir, ilçe, zirve veya komut ara..."
             aria-label="Komut ve istasyon ara"
-            className="w-full bg-transparent text-sm text-ink-primary placeholder:text-ink-muted focus:outline-none"
+            className="w-full bg-transparent text-sm text-ink-primary placeholder:text-ink-muted"
           />
           {plateQuery && (
             <span className="shrink-0 rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-300">
@@ -680,6 +702,11 @@ export default function CommandPalette({
           {searching && (
             <span className="shrink-0 font-mono text-[11px] text-[var(--atmos-accent)]">
               Aranıyor...
+            </span>
+          )}
+          {!searching && searchError && (
+            <span role="alert" className="shrink-0 text-[11px] text-red-300">
+              {searchError}
             </span>
           )}
           <button

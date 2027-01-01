@@ -78,6 +78,13 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (!Number.isFinite(x)) return 0;
+  if (edge0 === edge1) return x >= edge1 ? 1 : 0;
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
 function haversineDistanceKm(
   lat1: number,
   lon1: number,
@@ -773,6 +780,8 @@ export function solveBourgouinSnowLine(
 // ============================================================================
 
 export interface DynamicSlrInput {
+  /** Saat içi yağış (mm/sa). 0 ise kar kalitesi etiketi üretilmez ("Yok"). */
+  precipMmHr?: number;
   surfaceTempC: number;
   surfaceWetBulbC: number;
   surfaceWindKmh: number;
@@ -802,6 +811,14 @@ function iceSupersaturationRatio(tempC: number, rhWaterPct: number): number {
 export function computeDynamicSnowLiquidRatio(
   input: DynamicSlrInput
 ): DynamicSlrResult {
+  if (
+    input.precipMmHr !== undefined &&
+    input.precipMmHr <= 0 &&
+    input.precipPhase !== "snow" &&
+    input.precipPhase !== "sleet"
+  ) {
+    return { slr: 0, dgzBoostActive: false, snowQualityTr: "Yok" };
+  }
   if (
     input.precipPhase !== "snow" &&
     input.precipPhase !== "sleet" &&
@@ -1317,17 +1334,24 @@ export function evaluateSeaEffectSnow(
     if (targetElevTr16 >= 1300) {
       const t700 = resolveUpper700TempC(params, 0);
       const deltaT700 = Number((effSst - t700).toFixed(1));
-      if (!isNortherlyFetch || surfaceTempC > 4.5 || windSpeedKmh < 9 || deltaT700 < 18.0) {
+      if (
+        !isNortherlyFetch ||
+        surfaceTempC > 4.5 ||
+        !Number.isFinite(windSpeedKmh) ||
+        windSpeedKmh < 5 ||
+        deltaT700 < 18.0
+      ) {
         return { status: "none", deltaTSst850C: deltaT700 };
       }
       if (
+        windSpeedKmh >= 13 &&
         deltaT700 >= 22.5 &&
         surfaceTempC <= 2.5 &&
         (params.precipMmHr >= 0.25 || windSpeedKmh >= 18)
       ) {
         return { status: "heavy_dek", deltaTSst850C: deltaT700 };
       }
-      if (deltaT700 >= 19.5 && surfaceTempC <= 3.5) {
+      if (windSpeedKmh >= 9 && deltaT700 >= 19.5 && surfaceTempC <= 3.5) {
         return { status: "moderate_dek", deltaTSst850C: deltaT700 };
       }
       return { status: "watch", deltaTSst850C: deltaT700 };
@@ -1338,17 +1362,24 @@ export function evaluateSeaEffectSnow(
     }
     const deltaT = Number((effSst - temp850hPa).toFixed(1));
 
-    if (!isNortherlyFetch || surfaceTempC > 4.5 || windSpeedKmh < 9 || deltaT < 11.5) {
+    if (
+      !isNortherlyFetch ||
+      surfaceTempC > 4.5 ||
+      !Number.isFinite(windSpeedKmh) ||
+      windSpeedKmh < 5 ||
+      deltaT < 11.5
+    ) {
       return { status: "none", deltaTSst850C: deltaT };
     }
     if (
+      windSpeedKmh >= 13 &&
       deltaT >= 16.0 &&
       surfaceTempC <= 2.5 &&
       (params.precipMmHr >= 0.25 || windSpeedKmh >= 18)
     ) {
       return { status: "heavy_dek", deltaTSst850C: deltaT };
     }
-    if (deltaT >= 13.0 && surfaceTempC <= 3.5) {
+    if (windSpeedKmh >= 9 && deltaT >= 13.0 && surfaceTempC <= 3.5) {
       return { status: "moderate_dek", deltaTSst850C: deltaT };
     }
     return { status: "watch", deltaTSst850C: deltaT };
@@ -1472,18 +1503,25 @@ export function evaluateSeaEffectSnow(
     }
 
     const isOnshore = isWindInOnshoreSector(normDir, wb.onshoreWindSectorDeg);
-    if (!isOnshore || surfaceTempC > 4.5 || windSpeedKmh < 9 || deltaT < watchThr) {
+    if (
+      !isOnshore ||
+      surfaceTempC > 4.5 ||
+      !Number.isFinite(windSpeedKmh) ||
+      windSpeedKmh < 5 ||
+      deltaT < watchThr
+    ) {
       continue;
     }
 
     let candidateStatus: DekSnowStatus;
     if (
+      windSpeedKmh >= 13 &&
       deltaT >= heavyThr &&
       surfaceTempC <= 2.5 &&
       (params.precipMmHr >= 0.25 || windSpeedKmh >= 18)
     ) {
       candidateStatus = "heavy_dek";
-    } else if (deltaT >= modThr && surfaceTempC <= 3.5) {
+    } else if (windSpeedKmh >= 9 && deltaT >= modThr && surfaceTempC <= 3.5) {
       candidateStatus = "moderate_dek";
     } else {
       candidateStatus = "watch";
@@ -2784,6 +2822,7 @@ export function simulateCoupledSnowTimeline(
     });
 
     const slrEval = computeDynamicSnowLiquidRatio({
+      precipMmHr: h.precipMmHr,
       surfaceTempC: h.temp2mC,
       surfaceWetBulbC: h.wetBulbC,
       surfaceWindKmh: h.windSpeedKmh,
@@ -3014,6 +3053,7 @@ export function simulateCoupledSnowTimeline(
         });
 
         const bSlrEval = computeDynamicSnowLiquidRatio({
+          precipMmHr: bPrecip,
           surfaceTempC: bTemp,
           surfaceWetBulbC: bTw,
           surfaceWindKmh: h.windSpeedKmh * (dz > 500 ? 1.25 : 1),
@@ -3170,6 +3210,12 @@ export function evaluateHourLightningPhysics(
     input.elevationM ?? 0
   );
 
+  const safeCape = Number.isFinite(input.capeJkg) ? Math.max(0, input.capeJkg) : 0;
+  const safePrecipMmHr = Number.isFinite(input.precipMmHr) ? Math.max(0, input.precipMmHr) : 0;
+  const safeStormProbPct = Number.isFinite(input.stormLightningProbPct)
+    ? Math.max(0, input.stormLightningProbPct)
+    : 0;
+
   if (validSounding.length >= 2) {
     const moistCloudLevels = validSounding.filter(
       (lv) => lv.humidity >= 68
@@ -3212,39 +3258,33 @@ export function evaluateHourLightningPhysics(
   ) {
     // At >= 1450 m, 850 hPa (~1.46 km MSL) is subterranean; estimate cloud-top temperature from 700 hPa (~3.01 km MSL).
     const elevKm = Math.max(1.45, (input.elevationM ?? 1450) / 1000);
-    const depthAboveSfcKm =
-      input.capeJkg >= 800
-        ? 7.5
-        : input.capeJkg >= 250
-          ? 5.5
-          : input.precipMmHr >= 2.0
-            ? 4.2
-            : 2.2;
+    const precipDepthAboveSfc = 2.2 + 2.0 * smoothstep(1.2, 2.8, safePrecipMmHr);
+    const capeDepthAboveSfc =
+      2.2 +
+      3.3 * smoothstep(120, 420, safeCape) +
+      2.0 * smoothstep(550, 1050, safeCape);
+    const depthAboveSfcKm = Math.max(precipDepthAboveSfc, capeDepthAboveSfc);
     const cloudTopMslKm = elevKm + depthAboveSfcKm;
     coldestCloudTempC =
       input.temp700hPa - Math.max(0.3, cloudTopMslKm - 3.01) * 6.4;
   } else if (input.temp850hPa !== null && Number.isFinite(input.temp850hPa)) {
-    const depthKm =
-      input.capeJkg >= 800
-        ? 8.5
-        : input.capeJkg >= 250
-          ? 6.5
-          : input.precipMmHr >= 2.0
-            ? 5.2
-            : 3.2;
+    const precipDepth = 3.2 + 2.0 * smoothstep(1.2, 2.8, safePrecipMmHr);
+    const capeDepth =
+      3.2 +
+      3.3 * smoothstep(120, 420, safeCape) +
+      2.0 * smoothstep(550, 1050, safeCape);
+    const depthKm = Math.max(precipDepth, capeDepth);
     coldestCloudTempC = input.temp850hPa - (depthKm - 1.5) * 6.4;
   } else if (
     typeof input.temp700hPa === "number" &&
     Number.isFinite(input.temp700hPa)
   ) {
-    const depthKm =
-      input.capeJkg >= 800
-        ? 8.5
-        : input.capeJkg >= 250
-          ? 6.5
-          : input.precipMmHr >= 2.0
-            ? 5.2
-            : 3.2;
+    const precipDepth = 3.2 + 2.0 * smoothstep(1.2, 2.8, safePrecipMmHr);
+    const capeDepth =
+      3.2 +
+      3.3 * smoothstep(120, 420, safeCape) +
+      2.0 * smoothstep(550, 1050, safeCape);
+    const depthKm = Math.max(precipDepth, capeDepth);
     coldestCloudTempC = input.temp700hPa - Math.max(0.3, depthKm - 3.01) * 6.4;
   }
 
@@ -3253,82 +3293,78 @@ export function evaluateHourLightningPhysics(
       ? Math.max(0, input.lpiJkg)
       : 0;
 
-  // Non-circular cold-top glaciation gate: derived `wmoCode >= 95` alone cannot pierce `-8.5°C`!
+  // Non-circular cold-top glaciation factor (`glaciationScale` in [0, 1]):
+  // derived `wmoCode >= 95` alone cannot pierce warm cloud tops (`coldestCloudTempC >= -4.5°C`)!
   const effectiveStormAgree =
     input.wmoStormAgreeCount ??
     (input.rawWmoCode !== undefined && input.rawWmoCode >= 95 ? 2 : 0);
 
-  const isGlaciated =
-    coldestCloudTempC <= -8.5 ||
-    rawLpi >= 0.4 ||
-    Boolean(input.liveMetarTs) ||
-    (effectiveStormAgree >= 2 && coldestCloudTempC <= -5.5);
-
-  if (!isGlaciated) {
-    return {
-      lightningProbPct: Math.min(6, Math.round(input.stormLightningProbPct * 0.2)),
-      lpiEffectiveJkg: Number((rawLpi * 0.25).toFixed(2)),
-      flashesPerMin: 0,
-      cgFractionPct: 22,
-      isThundersnow: false
-    };
-  }
+  const thermalGlac = smoothstep(-5.5, -10.5, coldestCloudTempC);
+  const lpiGlac = smoothstep(0.25, 0.85, rawLpi);
+  const agreeGlac =
+    effectiveStormAgree >= 2 ? smoothstep(-4.5, -6.5, coldestCloudTempC) : 0;
+  const glaciationScale = input.liveMetarTs
+    ? 1
+    : clamp(Math.max(thermalGlac, lpiGlac, agreeGlac), 0, 1);
 
   const isColdSnowEnv =
     input.precipPhase === "snow" ||
     input.precipPhase === "sleet" ||
     input.wetBulbC <= 1.2;
 
-  const dekConvectiveSignal =
-    (input.dekStatus === "heavy_dek" &&
-      (input.dekDeltaTC ?? 0) >= 15.5 &&
-      input.precipMmHr >= 0.8) ||
-    (input.dekStatus === "moderate_dek" &&
-      (input.dekDeltaTC ?? 0) >= 14.5 &&
-      input.capeJkg >= 70);
-  const steepColdLapseSignal =
-    isColdSnowEnv &&
-    input.precipMmHr >= 1.4 &&
-    (midLevelLapseCPerKm >= 7.0 ||
-      input.capeJkg >= 90 ||
-      (input.liftedIndex ?? 4) <= -0.5);
-
-  const thundersnowBoost =
-    isColdSnowEnv &&
-    (dekConvectiveSignal ||
-      steepColdLapseSignal ||
-      rawLpi >= 0.8 ||
-      input.liveMetarTs)
-      ? clamp(
-          18 +
-            (dekConvectiveSignal ? 22 : 0) +
-            Math.max(0, midLevelLapseCPerKm - 6.6) * 14 +
-            Math.min(25, input.capeJkg * 0.14),
-          15,
-          68
-        )
-      : 0;
-
+  const capeRamp = smoothstep(15, 110, safeCape);
   const capeCharging =
-    input.capeJkg > 40
-      ? clamp(
-          Math.pow(input.capeJkg / 1650, 0.62) *
-            78 *
-            (0.55 + 0.45 * mixedPhaseMoisture),
-          0,
-          92
-        )
-      : 0;
-  const lpiSignal = rawLpi > 0.05 ? clamp(Math.sqrt(rawLpi) * 26, 0, 96) : 0;
+    capeRamp *
+    clamp(
+      Math.pow(safeCape / 1650, 0.62) * 78 * (0.55 + 0.45 * mixedPhaseMoisture),
+      0,
+      92
+    );
+
+  const dekIntensity =
+    input.dekStatus === "heavy_dek"
+      ? 1.0
+      : input.dekStatus === "moderate_dek"
+        ? 0.65
+        : input.dekStatus === "watch"
+          ? 0.25
+          : 0;
+  const deltaTRamp = smoothstep(12.5, 18.0, input.dekDeltaTC ?? 0);
+  const precipRamp = smoothstep(0.15, 1.8, safePrecipMmHr);
+  const dekDrive = dekIntensity * deltaTRamp * precipRamp;
+
+  const lapseRamp = smoothstep(6.2, 7.4, midLevelLapseCPerKm);
+  const capeTsRamp = smoothstep(35, 175, safeCape);
+  const lpiTsRamp = smoothstep(0.3, 1.4, rawLpi);
+  const tsInstability = clamp(
+    Math.max(capeTsRamp, lapseRamp, lpiTsRamp, input.liveMetarTs ? 1 : 0),
+    0,
+    1
+  );
+  const tsEnvFactor = clamp(
+    Math.max(dekDrive, lapseRamp * precipRamp, lpiTsRamp, input.liveMetarTs ? 1 : 0),
+    0,
+    1
+  );
+  const rawTsBoost =
+    18 +
+    22 * dekDrive +
+    Math.max(0, midLevelLapseCPerKm - 6.6) * 14 +
+    Math.min(25, safeCape * 0.14);
+  const thundersnowBoost = isColdSnowEnv
+    ? clamp(rawTsBoost * tsInstability * tsEnvFactor, 0, 68)
+    : 0;
+
+  const lpiSignal = smoothstep(0.02, 0.25, rawLpi) * clamp(Math.sqrt(rawLpi) * 26, 0, 96);
   const precipCoreFactor =
-    input.precipMmHr >= 0.25
-      ? clamp(0.65 + Math.min(0.45, input.precipMmHr * 0.08), 0.65, 1.1)
+    safePrecipMmHr >= 0.25
+      ? clamp(0.65 + Math.min(0.45, safePrecipMmHr * 0.08), 0.65, 1.1)
       : input.precipProbPct >= 35
         ? 0.55
         : 0.28;
 
-  let prob = Math.max(
-    input.stormLightningProbPct * (mixedPhaseMoisture >= 0.45 ? 1.0 : 0.78),
+  let unglaciatedProb = Math.max(
+    safeStormProbPct * (mixedPhaseMoisture >= 0.45 ? 1.0 : 0.78),
     capeCharging * precipCoreFactor,
     lpiSignal,
     thundersnowBoost
@@ -3341,40 +3377,57 @@ export function evaluateHourLightningPhysics(
       input.wmoCode >= 95);
 
   if (input.liveMetarTs) {
-    prob = Math.max(prob, 92);
-  } else if (hasRawWmoStormSupport && prob < 48) {
-    prob = Math.max(prob, 54);
+    unglaciatedProb = Math.max(unglaciatedProb, 92);
+  } else if (hasRawWmoStormSupport && unglaciatedProb < 48) {
+    unglaciatedProb = Math.max(unglaciatedProb, 54);
   }
 
-  const lightningProbPct = Math.round(clamp(prob, 0, 99));
+  const baselineProb = Math.min(6, safeStormProbPct * 0.2);
+  const rawProb =
+    baselineProb + glaciationScale * Math.max(0, unglaciatedProb - baselineProb);
+
+  const lightningProbPct = Math.round(clamp(rawProb, 0, 99));
   const isThundersnow =
     isColdSnowEnv &&
+    glaciationScale >= 0.35 &&
     lightningProbPct >= 24 &&
-    (input.precipMmHr >= 0.2 || Boolean(input.liveMetarTs));
+    (safePrecipMmHr >= 0.2 || Boolean(input.liveMetarTs));
 
-  const synthLpi =
-    lightningProbPct >= 15
-      ? Number(
-          (
-            Math.pow(lightningProbPct / 100, 2.1) * 14 +
-            (input.capeJkg / 650) * (input.precipMmHr / 4)
-          ).toFixed(2)
-        )
-      : 0;
-  const lpiEffectiveJkg = Number(Math.max(rawLpi, synthLpi).toFixed(2));
+  const lpiProbGate = smoothstep(6, 28, rawProb);
+  const convectiveEnergyScale = clamp(
+    Math.max(
+      smoothstep(35, 220, safeCape),
+      smoothstep(0.4, 1.5, rawLpi),
+      smoothstep(6.6, 7.6, midLevelLapseCPerKm),
+      input.liveMetarTs ? 1 : 0
+    ),
+    0.08,
+    1
+  );
+  const synthLpi = Number(
+    (
+      lpiProbGate *
+      convectiveEnergyScale *
+      (Math.pow(rawProb / 100, 2.1) * 14 +
+        (safeCape / 650) * (safePrecipMmHr / 4))
+    ).toFixed(2)
+  );
+  const lpiEffectiveJkg = Number(
+    Math.max(rawLpi * (0.25 + 0.75 * glaciationScale), synthLpi).toFixed(2)
+  );
 
   let flashesPerMin = 0;
-  if (lightningProbPct >= 18) {
+  if (glaciationScale > 0.2 && rawProb >= 14) {
     const rawRate =
       0.18 * lpiEffectiveJkg +
-      (input.capeJkg >= 150
-        ? Math.pow(input.capeJkg / 900, 1.25) *
-          (0.4 + input.precipMmHr * 0.16)
+      (safeCape >= 150
+        ? Math.pow(safeCape / 900, 1.25) * (0.4 + safePrecipMmHr * 0.16)
         : 0) +
       (isThundersnow ? 0.35 : 0);
     const capRate = isThundersnow ? 3.8 : 42;
+    const flashGate = smoothstep(14, 24, rawProb);
     flashesPerMin = Number(
-      clamp(rawRate * (lightningProbPct / 85), 0.1, capRate).toFixed(1)
+      clamp(rawRate * (rawProb / 85) * flashGate, 0, capRate).toFixed(1)
     );
   }
 

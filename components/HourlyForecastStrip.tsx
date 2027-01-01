@@ -1288,7 +1288,15 @@ function HourlyForecastStripBase({
               width={totalW}
               height={HOURLY_STAGE_H}
               viewBox={`0 0 ${totalW} ${HOURLY_STAGE_H}`}
-              aria-hidden="true"
+              role="img"
+              aria-label={(() => {
+                const vals = visibleHours.map((h) => convertTempValue(h.temperature, unit));
+                if (!vals || vals.length === 0) return "Saatlik sıcaklık grafiği";
+                const u = unit === "imperial" ? "°F" : "°C";
+                const lo = Math.round(Math.min(...vals));
+                const hi = Math.round(Math.max(...vals));
+                return `Saatlik sıcaklık grafiği: en düşük ${lo}${u}, en yüksek ${hi}${u}`;
+              })()}
               className="pointer-events-none absolute inset-0 z-10"
             >
               <defs>
@@ -1565,7 +1573,7 @@ function HourlyForecastStripBase({
                       />
                     </svg>
                     <span
-                      className={`font-mono text-[10px] tracking-tighter whitespace-nowrap ${windTone.textCls}`}
+                      className={`font-mono text-[10px] leading-tight tracking-tighter break-words text-center ${windTone.textCls}`}
                     >
                       {compass} {formatWindSpeed(pt.windSpeed, unit)}
                     </span>

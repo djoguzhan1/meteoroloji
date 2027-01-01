@@ -576,16 +576,20 @@ export function evaluateProvinceWaterBodyRegime(
       continue;
     }
 
+    const hasFiniteWind = windSpeedKmh !== null && Number.isFinite(windSpeedKmh);
     if (
       !onshore.inside ||
       (sfcTempC !== null && sfcTempC > 4.5) ||
-      (windSpeedKmh !== null && windSpeedKmh < 9)
+      (hasFiniteWind && windSpeedKmh < 5)
     ) {
       if (best.deltaTSstUpperC === null || deltaT > best.deltaTSstUpperC) {
         best = { ...best, deltaTSstUpperC: deltaT };
       }
       continue;
     }
+
+    const canModerateByWind = !hasFiniteWind || windSpeedKmh >= 9;
+    const canHeavyByWind = !hasFiniteWind || windSpeedKmh >= 13;
 
     if (isDeepHighFetchLake) {
       // Controlled deep high-fetch lake effect (e.g. Lake Van >= 80 km fetch):
@@ -604,13 +608,18 @@ export function evaluateProvinceWaterBodyRegime(
       let candStatus: ProvinceWaterBodyRegimeAssessment["dekStatus"] = "watch";
       let candMult = 1.06;
       if (
+        canHeavyByWind &&
         deltaT >= heavyThr &&
         (sfcTempC === null || sfcTempC <= 2.5) &&
         (precipMmHr >= 0.25 || (windSpeedKmh ?? 0) >= 18)
       ) {
         candStatus = "heavy_dek";
         candMult = Number(clamp(1.14 + 0.08 * onshore.alignment, 1.12, 1.24).toFixed(3));
-      } else if (deltaT >= modThr && (sfcTempC === null || sfcTempC <= 3.5)) {
+      } else if (
+        canModerateByWind &&
+        deltaT >= modThr &&
+        (sfcTempC === null || sfcTempC <= 3.5)
+      ) {
         candStatus = "moderate_dek";
         candMult = Number(clamp(1.08 + 0.06 * onshore.alignment, 1.08, 1.16).toFixed(3));
       }
@@ -645,6 +654,7 @@ export function evaluateProvinceWaterBodyRegime(
     let candStatus: ProvinceWaterBodyRegimeAssessment["dekStatus"] = "watch";
     let candMult = 1.08;
     if (
+      canHeavyByWind &&
       deltaT >= heavyThr &&
       (sfcTempC === null || sfcTempC <= 2.5) &&
       (precipMmHr >= 0.25 || (windSpeedKmh ?? 0) >= 18)
@@ -653,7 +663,11 @@ export function evaluateProvinceWaterBodyRegime(
       candMult = Number(
         clamp(1.22 + 0.26 * onshore.alignment * clamp(wb.effectiveFetchKm / 420, 0.45, 1.15), 1.18, 1.55).toFixed(3)
       );
-    } else if (deltaT >= modThr && (sfcTempC === null || sfcTempC <= 3.5)) {
+    } else if (
+      canModerateByWind &&
+      deltaT >= modThr &&
+      (sfcTempC === null || sfcTempC <= 3.5)
+    ) {
       candStatus = "moderate_dek";
       candMult = Number(clamp(1.12 + 0.14 * onshore.alignment, 1.1, 1.3).toFixed(3));
     }

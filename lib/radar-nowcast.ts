@@ -251,9 +251,15 @@ export function rgbaPixelToDbz(r: number, g: number, b: number, a: number): numb
 }
 
 export function tileToDbzGrid(tile: DecodedPngTile): Float32Array {
-  const grid = new Float32Array(tile.width * tile.height);
+  const width = tile.width;
+  const height = tile.height;
+  const totalPixels = width * height;
+  if (totalPixels <= 0 || tile.rgba.length < totalPixels * 4) {
+    return new Float32Array(0);
+  }
+  const grid = new Float32Array(totalPixels);
   const rgba = tile.rgba;
-  for (let i = 0; i < grid.length; i++) {
+  for (let i = 0; i < totalPixels; i++) {
     const idx = i * 4;
     grid[i] = rgbaPixelToScheme2DbzFast(
       rgba[idx],
@@ -262,27 +268,69 @@ export function tileToDbzGrid(tile: DecodedPngTile): Float32Array {
       rgba[idx + 3],
     );
   }
+
+  // 8-neighbor isolated high-dBZ PNG decoding speckle guard:
+  // Any isolated >= 40 dBZ pixel with 0 of its 8-connected neighbors >= 10 dBZ is zeroed.
+  for (let y = 0; y < height; y++) {
+    const rowOffset = y * width;
+    const yStart = Math.max(0, y - 1);
+    const yEnd = Math.min(height - 1, y + 1);
+    for (let x = 0; x < width; x++) {
+      const idx = rowOffset + x;
+      if (grid[idx] < 40) continue;
+      const xStart = Math.max(0, x - 1);
+      const xEnd = Math.min(width - 1, x + 1);
+      let hasSupport = false;
+      for (let ny = yStart; ny <= yEnd && !hasSupport; ny++) {
+        const nRow = ny * width;
+        for (let nx = xStart; nx <= xEnd; nx++) {
+          if (nx === x && ny === y) continue;
+          if (grid[nRow + nx] >= 10) {
+            hasSupport = true;
+            break;
+          }
+        }
+      }
+      if (!hasSupport) {
+        grid[idx] = 0;
+      }
+    }
+  }
+
   return grid;
 }
 
 /**
- * Check if a decoded tile consists purely of grayscale pixels (indicating an upstream
- * "Zoom Level Not Supported" / placeholder error tile rather than valid radar imagery).
+ * Check if a decoded tile consists of a grayscale / low-chroma placeholder or error banner
+ * (e.g. "Zoom Level Not Supported" or rate-limit banner, including anti-aliased text/border tinting).
  */
 export function isGrayscaleErrorTile(tile: DecodedPngTile): boolean {
+  const totalPixels = tile.width * tile.height;
+  if (totalPixels <= 0 || tile.rgba.length < totalPixels * 4) return false;
+
   let opaqueCount = 0;
-  for (let i = 0; i < tile.rgba.length; i += 4) {
-    const a = tile.rgba[i + 3];
+  let lowChroma18Count = 0;
+  let lowChroma24Count = 0;
+
+  for (let i = 0; i < totalPixels; i++) {
+    const idx = i * 4;
+    const a = tile.rgba[idx + 3];
     if (a < 20) continue;
     opaqueCount++;
-    const r = tile.rgba[i];
-    const g = tile.rgba[i + 1];
-    const b = tile.rgba[i + 2];
-    if (Math.max(r, g, b) - Math.min(r, g, b) > 10) {
-      return false;
-    }
+    const r = tile.rgba[idx];
+    const g = tile.rgba[idx + 1];
+    const b = tile.rgba[idx + 2];
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    if (chroma <= 18) lowChroma18Count++;
+    if (chroma <= 24) lowChroma24Count++;
   }
-  return opaqueCount >= 100;
+
+  if (opaqueCount < 100) return false;
+
+  if (lowChroma18Count / opaqueCount >= 0.98) return true;
+  if (opaqueCount / totalPixels >= 0.85 && lowChroma24Count / opaqueCount >= 0.75) return true;
+
+  return false;
 }
 
 /**
@@ -713,7 +761,7 @@ export function runSemiLagrangianRadarNowcast(params: {
   };
 }
 
-async function fetchDecodedFrameGrid(
+export async function fetchDecodedFrameGrid(
   host: string,
   framePath: string,
   zoom: number,
@@ -755,11 +803,19 @@ async function fetchDecodedFrameGrid(
     fetchSingle(tx0, ty0 + 1),
     fetchSingle(tx0 + 1, ty0 + 1),
   ]);
-  const sample = t00 ?? t10 ?? t01 ?? t11;
-  if (!sample) return null;
+  // Target tile (tileX, tileY) must itself decode cleanly — never synthesize a 0 dBZ target quadrant from a neighbor.
+  const targetTile =
+    neighborDx < 0
+      ? neighborDy < 0
+        ? t11
+        : t10
+      : neighborDy < 0
+        ? t01
+        : t00;
+  if (!targetTile) return null;
 
-  const tw = sample.width;
-  const th = sample.height;
+  const tw = targetTile.width;
+  const th = targetTile.height;
   const stitchedW = tw * 2;
   const stitchedH = th * 2;
   const stitched = new Float32Array(stitchedW * stitchedH);

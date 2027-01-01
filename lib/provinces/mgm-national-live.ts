@@ -51,7 +51,7 @@ export const PINNED_TARGET_MAX_ELEV_DIFF_M = 450;
 const EARTH_RADIUS_KM = 6371.0;
 
 const MGM_PRECIP_CODES = new Set([
-  "HY", "Y", "KY", "SY", "KSY", "GSY", "KGY", "HKY", "K", "KKY", "DY", "D", "YKY"
+  "HY", "Y", "KY", "SY", "KSY", "GSY", "KGY", "HHY", "HKY", "K", "KKY", "DY", "D", "YKY"
 ]);
 const MGM_SNOW_CODES = new Set(["HKY", "K", "KKY", "YKY"]);
 const MGM_STORM_CODES = new Set(["GSY", "KGY", "DY", "D"]);

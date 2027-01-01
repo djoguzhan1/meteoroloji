@@ -370,6 +370,11 @@ function LiveAudioEq() {
 
 export default function AppShell({ children }: { children?: ReactNode }) {
   const pathname = usePathname();
+
+  // Sayfa geçişinde en üste dön (ör. /dashboard → /lab'de başlık kesik kalmasın)
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+  }, [pathname]);
   const {
     bundle,
     activeLocation,
@@ -666,6 +671,7 @@ export default function AppShell({ children }: { children?: ReactNode }) {
                   <Link
                     key={href}
                     href={buildLocationHref(href, activeLocation)}
+                    aria-current={active ? "page" : undefined}
                     ref={(el) => {
                       tabRefs.current[href] = el;
                     }}
@@ -745,7 +751,7 @@ export default function AppShell({ children }: { children?: ReactNode }) {
               onClick={openPalette}
               title="Komut Merkezini Aç (Ctrl+K)"
               aria-label="Komut Merkezini Aç"
-              className="atmos-btn hidden md:flex h-9 items-center gap-1 rounded-xl border border-white/12 bg-[#070d19]/75 px-2.5 font-mono text-[11px] text-slate-300 hover:text-white"
+              className="atmos-btn flex h-9 items-center gap-1 rounded-xl border border-white/12 bg-[#070d19]/75 px-2.5 font-mono text-[11px] text-slate-300 hover:text-white"
             >
               <Command className="h-3 w-3" />
               <span>K</span>
@@ -811,7 +817,7 @@ export default function AppShell({ children }: { children?: ReactNode }) {
       </header>
 
       {/* İrtifa-Kayması Sayfa Geçiş Sahnesi (Mobil çift satırlı üst bar ve alt bar için çakışmasız boşluk) */}
-      <main className="relative z-10 pb-[calc(6.25rem+env(safe-area-inset-bottom,0px))] pt-[110px] sm:pt-[74px] lg:pb-16">
+      <main id="main" tabIndex={-1} className="relative z-10 pb-[calc(6.25rem+env(safe-area-inset-bottom,0px))] pt-[110px] sm:pt-[74px] lg:pb-16">
         {showQuickSubLocationStrip && (
           <div className="mx-auto mb-3 max-w-7xl px-4 sm:px-6 lg:px-8">
             <nav
@@ -892,6 +898,11 @@ export default function AppShell({ children }: { children?: ReactNode }) {
 
         <ForecastFreshnessBanner />
         <RouteTransitionStage>{children}</RouteTransitionStage>
+        <footer className="mx-auto mt-10 max-w-7xl px-4 pb-6 text-center text-xs text-ink-muted sm:px-6 lg:px-8">
+          <a href="/gizlilik" className="underline underline-offset-4 hover:text-ink-secondary">
+            Gizlilik ve konum verisi
+          </a>
+        </footer>
       </main>
 
       {/* Mobil & Tablet Yaylı Alt Navigasyon (< 1024px) */}

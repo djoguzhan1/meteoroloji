@@ -72,6 +72,13 @@ const CANONICAL_LOCATION_PARAM_KEYS = [
   "tz"
 ] as const;
 
+const LAB_DEEP_LINK_PARAM_KEYS = [
+  "labHour",
+  "labSource",
+  "labMass",
+  "labLayer"
+] as const;
+
 const LEGACY_LOCATION_PARAM_KEYS = [
   "name",
   "elevation",
@@ -163,6 +170,16 @@ export function buildLocationHref(
 
 export const buildLocationUrl = buildLocationHref;
 
+function isValidIanaTimezone(tz: string): boolean {
+  if (!tz) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function parseLocationFromSearchParams(
   params: SearchParamsLike
 ): ParsedUrlLocation {
@@ -188,12 +205,15 @@ export function parseLocationFromSearchParams(
     ) {
       const cityRaw = (sp.get("city") ?? sp.get("name") ?? "").trim();
       const elevRaw = (sp.get("elev") ?? sp.get("elevation") ?? "").trim();
+      // Elevation is clamped to a physical range (Turkey: -500 … 5000 m); garbage → undefined.
       const parsedElev =
         elevRaw !== "" && Number.isFinite(Number(elevRaw))
-          ? Math.round(Number(elevRaw))
+          ? Math.min(5000, Math.max(-500, Math.round(Number(elevRaw))))
           : undefined;
       const ccRaw = (sp.get("cc") ?? sp.get("countryCode") ?? "").trim();
-      const tzRaw = (sp.get("tz") ?? sp.get("timezone") ?? "").trim();
+      // IANA timezone must be valid; otherwise fall back to the app region instead of UTC.
+      const tzCandidate = (sp.get("tz") ?? sp.get("timezone") ?? "").trim();
+      const tzRaw = isValidIanaTimezone(tzCandidate) ? tzCandidate : "Europe/Istanbul";
       const admin1Raw = (sp.get("admin1") ?? "").trim();
       const districtRaw = (sp.get("district") ?? "").trim();
       const countryRaw = (sp.get("country") ?? "").trim();
@@ -433,8 +453,38 @@ export function syncLocationToBrowserUrlAndCookie(loc: GeoLocation): void {
   if (typeof window === "undefined") return;
 
   try {
+    const prevParsed = parseLocationFromSearchParams(window.location.search);
+    const baseSearch = toURLSearchParams(window.location.search);
+    if (prevParsed.kind === "coords") {
+      const prevLoc = prevParsed.location;
+      const coordDelta = Math.hypot(
+        prevLoc.lat - merged.lat,
+        prevLoc.lon - merged.lon
+      );
+      const prevPc = normalizeProvinceCode(prevLoc.provinceCode);
+      const mergedPc = normalizeProvinceCode(merged.provinceCode);
+      const provinceMismatch = Boolean(prevPc && mergedPc && prevPc !== mergedPc);
+      const elevMismatch =
+        typeof prevLoc.elevation === "number" &&
+        Number.isFinite(prevLoc.elevation) &&
+        typeof merged.elevation === "number" &&
+        Number.isFinite(merged.elevation) &&
+        Math.abs(prevLoc.elevation - merged.elevation) > 65;
+
+      if (
+        !Number.isFinite(coordDelta) ||
+        coordDelta > 0.04 ||
+        provinceMismatch ||
+        elevMismatch
+      ) {
+        for (const key of LAB_DEEP_LINK_PARAM_KEYS) {
+          baseSearch.delete(key);
+        }
+      }
+    }
+
     const nextHref = buildLocationHref(window.location.pathname, merged, {
-      baseSearch: window.location.search,
+      baseSearch,
       hash: window.location.hash
     });
     window.history.replaceState(window.history.state, "", nextHref);
@@ -446,7 +496,8 @@ export function syncLocationToBrowserUrlAndCookie(loc: GeoLocation): void {
     if (typeof document !== "undefined") {
       const encoded = serializeLocationCookieValue(merged);
       const maxAgeSec = 365 * 24 * 60 * 60;
-      document.cookie = `${ATMOS_LOCATION_COOKIE}=${encoded}; path=/; max-age=${maxAgeSec}; SameSite=Lax`;
+      const secure = window.location.protocol === "https:" ? "; Secure" : "";
+      document.cookie = `${ATMOS_LOCATION_COOKIE}=${encoded}; path=/; max-age=${maxAgeSec}; SameSite=Lax${secure}`;
     }
   } catch {
     // ignore cookie restrictions

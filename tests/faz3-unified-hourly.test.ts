@@ -467,7 +467,7 @@ describe("ATMOS v5 — FAZ 3: İkonlu, Jargonsuz & 3D-Senkron Birleşik Saatlik 
     // Şimdi (idx = 0) sütunu Hero ile birebir aynı 14.6° küsüratlı sıcaklığı ve KB 18 km/s rüzgarı gösterir
     expect(html).toContain("Şimdi");
     expect(html).toContain("14.6°");
-    expect(html).toContain("KB 18 km/s");
+    expect(html).toContain("KB 18 km/sa");
   });
 
   it("2. HourlyForecastStrip çıktısında rasathane/model jargonu, çakışan w-12 Y-ekseni ve koyu opak kenar maskesi (%0) bulunmaz; şeffaf CSS mask-image kullanılır", () => {
@@ -584,7 +584,7 @@ describe("ATMOS v5 — FAZ 3: İkonlu, Jargonsuz & 3D-Senkron Birleşik Saatlik 
 
     // Rüzgar yön oku + Türkçe yön kısaltması + hız
     expect(htmlNow).toContain("transform:rotate(135deg)"); // (315 + 180) % 360 = 135deg
-    expect(htmlNow).toContain("KB 18 km/s");
+    expect(htmlNow).toContain("KB 18 km/sa");
 
     // Durum B: selectedIndex = 3 (Yoğun Kar saati seçili) -> Şimdi'ye dön görünür + tek satır özet + Kar Tutma rozeti
     const htmlSnowSelected = renderToStaticMarkup(
@@ -608,7 +608,7 @@ describe("ATMOS v5 — FAZ 3: İkonlu, Jargonsuz & 3D-Senkron Birleşik Saatlik 
     expect(htmlSnowSelected).toContain("%89");
     expect(htmlSnowSelected).toContain("Yoğun Kar");
     expect(htmlSnowSelected).toContain("2.8 cm/sa");
-    expect(htmlSnowSelected).toContain("KD 14 km/s · Hamle 22 km/s");
+    expect(htmlSnowSelected).toContain("KD 14 km/sa · Hamle 22 km/sa");
     expect(htmlSnowSelected).toContain("Kar Tutma 2.2 cm/sa");
 
     // Durum C: selectedIndex = 4 (Şimşekli fırtına saati seçili) -> Şimşek Riski %62 rozeti görünür
@@ -624,7 +624,7 @@ describe("ATMOS v5 — FAZ 3: İkonlu, Jargonsuz & 3D-Senkron Birleşik Saatlik 
       })
     );
     expect(htmlStormSelected).toContain("Şimşek Riski %62");
-    expect(htmlStormSelected).toContain("KD 34 km/s · Hamle 56 km/s");
+    expect(htmlStormSelected).toContain("KD 34 km/sa · Hamle 56 km/sa");
 
     // Durum D: Imperial birim sisteminde sıfır metrik sızıntı (°F, mph, in)
     const htmlImperial = renderToStaticMarkup(
@@ -641,7 +641,7 @@ describe("ATMOS v5 — FAZ 3: İkonlu, Jargonsuz & 3D-Senkron Birleşik Saatlik 
     expect(htmlImperial).toContain("mph");
     expect(htmlImperial).toContain("in/sa");
     expect(htmlImperial).toContain("°F");
-    expect(htmlImperial).not.toContain("km/s");
+    expect(htmlImperial).not.toContain("km/sa");
     expect(htmlImperial).not.toContain("mm/sa");
     expect(htmlImperial).not.toContain("°C");
 

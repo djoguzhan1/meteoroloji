@@ -2,10 +2,13 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   ChevronDown,
   ChevronUp,
   CloudRain,
   Crosshair,
+  Eye,
+  EyeOff,
   Layers,
   Lock,
   Map as MapIcon,
@@ -15,12 +18,41 @@ import {
   Plus,
   RefreshCw,
   Satellite,
+  Sparkles,
   Unlock,
   Waves,
-  Wind
+  Wind,
+  X
 } from "lucide-react";
 import { useWeatherStatus } from "@/context/WeatherContext";
+import {
+  BURSA_PHENOMENON_IDS,
+  buildBursaRadarWarningAriaLabel,
+  declutterBursaWarningSymbols,
+  formatBursaEtaBadgeTr,
+  formatBursaRegimeLabelTr,
+  formatCompactBursaWarningPillTr,
+  getBursaPhenomenonVisualSpec,
+  getBursaSeverityPalette,
+  mergeBursaRadarWarnings,
+  sortBursaWarningSymbols,
+  type BursaPhenomenonSvgShape
+} from "@/lib/bursa-radar-warning-ui";
 import { isTrProvinceCode, type TrProvinceCode } from "@/lib/provinces/types";
+import {
+  RadarLabelCollider,
+  declutterInitiationHotspots,
+  estimateRadarPillSize,
+  formatCompactHotspotPillTr,
+  formatDissipationReasonBadgeTr,
+  formatSystemRegimeLabelTr,
+  getDbzStrokeColorHex,
+  getRadarHudReservedRects,
+  getRegimeBadgeStyle,
+  interpolateMassAlongWaypoints,
+  isPolledCoordCompatible,
+  mergeRadarSystemIntel
+} from "@/lib/radar-intel-ui";
 import {
   RAINVIEWER_LEGEND_GRADIENT,
   buildRainViewerTileUrl,
@@ -35,11 +67,15 @@ import {
   formatWindSpeed
 } from "@/lib/weather-client";
 import type {
+  BursaRadarWarningPayload,
+  BursaRadarWarningSymbol,
   GeoLocation,
+  LifecycleWaypoint,
   LightningCellVector,
   MetarObservation,
   RadarFrame,
   RadarMetadata,
+  RadarSystemIntelligencePayload,
   UnitSystem,
   WindGridBundle
 } from "@/lib/weather-types";
@@ -144,9 +180,18 @@ export interface RadarCanvasTapResolution {
   hitProvince: DecodedTr81Province | null;
 }
 
+export interface LiveRadarIntelSelection {
+  kind: "mass" | "hotspot";
+  id: string;
+  coupledHourIdx: number;
+  coupledHourIso: string;
+}
+
 export interface LiveRadarMapProps {
   selectedLat: number;
   selectedLon: number;
+  selectedElevationM?: number | null;
+  selectedDistrict?: string | null;
   selectedProvinceCode?: string | null;
   selectedProvinceName?: string | null;
   activeWaterBody?: {
@@ -172,6 +217,14 @@ export interface LiveRadarMapProps {
   convectiveCells?: LightningCellVector[];
   advectionFromDeg?: number;
   advectionSpeedKmh?: number;
+  bursaWarnings?: BursaRadarWarningPayload | null;
+  systemIntel?: RadarSystemIntelligencePayload | null;
+  selectedIntelEntityId?: string | null;
+  onSelectIntelEntity?: (selection: LiveRadarIntelSelection | null) => void;
+  previewOffsetMin?: number | null;
+  onSystemIntelPolled?: (intel: RadarSystemIntelligencePayload | null) => void;
+  onBursaWarningsPolled?: (payload: BursaRadarWarningPayload | null) => void;
+  initialOverlayMode?: OverlayLayerMode;
   onFrameStateChange?: (state: LiveRadarFrameState) => void;
 }
 
@@ -914,6 +967,7 @@ export async function resolveRadarClickReverseGeocode(params: {
 }
 
 function clamp(val: number, min: number, max: number): number {
+  if (!Number.isFinite(val)) return min;
   return Math.max(min, Math.min(max, val));
 }
 
@@ -1064,9 +1118,248 @@ interface ActivePointerSample {
   pointerType: string;
 }
 
+function renderBursaPhenomenonSvg(
+  svg: BursaPhenomenonSvgShape,
+  accentHex: string,
+  sizeClass = "h-3.5 w-3.5"
+) {
+  return (
+    <svg
+      viewBox={svg.viewBox}
+      fill="none"
+      stroke={accentHex}
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={sizeClass}
+      aria-hidden="true"
+    >
+      {svg.paths.map((d, idx) => (
+        <path key={`p-${idx}`} d={d} />
+      ))}
+      {svg.lines?.map((ln, idx) => (
+        <line key={`l-${idx}`} x1={ln.x1} y1={ln.y1} x2={ln.x2} y2={ln.y2} />
+      ))}
+      {svg.circles?.map((c, idx) => (
+        <circle
+          key={`c-${idx}`}
+          cx={c.cx}
+          cy={c.cy}
+          r={c.r}
+          fill={accentHex}
+          fillOpacity="0.28"
+        />
+      ))}
+      {svg.polygons?.map((pts, idx) => (
+        <polygon
+          key={`g-${idx}`}
+          points={pts}
+          fill={accentHex}
+          fillOpacity="0.85"
+        />
+      ))}
+    </svg>
+  );
+}
+
+const StaticTileLayer = memo(function StaticTileLayer({
+  kind,
+  basemap,
+  zoom,
+  tiles
+}: {
+  kind: "base" | "reference";
+  basemap: BasemapMode;
+  zoom: number;
+  tiles: readonly PositionedSlippyTile[];
+}) {
+  if (kind === "reference") {
+    return (
+      <div className="pointer-events-none absolute inset-0 opacity-75">
+        {tiles.map((t) => (
+          <img
+            key={`ref-${t.key}`}
+            src={`https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/${zoom}/${t.y}/${t.wrapX}`}
+            alt=""
+            draggable={false}
+            onError={(ev) => {
+              (ev.currentTarget as HTMLImageElement).style.opacity = "0";
+            }}
+            className="absolute block max-w-none"
+            style={{
+              width: t.sizePx,
+              height: t.sizePx,
+              left: t.left,
+              top: t.top
+            }}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="pointer-events-none absolute inset-0"
+      style={{
+        filter:
+          basemap === "satellite"
+            ? "brightness(0.74) contrast(1.06) saturate(0.86)"
+            : "brightness(0.90) contrast(1.08)"
+      }}
+    >
+      {tiles.map((t) => (
+        <img
+          key={`base-${basemap}-${t.key}`}
+          src={
+            basemap === "satellite"
+              ? `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${t.y}/${t.wrapX}`
+              : `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${zoom}/${t.y}/${t.wrapX}`
+          }
+          alt=""
+          draggable={false}
+          className="absolute block max-w-none"
+          style={{
+            width: t.sizePx,
+            height: t.sizePx,
+            left: t.left,
+            top: t.top
+          }}
+        />
+      ))}
+    </div>
+  );
+});
+
+const RadarTileLayer = memo(function RadarTileLayer({
+  host,
+  displayRadarFrame,
+  radarZoom,
+  tiles,
+  failedRadarTileKeys,
+  buildTileUrl,
+  onTileLoad,
+  onTileError
+}: {
+  host: string;
+  displayRadarFrame: RadarFrame;
+  radarZoom: number;
+  tiles: readonly PositionedSlippyTile[];
+  failedRadarTileKeys: ReadonlySet<string>;
+  buildTileUrl: (
+    host: string,
+    framePath: string,
+    rZoom: number,
+    wrapX: number,
+    ty: number
+  ) => string;
+  onTileLoad: (tileErrorKey: string) => void;
+  onTileError: (tileErrorKey: string) => void;
+}) {
+  return (
+    <div className="pointer-events-none absolute inset-0 opacity-85">
+      {tiles.map((t) => {
+        const tileErrorKey = `${displayRadarFrame.path}:${t.key}`;
+        const isTileFailed = failedRadarTileKeys.has(tileErrorKey);
+        return (
+          <img
+            key={`radar-${t.key}`}
+            src={buildTileUrl(host, displayRadarFrame.path, radarZoom, t.wrapX, t.y)}
+            alt=""
+            draggable={false}
+            onLoad={() => onTileLoad(tileErrorKey)}
+            onError={() => onTileError(tileErrorKey)}
+            className="absolute block max-w-none transition-opacity duration-150"
+            style={{
+              width: t.sizePx,
+              height: t.sizePx,
+              left: t.left,
+              top: t.top,
+              opacity: isTileFailed ? 0 : 1,
+              imageRendering: "auto"
+            }}
+          />
+        );
+      })}
+    </div>
+  );
+});
+
+const TrBordersSvgLayer = memo(function TrBordersSvgLayer({
+  trBorderPaths,
+  width,
+  height,
+  basemap,
+  zoom
+}: {
+  trBorderPaths: {
+    allArcsD: string;
+    activeD: string;
+    hoveredD: string;
+  };
+  width: number;
+  height: number;
+  basemap: BasemapMode;
+  zoom: number;
+}) {
+  return (
+    <svg
+      viewBox={`0 0 ${Math.max(1, width)} ${Math.max(1, height)}`}
+      className="pointer-events-none absolute inset-0 z-[8] h-full w-full overflow-hidden"
+      aria-hidden="true"
+    >
+      {trBorderPaths.allArcsD && (
+        <path
+          d={trBorderPaths.allArcsD}
+          fill="none"
+          stroke={
+            basemap === "satellite"
+              ? "rgba(248, 250, 252, 0.38)"
+              : "rgba(148, 210, 250, 0.28)"
+          }
+          strokeWidth={zoom >= 7 ? 1.15 : 0.9}
+          strokeLinejoin="round"
+          strokeLinecap="round"
+        />
+      )}
+      {trBorderPaths.hoveredD && (
+        <path
+          d={trBorderPaths.hoveredD}
+          fill="rgba(56, 189, 248, 0.06)"
+          fillRule="evenodd"
+          stroke="rgba(56, 189, 248, 0.62)"
+          strokeWidth="1.35"
+          strokeLinejoin="round"
+        />
+      )}
+      {trBorderPaths.activeD && (
+        <>
+          <path
+            d={trBorderPaths.activeD}
+            fill="rgba(56, 189, 248, 0.08)"
+            fillRule="evenodd"
+            stroke="rgba(245, 158, 11, 0.48)"
+            strokeWidth={zoom >= 7 ? 4.2 : 3.4}
+            strokeLinejoin="round"
+          />
+          <path
+            d={trBorderPaths.activeD}
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth={zoom >= 7 ? 1.9 : 1.55}
+            strokeLinejoin="round"
+          />
+        </>
+      )}
+    </svg>
+  );
+});
+
 function LiveRadarMapBase({
   selectedLat,
   selectedLon,
+  selectedElevationM = null,
+  selectedDistrict = null,
   selectedProvinceCode,
   selectedProvinceName,
   activeWaterBody,
@@ -1081,6 +1374,14 @@ function LiveRadarMapBase({
   convectiveCells,
   advectionFromDeg,
   advectionSpeedKmh,
+  bursaWarnings,
+  systemIntel,
+  selectedIntelEntityId,
+  onSelectIntelEntity,
+  previewOffsetMin = null,
+  onSystemIntelPolled,
+  onBursaWarningsPolled,
+  initialOverlayMode = "both",
   onFrameStateChange
 }: LiveRadarMapProps) {
   const { recoveryCount, isOffline } = useWeatherStatus();
@@ -1102,10 +1403,12 @@ function LiveRadarMapBase({
   const prevTargetRef = useRef<{
     lat: number;
     lon: number;
+    elevation: number | null | undefined;
     provinceCode: string | null | undefined;
   }>({
     lat: selectedLat,
     lon: selectedLon,
+    elevation: selectedElevationM,
     provinceCode: selectedProvinceCode
   });
 
@@ -1119,21 +1422,33 @@ function LiveRadarMapBase({
   const { center, zoom } = view;
 
   const [basemap, setBasemap] = useState<BasemapMode>("dark");
-  const [overlayMode, setOverlayMode] = useState<OverlayLayerMode>("both");
+  const [overlayMode, setOverlayMode] = useState<OverlayLayerMode>(initialOverlayMode);
+  const [selectedWarningId, setSelectedWarningId] = useState<string | null>(null);
+  const [hoveredWarningId, setHoveredWarningId] = useState<string | null>(null);
+  const [bursaBrainLegendOpen, setBursaBrainLegendOpen] = useState(false);
+  const [showIntelOverlay, setShowIntelOverlay] = useState(true);
+  const [intelAnimating, setIntelAnimating] = useState(true);
+  const [animOffsetMin, setAnimOffsetMin] = useState(0);
 
   const [radar, setRadar] = useState<RadarMetadata | null>(null);
+  const [polledRadarElev, setPolledRadarElev] = useState<number | null>(null);
   const [radarStale, setRadarStale] = useState(false);
   const [radarError, setRadarError] = useState<string | null>(null);
   const [loadingRadar, setLoadingRadar] = useState(true);
   const [frameIdx, setFrameIdx] = useState(0);
   const [renderedFrame, setRenderedFrame] = useState<RadarFrame | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [failedRadarTileKeys, setFailedRadarTileKeys] = useState<Set<string>>(() => new Set());
 
   const [windGrid, setWindGrid] = useState<WindGridBundle | null>(null);
   const [windStale, setWindStale] = useState(false);
   const [windLoading, setWindLoading] = useState(false);
 
   const radarRef = useRef<RadarMetadata | null>(null);
+  const onSystemIntelPolledRef = useRef(onSystemIntelPolled);
+  const onBursaWarningsPolledRef = useRef(onBursaWarningsPolled);
+  const radarFetchSeqRef = useRef(0);
+  const radarAbortRef = useRef<AbortController | null>(null);
   const decodedFrameSetRef = useRef<Set<string>>(new Set());
   const wheelAccumRef = useRef<{ sum: number; lastMs: number }>({ sum: 0, lastMs: 0 });
   const hoverCheckMsRef = useRef<number>(0);
@@ -1176,6 +1491,21 @@ function LiveRadarMapBase({
   useEffect(() => {
     radarRef.current = radar;
   }, [radar]);
+
+  useEffect(() => {
+    onSystemIntelPolledRef.current = onSystemIntelPolled;
+  }, [onSystemIntelPolled]);
+
+  useEffect(() => {
+    onBursaWarningsPolledRef.current = onBursaWarningsPolled;
+  }, [onBursaWarningsPolled]);
+
+  useEffect(() => {
+    return () => {
+      radarAbortRef.current?.abort();
+      radarAbortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     viewRef.current = view;
@@ -1221,18 +1551,29 @@ function LiveRadarMapBase({
     return () => mql.removeEventListener?.("change", onChange);
   }, []);
 
-  // Synchronize map center and purge stale city wind-grid state whenever selected city/province changes
+  // Synchronize map center and purge stale city/elevation state whenever selected location/province changes
   useEffect(() => {
     let active = true;
     const prev = prevTargetRef.current;
+    const elevChanged =
+      typeof selectedElevationM === "number" &&
+      Number.isFinite(selectedElevationM) &&
+      typeof prev.elevation === "number" &&
+      Number.isFinite(prev.elevation) &&
+      Math.abs(selectedElevationM - prev.elevation) > 65;
+    const provinceSwitched = Boolean(
+      selectedProvinceCode &&
+        prev.provinceCode &&
+        selectedProvinceCode !== prev.provinceCode
+    );
     const movedFar =
       Math.hypot(selectedLat - prev.lat, selectedLon - prev.lon) > 0.03 ||
-      (selectedProvinceCode &&
-        prev.provinceCode &&
-        selectedProvinceCode !== prev.provinceCode);
+      provinceSwitched ||
+      elevChanged;
     prevTargetRef.current = {
       lat: selectedLat,
       lon: selectedLon,
+      elevation: selectedElevationM,
       provinceCode: selectedProvinceCode
     };
 
@@ -1242,12 +1583,28 @@ function LiveRadarMapBase({
     }
     pendingCenterRef.current = null;
 
+    if (movedFar) {
+      radarAbortRef.current?.abort();
+      radarAbortRef.current = null;
+      radarFetchSeqRef.current += 1;
+      radarRef.current = null;
+    }
+
     queueMicrotask(() => {
       if (!active) return;
       if (movedFar) {
         setWindGrid(null);
         setWindStale(false);
         setHoveredProvinceCode(null);
+        setRadar(null);
+        setPolledRadarElev(null);
+        setRenderedFrame(null);
+        setFrameIdx(0);
+        setSelectedWarningId(null);
+        setHoveredWarningId(null);
+        setAnimOffsetMin(0);
+        onSystemIntelPolledRef.current?.(null);
+        onBursaWarningsPolledRef.current?.(null);
       }
       setView((cur) => ({
         ...cur,
@@ -1257,7 +1614,7 @@ function LiveRadarMapBase({
     return () => {
       active = false;
     };
-  }, [selectedLat, selectedLon, selectedProvinceCode]);
+  }, [selectedLat, selectedLon, selectedElevationM, selectedProvinceCode]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -1379,22 +1736,81 @@ function LiveRadarMapBase({
     };
   }, []);
 
+  // Resolve active Turkish province (`TR-01`..`TR-81`) or `null` when outside Turkey
+  const effectiveTrProvinceCode = useMemo((): TrProvinceCode | null => {
+    if (isTrProvinceCode(selectedProvinceCode)) return selectedProvinceCode;
+    if (selectedProvinceCode === "GLOBAL") return null;
+    if (trTopo) {
+      return findTrProvinceAtLatLon(trTopo, selectedLat, selectedLon)?.code ?? null;
+    }
+    return null;
+  }, [selectedProvinceCode, trTopo, selectedLat, selectedLon]);
+
+  const effectiveProvinceKey = useMemo(() => {
+    if (effectiveTrProvinceCode) return effectiveTrProvinceCode;
+    if (selectedProvinceCode === "GLOBAL") return "GLOBAL";
+    return null;
+  }, [effectiveTrProvinceCode, selectedProvinceCode]);
+
+  const isBursaProvinceSelected = effectiveTrProvinceCode === "TR-16";
+
   const loadRadar = useCallback(async (background = false) => {
+    radarAbortRef.current?.abort();
+    const controller = new AbortController();
+    radarAbortRef.current = controller;
+    const seq = ++radarFetchSeqRef.current;
+
     if (!background && !radarRef.current) {
       setLoadingRadar(true);
     }
     setRadarError(null);
+    const reqElev =
+      typeof selectedElevationM === "number" && Number.isFinite(selectedElevationM)
+        ? Math.round(selectedElevationM)
+        : null;
+    const qs = new URLSearchParams({
+      lat: selectedLat.toFixed(4),
+      lon: selectedLon.toFixed(4)
+    });
+    if (reqElev !== null) {
+      qs.set("elev", String(reqElev));
+    }
+    const cleanDistrict = selectedDistrict?.trim();
+    if (cleanDistrict) {
+      qs.set("district", cleanDistrict);
+    }
+    const bursaBaseEndpoint = "/api/radar?province=TR-16";
+    const radarEndpoint = isBursaProvinceSelected
+      ? `${bursaBaseEndpoint}&${qs.toString()}`
+      : `/api/radar?${qs.toString()}${
+          effectiveProvinceKey ? `&province=${encodeURIComponent(effectiveProvinceKey)}` : ""
+        }`;
     try {
-      const res = await fetch("/api/radar", {
-        cache: background || radarRef.current ? "no-store" : "default"
+      const res = await fetch(radarEndpoint, {
+        cache: "no-store",
+        signal: controller.signal
       });
+      if (controller.signal.aborted || seq !== radarFetchSeqRef.current) return;
       if (!res.ok) {
         const body = await res.json().catch(() => null);
         throw new Error(body?.error ?? `HTTP ${res.status}`);
       }
-      const data: RadarMetadata = await res.json();
+      const rawData: RadarMetadata = await res.json();
+      if (controller.signal.aborted || seq !== radarFetchSeqRef.current) return;
+      const data: RadarMetadata = isBursaProvinceSelected
+        ? rawData
+        : { ...rawData, bursaWarnings: undefined };
       const prevRadar = radarRef.current;
+      if (prevRadar?.host !== data.host) {
+        decodedFrameSetRef.current.clear();
+        setFailedRadarTileKeys(new Set());
+      }
       setRadar(data);
+      setPolledRadarElev(reqElev);
+      onSystemIntelPolledRef.current?.(data.systemIntel ?? null);
+      onBursaWarningsPolledRef.current?.(
+        isBursaProvinceSelected ? (data.bursaWarnings ?? null) : null
+      );
       setRadarStale((data.freshness?.status ?? "live") !== "live");
       setRadarError(null);
 
@@ -1403,7 +1819,12 @@ function LiveRadarMapBase({
         setFrameIdx(initialIdx);
         setRenderedFrame(data.frames[initialIdx] ?? null);
       } else {
+        const prevLatestPastIdx = resolveInitialObservedFrameIndex(prevRadar);
         setFrameIdx((prev) => {
+          const wasAtLatestPast = prev === prevLatestPastIdx;
+          if (wasAtLatestPast) {
+            return initialIdx;
+          }
           const prevFrameTime = prevRadar.frames[prev]?.time;
           if (prevFrameTime !== undefined) {
             const matchedIdx = data.frames.findIndex((f) => f.time === prevFrameTime);
@@ -1413,6 +1834,13 @@ function LiveRadarMapBase({
         });
       }
     } catch (e) {
+      if (
+        controller.signal.aborted ||
+        (e instanceof Error && e.name === "AbortError") ||
+        seq !== radarFetchSeqRef.current
+      ) {
+        return;
+      }
       if (radarRef.current && radarRef.current.frames.length > 0) {
         setRadarStale(true);
         setRadarError(null);
@@ -1422,9 +1850,18 @@ function LiveRadarMapBase({
         );
       }
     } finally {
-      setLoadingRadar(false);
+      if (!controller.signal.aborted && seq === radarFetchSeqRef.current) {
+        setLoadingRadar(false);
+      }
     }
-  }, []);
+  }, [
+    isBursaProvinceSelected,
+    selectedLat,
+    selectedLon,
+    selectedElevationM,
+    effectiveProvinceKey,
+    selectedDistrict
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -1662,11 +2099,11 @@ function LiveRadarMapBase({
     const waitAll = Promise.allSettled(
       radarLayout.tiles.map(
         (t) =>
-          new Promise<void>((resolve) => {
+          new Promise<boolean>((resolve) => {
             const img = new window.Image();
             img.decoding = "async";
-            img.onload = () => resolve();
-            img.onerror = () => resolve();
+            img.onload = () => resolve(true);
+            img.onerror = () => resolve(false);
             img.src = buildRadarTileUrl(
               radar.host,
               activeFrame.path,
@@ -1685,10 +2122,15 @@ function LiveRadarMapBase({
       }
     }, 360);
 
-    void waitAll.then(() => {
+    void waitAll.then((results) => {
       window.clearTimeout(fallbackTimer);
       if (cancelled) return;
-      decodedFrameSetRef.current.add(cacheSig);
+      const loadedCount = results.filter(
+        (r) => r.status === "fulfilled" && r.value === true
+      ).length;
+      if (loadedCount > 0) {
+        decodedFrameSetRef.current.add(cacheSig);
+      }
       setRenderedFrame(activeFrame);
     });
 
@@ -1696,7 +2138,8 @@ function LiveRadarMapBase({
       cancelled = true;
       window.clearTimeout(fallbackTimer);
       for (const img of loaders) {
-        if (!img.complete) img.src = "";
+        img.onload = null;
+        img.onerror = null;
       }
     };
   }, [radar, activeFrame, overlayMode, radarLayout, radarViewportSig, buildRadarTileUrl]);
@@ -1738,16 +2181,16 @@ function LiveRadarMapBase({
       for (const f of orderedFrames) {
         const sig = `${radarViewportSig}:${f.path}`;
         if (decodedFrameSetRef.current.has(sig)) continue;
-        const framePromises: Promise<void>[] = [];
+        const framePromises: Promise<boolean>[] = [];
         for (const t of visibleTiles) {
           if (budget <= 0) break;
           budget--;
           framePromises.push(
-            new Promise<void>((resolve) => {
+            new Promise<boolean>((resolve) => {
               const img = new window.Image();
               img.decoding = "async";
-              img.onload = () => resolve();
-              img.onerror = () => resolve();
+              img.onload = () => resolve(true);
+              img.onerror = () => resolve(false);
               img.src = buildRadarTileUrl(
                 radar.host,
                 f.path,
@@ -1760,8 +2203,14 @@ function LiveRadarMapBase({
           );
         }
         if (framePromises.length === visibleTiles.length) {
-          void Promise.allSettled(framePromises).then(() => {
-            if (!cancelled) decodedFrameSetRef.current.add(sig);
+          void Promise.allSettled(framePromises).then((results) => {
+            if (cancelled) return;
+            const loadedCount = results.filter(
+              (r) => r.status === "fulfilled" && r.value === true
+            ).length;
+            if (loadedCount > 0) {
+              decodedFrameSetRef.current.add(sig);
+            }
           });
         }
         if (budget <= 0) break;
@@ -1772,7 +2221,8 @@ function LiveRadarMapBase({
       cancelled = true;
       window.clearTimeout(timer);
       for (const img of createdImages) {
-        if (!img.complete) img.src = "";
+        img.onload = null;
+        img.onerror = null;
       }
     };
   }, [radar, radarLayout, radarViewportSig, overlayMode, isDragging, frameIdx, buildRadarTileUrl]);
@@ -1791,16 +2241,6 @@ function LiveRadarMapBase({
     },
     [centerWorldX, centerWorldY, size.height, size.width, zoom]
   );
-
-  // Resolve active Turkish province (`TR-01`..`TR-81`) or `null` when outside Turkey
-  const effectiveTrProvinceCode = useMemo((): TrProvinceCode | null => {
-    if (isTrProvinceCode(selectedProvinceCode)) return selectedProvinceCode;
-    if (selectedProvinceCode === "GLOBAL") return null;
-    if (trTopo) {
-      return findTrProvinceAtLatLon(trTopo, selectedLat, selectedLon)?.code ?? null;
-    }
-    return null;
-  }, [selectedProvinceCode, trTopo, selectedLat, selectedLon]);
 
   const isNonBursaSelection =
     Boolean(effectiveTrProvinceCode && effectiveTrProvinceCode !== "TR-16") ||
@@ -2341,7 +2781,12 @@ function LiveRadarMapBase({
       return;
     }
     if (e.key === " ") {
-      if ((overlayMode === "both" || overlayMode === "radar") && radar && radar.frames.length >= 2) {
+      if (
+        !prefersReducedMotion &&
+        (overlayMode === "both" || overlayMode === "radar") &&
+        radar &&
+        radar.frames.length >= 2
+      ) {
         e.preventDefault();
         setPlaying((p) => !p);
       }
@@ -2408,10 +2853,27 @@ function LiveRadarMapBase({
     });
   }, [activeFrame, frameTimingInfo.deltaMin, frameTimingInfo.isForecast]);
 
-  const baseTileUrl = (z: number, y: number, x: number) =>
-    basemap === "satellite"
-      ? `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`
-      : `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${z}/${y}/${x}`;
+  const handleRadarTileLoad = useCallback((tileErrorKey: string) => {
+    setFailedRadarTileKeys((prev) => {
+      if (!prev.has(tileErrorKey)) return prev;
+      const next = new Set(prev);
+      next.delete(tileErrorKey);
+      return next;
+    });
+  }, []);
+
+  const handleRadarTileError = useCallback((tileErrorKey: string) => {
+    setFailedRadarTileKeys((prev) => {
+      if (prev.has(tileErrorKey)) return prev;
+      const next = new Set(prev);
+      if (next.size >= 256) {
+        const oldest = next.values().next().value;
+        if (oldest !== undefined) next.delete(oldest);
+      }
+      next.add(tileErrorKey);
+      return next;
+    });
+  }, []);
 
   const showRadar = overlayMode === "both" || overlayMode === "radar";
   const showWind = overlayMode === "both" || overlayMode === "wind";
@@ -2521,6 +2983,661 @@ function LiveRadarMapBase({
     size.height
   ]);
 
+  const mergedBursaWarnings = useMemo(() => {
+    if (!isBursaProvinceSelected) return null;
+    return mergeBursaRadarWarnings(
+      bursaWarnings,
+      radar?.bursaWarnings,
+      effectiveTrProvinceCode
+    );
+  }, [isBursaProvinceSelected, bursaWarnings, radar?.bursaWarnings, effectiveTrProvinceCode]);
+
+  const declutteredBursaWarnings = useMemo(() => {
+    if (
+      !isBursaProvinceSelected ||
+      !showRadar ||
+      !mergedBursaWarnings ||
+      mergedBursaWarnings.symbols.length === 0
+    ) {
+      return null;
+    }
+    return declutterBursaWarningSymbols({
+      symbols: mergedBursaWarnings.symbols,
+      projectToScreen,
+      viewportWidth: size.width,
+      viewportHeight: size.height,
+      zoom
+    });
+  }, [
+    isBursaProvinceSelected,
+    showRadar,
+    mergedBursaWarnings,
+    projectToScreen,
+    size.width,
+    size.height,
+    zoom
+  ]);
+
+  const sortedBursaWarningSymbols = useMemo(() => {
+    if (!isBursaProvinceSelected || !mergedBursaWarnings?.symbols.length) {
+      return [];
+    }
+    return sortBursaWarningSymbols(mergedBursaWarnings.symbols);
+  }, [isBursaProvinceSelected, mergedBursaWarnings]);
+
+  const activeWarningId = selectedWarningId ?? hoveredWarningId;
+
+  const activeBursaWarning = useMemo((): BursaRadarWarningSymbol | null => {
+    if (
+      !isBursaProvinceSelected ||
+      !showRadar ||
+      !activeWarningId ||
+      !mergedBursaWarnings?.symbols.length
+    ) {
+      return null;
+    }
+    return mergedBursaWarnings.symbols.find((s) => s.id === activeWarningId) ?? null;
+  }, [isBursaProvinceSelected, showRadar, activeWarningId, mergedBursaWarnings]);
+
+  const activeSystemIntel = useMemo(() => {
+    const polledIntel = radar?.systemIntel;
+    const polledCompatible = isPolledCoordCompatible(
+      polledIntel,
+      selectedLat,
+      selectedLon,
+      effectiveProvinceKey,
+      selectedElevationM,
+      polledRadarElev
+    );
+    return mergeRadarSystemIntel(
+      systemIntel,
+      polledCompatible ? polledIntel : null,
+      undefined,
+      undefined,
+      effectiveProvinceKey
+    );
+  }, [
+    systemIntel,
+    radar?.systemIntel,
+    effectiveProvinceKey,
+    selectedLat,
+    selectedLon,
+    selectedElevationM,
+    polledRadarElev
+  ]);
+
+  const hasIntelEntities = Boolean(
+    activeSystemIntel &&
+      (activeSystemIntel.extractedMasses.length > 0 ||
+        activeSystemIntel.initiationHotspots.length > 0)
+  );
+
+  const isTimelineForecastLocked =
+    frameTimingInfo.isForecast && frameTimingInfo.deltaMin >= 5;
+
+  useEffect(() => {
+    if (
+      !showRadar ||
+      !showIntelOverlay ||
+      !hasIntelEntities ||
+      prefersReducedMotion ||
+      !intelAnimating ||
+      previewOffsetMin !== null ||
+      isTimelineForecastLocked
+    ) {
+      return;
+    }
+
+    let rafId = 0;
+    let startMs: number | null = null;
+    let lastCommitMs = 0;
+    const cycleMs = 10_000;
+
+    const tick = (nowMs: number) => {
+      if (startMs === null) startMs = nowMs;
+      if (nowMs - lastCommitMs >= 33) {
+        lastCommitMs = nowMs;
+        const frac = ((nowMs - startMs) % cycleMs) / cycleMs;
+        setAnimOffsetMin(frac * 180);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [
+    showRadar,
+    showIntelOverlay,
+    hasIntelEntities,
+    prefersReducedMotion,
+    intelAnimating,
+    previewOffsetMin,
+    isTimelineForecastLocked
+  ]);
+
+  const lifecycleT = useMemo(() => {
+    if (typeof previewOffsetMin === "number" && Number.isFinite(previewOffsetMin)) {
+      return clamp(previewOffsetMin, 0, 180);
+    }
+    if (isTimelineForecastLocked) {
+      return clamp(frameTimingInfo.deltaMin, 0, 180);
+    }
+    return clamp(animOffsetMin, 0, 180);
+  }, [previewOffsetMin, isTimelineForecastLocked, frameTimingInfo.deltaMin, animOffsetMin]);
+
+  const intelVisualScene = useMemo(() => {
+    if (!showRadar || !showIntelOverlay || !activeSystemIntel || !hasIntelEntities) {
+      return null;
+    }
+
+    const pxPerKmAtLat = (lat: number): number => {
+      if (!Number.isFinite(lat)) return 1;
+      const metersPerPx =
+        (156543.03392 * Math.cos((lat * Math.PI) / 180)) / Math.pow(2, zoom);
+      const pxPerKm = 1000 / Math.max(10, metersPerPx);
+      return Number.isFinite(pxPerKm) ? pxPerKm : 1;
+    };
+
+    const buildConeAndSpline = (waypoints: readonly LifecycleWaypoint[]) => {
+      if (!waypoints || waypoints.length < 2) {
+        return { splinePoints: "", conePolygon: "" };
+      }
+      const pts: Array<{ x: number; y: number; rPx: number }> = [];
+      for (const wp of waypoints) {
+        if (!Number.isFinite(wp.lat) || !Number.isFinite(wp.lon)) continue;
+        const s = projectToScreen(wp.lat, wp.lon);
+        if (!Number.isFinite(s.x) || !Number.isFinite(s.y)) continue;
+        const rawRadiusKm = Number.isFinite(wp.corridorRadiusKm) ? wp.corridorRadiusKm : 6;
+        const rPx = clamp(rawRadiusKm * pxPerKmAtLat(wp.lat), 5, 110);
+        if (!Number.isFinite(rPx)) continue;
+        pts.push({ x: s.x, y: s.y, rPx });
+      }
+      if (pts.length < 2) {
+        return { splinePoints: "", conePolygon: "" };
+      }
+      const splinePoints = pts
+        .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+        .join(" ");
+
+      const leftSide: string[] = [];
+      const rightSide: string[] = [];
+      for (let i = 0; i < pts.length; i++) {
+        const prev = pts[Math.max(0, i - 1)];
+        const next = pts[Math.min(pts.length - 1, i + 1)];
+        let dx = next.x - prev.x;
+        let dy = next.y - prev.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-3) {
+          dx = 1;
+          dy = 0;
+        } else {
+          dx /= len;
+          dy /= len;
+        }
+        const nx = -dy;
+        const ny = dx;
+        const r = pts[i].rPx;
+        leftSide.push(`${(pts[i].x + nx * r).toFixed(1)},${(pts[i].y + ny * r).toFixed(1)}`);
+        rightSide.unshift(`${(pts[i].x - nx * r).toFixed(1)},${(pts[i].y - ny * r).toFixed(1)}`);
+      }
+      return {
+        splinePoints,
+        conePolygon: [...leftSide, ...rightSide].join(" ")
+      };
+    };
+
+    const masses = activeSystemIntel.extractedMasses
+      .map((mass) => {
+        const geom = buildConeAndSpline(mass.waypoints);
+        const interp = interpolateMassAlongWaypoints(mass.waypoints, lifecycleT);
+        const anchorLat = interp ? interp.lat : mass.centroidLat;
+        const anchorLon = interp ? interp.lon : mass.centroidLon;
+        if (!Number.isFinite(anchorLat) || !Number.isFinite(anchorLon)) {
+          return null;
+        }
+        const pos = projectToScreen(anchorLat, anchorLon);
+        if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+          return null;
+        }
+        const pxPerKm = pxPerKmAtLat(anchorLat);
+        const dbz = Number.isFinite(interp?.dbz)
+          ? interp!.dbz
+          : Number.isFinite(mass.peakDbz)
+            ? mass.peakDbz
+            : 20;
+        const stage = interp ? interp.stage : mass.stage;
+        const strokeColor = getDbzStrokeColorHex(dbz);
+        const safeAspectRatio = Number.isFinite(mass.aspectRatio) ? mass.aspectRatio : 1;
+        const isElongated = safeAspectRatio >= 2.2;
+        const safeMajorKm = Number.isFinite(mass.majorAxisKm) ? mass.majorAxisKm : 12;
+        const safeMinorKm = Number.isFinite(mass.minorAxisKm) ? mass.minorAxisKm : 8;
+        const safeOrientationDeg = Number.isFinite(mass.orientationDeg) ? mass.orientationDeg : 0;
+        const majorRadiusPx = clamp((safeMajorKm * 0.5) * pxPerKm, 10, 140);
+        const minorRadiusPx = clamp((safeMinorKm * 0.5) * pxPerKm, 6, 80);
+        const safeInterpRadiusKm =
+          interp && Number.isFinite(interp.radiusKm) ? interp.radiusKm : 8;
+        const circleRPx = clamp(safeInterpRadiusKm * pxPerKm, 9, 64);
+        const pulseScale =
+          !prefersReducedMotion && (stage === "INITIATION" || stage === "INTENSIFYING")
+            ? 1 + 0.08 * Math.sin(lifecycleT * 0.35)
+            : 1;
+        const coreOpacity =
+          stage === "DISSIPATED" ? 0.24 : stage === "WEAKENING" ? 0.52 : 0.84;
+
+        const lastWp =
+          mass.dissipationMinutes !== null && mass.waypoints.length > 0
+            ? mass.waypoints[mass.waypoints.length - 1]
+            : null;
+        const rawTermPt =
+          lastWp && Number.isFinite(lastWp.lat) && Number.isFinite(lastWp.lon)
+            ? projectToScreen(lastWp.lat, lastWp.lon)
+            : null;
+        const termPt =
+          rawTermPt && Number.isFinite(rawTermPt.x) && Number.isFinite(rawTermPt.y)
+            ? rawTermPt
+            : null;
+
+        return {
+          kind: "mass" as const,
+          mass,
+          interp,
+          pos,
+          geom,
+          strokeColor,
+          isElongated,
+          orientationDeg: safeOrientationDeg,
+          majorRadiusPx: majorRadiusPx * pulseScale,
+          minorRadiusPx: minorRadiusPx * pulseScale,
+          circleRPx: circleRPx * pulseScale,
+          coreOpacity,
+          termPt,
+          termLabel:
+            mass.dissipationReasonCode === "DOMAIN_EXIT"
+              ? "Sektör Çıkışı"
+              : mass.dissipationMinutes !== null
+                ? `Bozulma +${mass.dissipationMinutes}dk`
+                : null
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+
+    const occupiedPts: Array<{ x: number; y: number }> = [
+      ...(declutteredBursaWarnings?.visible.map((v) => ({ x: v.x, y: v.y })) ?? []),
+      ...masses.map((m) => ({ x: m.pos.x, y: m.pos.y }))
+    ];
+
+    const declutteredHotspots = declutterInitiationHotspots({
+      hotspots: activeSystemIntel.initiationHotspots,
+      projectToScreen,
+      viewportWidth: size.width,
+      viewportHeight: size.height,
+      zoom,
+      occupiedPoints: occupiedPts,
+      selectedHotspotId: selectedIntelEntityId
+    });
+
+    const visibleHotspotIdSet = new Set(
+      declutteredHotspots.visible.map((v) => v.hotspot.id)
+    );
+    if (selectedIntelEntityId) {
+      const selHot = activeSystemIntel.initiationHotspots.find(
+        (h) => h.id === selectedIntelEntityId
+      );
+      if (selHot) visibleHotspotIdSet.add(selHot.id);
+    }
+
+    const hotspots = activeSystemIntel.initiationHotspots
+      .filter((hotspot) => visibleHotspotIdSet.has(hotspot.id))
+      .map((hotspot) => {
+        const geom = buildConeAndSpline(hotspot.waypoints);
+        const interp = interpolateMassAlongWaypoints(hotspot.waypoints, lifecycleT);
+        const isPreOnset = lifecycleT + 0.01 < hotspot.expectedOnsetMin;
+        const anchorLat = !isPreOnset && interp && interp.active ? interp.lat : hotspot.lat;
+        const anchorLon = !isPreOnset && interp && interp.active ? interp.lon : hotspot.lon;
+        if (!Number.isFinite(anchorLat) || !Number.isFinite(anchorLon)) {
+          return null;
+        }
+        const pos = projectToScreen(anchorLat, anchorLon);
+        if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+          return null;
+        }
+        const pxPerKm = pxPerKmAtLat(anchorLat);
+        const dbz = Number.isFinite(interp?.dbz)
+          ? interp!.dbz
+          : Number.isFinite(hotspot.peakDbzExpected)
+            ? hotspot.peakDbzExpected
+            : 24;
+        const stage = interp ? interp.stage : "INITIATION";
+        const strokeColor = getDbzStrokeColorHex(dbz);
+        const safeInterpRadiusKm =
+          interp && Number.isFinite(interp.radiusKm) ? interp.radiusKm : 7;
+        const circleRPx = clamp(safeInterpRadiusKm * pxPerKm, 8, 56);
+        const coreOpacity =
+          lifecycleT + 0.01 < hotspot.expectedOnsetMin
+            ? 0.25
+            : stage === "DISSIPATED"
+              ? 0.2
+              : stage === "WEAKENING"
+                ? 0.48
+                : 0.78;
+        const lastWp =
+          hotspot.dissipationMinutes !== null && hotspot.waypoints.length > 0
+            ? hotspot.waypoints[hotspot.waypoints.length - 1]
+            : null;
+        const rawTermPt =
+          lastWp && Number.isFinite(lastWp.lat) && Number.isFinite(lastWp.lon)
+            ? projectToScreen(lastWp.lat, lastWp.lon)
+            : null;
+        const termPt =
+          rawTermPt && Number.isFinite(rawTermPt.x) && Number.isFinite(rawTermPt.y)
+            ? rawTermPt
+            : null;
+
+        return {
+          kind: "hotspot" as const,
+          hotspot,
+          interp,
+          pos,
+          geom,
+          strokeColor,
+          circleRPx,
+          coreOpacity,
+          termPt,
+          termLabel:
+            hotspot.dissipationReasonCode === "DOMAIN_EXIT"
+              ? "Sektör Çıkışı"
+              : hotspot.dissipationMinutes !== null
+                ? `Bozulma +${hotspot.dissipationMinutes}dk`
+                : null
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+
+    return {
+      masses,
+      hotspots,
+      visibleHotspotMarkers: declutteredHotspots.visible,
+      dashOffset: -((lifecycleT * 1.6) % 24)
+    };
+  }, [
+    showRadar,
+    showIntelOverlay,
+    activeSystemIntel,
+    hasIntelEntities,
+    zoom,
+    projectToScreen,
+    lifecycleT,
+    prefersReducedMotion,
+    declutteredBursaWarnings,
+    selectedIntelEntityId,
+    size.width,
+    size.height
+  ]);
+
+  const radarVisualPlan = useMemo(() => {
+    const hasIntelPillNow = Boolean(showRadar && activeSystemIntel);
+    const hasBursaPillNow = Boolean(
+      isBursaProvinceSelected &&
+        showRadar &&
+        mergedBursaWarnings &&
+        (mergedBursaWarnings.learningActive || mergedBursaWarnings.symbols.length > 0)
+    );
+    const collider = new RadarLabelCollider({
+      viewportWidth: size.width,
+      viewportHeight: size.height,
+      reservedRects: getRadarHudReservedRects(size.width, size.height, {
+        showIntelPill: hasIntelPillNow,
+        showBursaPill: hasBursaPillNow
+      }),
+      edgePadX: 8,
+      edgePadY: 8
+    });
+
+    const isCompactViewport = size.width < 640;
+
+    // 1. Bursa 24s Uyarı Sembolleri: Komşu ikonların üzerine taşacak metin şeritleri otomatik 24x24 ikona sadeleşir
+    const visibleWarningsList = declutteredBursaWarnings?.visible ?? [];
+    const warningPlanById = new Map<
+      string,
+      { compactText: string; showInlineTag: boolean; isHighlighted: boolean }
+    >();
+    for (const item of visibleWarningsList) {
+      const isHighlighted = activeBursaWarning?.id === item.symbol.id;
+      const compactText = formatCompactBursaWarningPillTr(
+        item.symbol,
+        item.visual.shortBadgeTr
+      );
+      let showInlineTag = false;
+      let renderIcon = true;
+      if (zoom >= 8 || isHighlighted) {
+        const sz = estimateRadarPillSize(compactText, {
+          charPx: 6.2,
+          extraPx: 26,
+          heightPx: 22,
+          minWidthPx: 54,
+          maxWidthPx: 195
+        });
+        const pillLeft = item.x - sz.width / 2;
+        const pillRight = item.x + sz.width / 2;
+        const pillTop = item.y - sz.height / 2;
+        const pillBottom = item.y + sz.height / 2;
+        const hitsSiblingWarningIcon =
+          !isHighlighted &&
+          visibleWarningsList.some((other) => {
+            if (other.symbol.id === item.symbol.id) return false;
+            return !(
+              pillRight + 6 <= other.x - 13 ||
+              other.x + 13 + 6 <= pillLeft ||
+              pillBottom + 6 <= other.y - 13 ||
+              other.y + 13 + 6 <= pillTop
+            );
+          });
+        if (isHighlighted) {
+          collider.reserveBoxRaw({
+            left: pillLeft,
+            top: pillTop,
+            right: pillRight,
+            bottom: pillBottom
+          });
+          showInlineTag = true;
+        } else if (
+          !hitsSiblingWarningIcon &&
+          collider.tryPlaceCentered(item.x, item.y, sz.width, sz.height, 6)
+        ) {
+          showInlineTag = true;
+        } else if (collider.tryPlaceCentered(item.x, item.y, 26, 26, 4)) {
+          showInlineTag = false;
+        } else {
+          renderIcon = false;
+        }
+      } else {
+        collider.reserveBoxRaw({
+          left: item.x - 13,
+          top: item.y - 13,
+          right: item.x + 13,
+          bottom: item.y + 13
+        });
+      }
+      if (renderIcon) {
+        warningPlanById.set(item.symbol.id, {
+          compactText,
+          showInlineTag,
+          isHighlighted
+        });
+      }
+    }
+
+    // 2. Aktif Kütle Rozetleri & Yörünge Sonlanma Metinleri
+    const visibleMassPillIds = new Set<string>();
+    const visibleMassTermIds = new Set<string>();
+    for (const item of intelVisualScene?.masses ?? []) {
+      const isSelected = selectedIntelEntityId === item.mass.id;
+      const dbzText = `${Math.round(item.interp?.dbz ?? item.mass.peakDbz)} dBZ`;
+      const pillSz = estimateRadarPillSize(dbzText, {
+        charPx: 6.4,
+        extraPx: 22,
+        heightPx: 20,
+        minWidthPx: 48,
+        maxWidthPx: 88
+      });
+      if (isSelected) {
+        collider.reserveBoxRaw({
+          left: item.pos.x - pillSz.width / 2,
+          top: item.pos.y - pillSz.height / 2,
+          right: item.pos.x + pillSz.width / 2,
+          bottom: item.pos.y + pillSz.height / 2
+        });
+        visibleMassPillIds.add(item.mass.id);
+      } else if (collider.tryPlaceCentered(item.pos.x, item.pos.y, pillSz.width, pillSz.height, 6)) {
+        visibleMassPillIds.add(item.mass.id);
+      }
+
+      if (item.termPt && item.termLabel) {
+        const termW = Math.ceil(item.termLabel.length * 6.0 + 8);
+        if (collider.tryPlaceBox(item.termPt.x + 7, item.termPt.y - 7, termW, 14, 4)) {
+          visibleMassTermIds.add(item.mass.id);
+        }
+      }
+    }
+
+    // 3. Olası Oluşum Odakları: Tam tek-satır kapsül kutu çakışma kontrolü (üst üste binen elenir)
+    const hotspotPlanById = new Map<
+      string,
+      { compactText: string; showTermLabel: boolean }
+    >();
+    const compactHotspotMode = isCompactViewport || zoom <= 7;
+    for (const item of intelVisualScene?.hotspots ?? []) {
+      const isSelected = selectedIntelEntityId === item.hotspot.id;
+      const compactText = formatCompactHotspotPillTr(item.hotspot, compactHotspotMode);
+      const pillSz = estimateRadarPillSize(compactText, {
+        charPx: 6.3,
+        extraPx: 24,
+        heightPx: 21,
+        minWidthPx: 68,
+        maxWidthPx: 190
+      });
+      let placed = false;
+      if (isSelected) {
+        collider.reserveBoxRaw({
+          left: item.pos.x - pillSz.width / 2,
+          top: item.pos.y - pillSz.height / 2,
+          right: item.pos.x + pillSz.width / 2,
+          bottom: item.pos.y + pillSz.height / 2
+        });
+        placed = true;
+      } else if (collider.tryPlaceCentered(item.pos.x, item.pos.y, pillSz.width, pillSz.height, 5)) {
+        placed = true;
+      }
+      if (!placed) continue;
+
+      let showTermLabel = false;
+      if (item.termPt && item.termLabel) {
+        const termW = Math.ceil(item.termLabel.length * 5.8 + 8);
+        showTermLabel = collider.tryPlaceBox(item.termPt.x + 6, item.termPt.y - 7, termW, 13, 4);
+      }
+      hotspotPlanById.set(item.hotspot.id, { compactText, showTermLabel });
+    }
+
+    // 4. Konvektif Oktant Hücre SVG Rozetleri (uyarı/kütle üstüne binen rozet metnini gizler)
+    const visibleConvectiveBadgeIds = new Set<string>();
+    for (const cell of projectedConvectiveCells) {
+      const badgeWidth = Math.max(58, cell.badgeText.length * 6.2 + 12);
+      const placeLeft = cell.x + 10 + badgeWidth > size.width - 8;
+      const badgeX = placeLeft ? cell.x - 10 - badgeWidth : cell.x + 10;
+      const badgeY = Math.max(46, Math.min(size.height - 62, cell.y - 11));
+      if (collider.tryPlaceBox(badgeX, badgeY, badgeWidth, 19, 5)) {
+        visibleConvectiveBadgeIds.add(cell.id);
+      }
+    }
+
+    // 5. Seçili hedef nişangâhını istasyon ve şehir etiketleri için ayır
+    if (
+      Number.isFinite(selectedPt.x) &&
+      Number.isFinite(selectedPt.y) &&
+      selectedPt.x >= -20 &&
+      selectedPt.x <= size.width + 20 &&
+      selectedPt.y >= -20 &&
+      selectedPt.y <= size.height + 20
+    ) {
+      collider.reservePointCircle(selectedPt.x, selectedPt.y, 18);
+    }
+
+    // 6. Canlı Doğrulama İstasyonları (`Yıldırım 5.4°`, `Kestel 4.9°` çakışmasını önler)
+    const visibleStations = projectedVerificationStations.filter((st) => {
+      const fullLabel = st.tempLabel ? `${st.label} ${st.tempLabel}` : st.label;
+      const sz = estimateRadarPillSize(fullLabel, {
+        charPx: 6.4,
+        extraPx: 20,
+        heightPx: 20,
+        minWidthPx: 44,
+        maxWidthPx: 148
+      });
+      return collider.tryPlaceCentered(st.x, st.y, sz.width, sz.height, 6);
+    });
+
+    // 7. Hazır Şehir İşaretçileri (`Bursa`, `İstanbul`, `İzmir`...)
+    const visibleCities: Array<{ city: GeoLocation; x: number; y: number }> = [];
+    for (const city of presetCities) {
+      if (
+        isNonBursaSelection &&
+        (city.id === "bursa-tr" ||
+          city.provinceCode === "TR-16" ||
+          BURSA_EXCLUSIVE_RE.test(city.name))
+      ) {
+        continue;
+      }
+      const isSelected =
+        Math.abs(city.lat - selectedLat) < 0.15 &&
+        Math.abs(city.lon - selectedLon) < 0.15;
+      if (isSelected) continue;
+
+      const pt = projectToScreen(city.lat, city.lon);
+      const sz = estimateRadarPillSize(city.name, {
+        charPx: 6.8,
+        extraPx: 20,
+        heightPx: 21,
+        minWidthPx: 46,
+        maxWidthPx: 140
+      });
+      if (collider.tryPlaceCentered(pt.x, pt.y, sz.width, sz.height, 6)) {
+        visibleCities.push({ city, x: pt.x, y: pt.y });
+      }
+    }
+
+    return {
+      warningPlanById,
+      visibleMassPillIds,
+      visibleMassTermIds,
+      hotspotPlanById,
+      visibleConvectiveBadgeIds,
+      visibleStations,
+      visibleCities
+    };
+  }, [
+    showRadar,
+    activeSystemIntel,
+    isBursaProvinceSelected,
+    mergedBursaWarnings,
+    declutteredBursaWarnings,
+    activeBursaWarning,
+    zoom,
+    intelVisualScene,
+    selectedIntelEntityId,
+    projectedConvectiveCells,
+    projectedVerificationStations,
+    presetCities,
+    isNonBursaSelection,
+    selectedLat,
+    selectedLon,
+    projectToScreen,
+    selectedPt.x,
+    selectedPt.y,
+    size.width,
+    size.height
+  ]);
+
   const activeClockLabel = activeFrame
     ? formatRadarClock(activeFrame.time, timeZone, utcOffsetSeconds)
     : "--:--";
@@ -2552,64 +3669,20 @@ function LiveRadarMapBase({
         }`}
       >
         {/* Filigransız Esri Koyu Harita veya Gerçek Uydu Tabanı */}
-        <div
-          className="pointer-events-none absolute inset-0"
-          style={{
-            filter:
-              basemap === "satellite"
-                ? "brightness(0.74) contrast(1.06) saturate(0.86)"
-                : "brightness(0.90) contrast(1.08)"
-          }}
-        >
-          {tiles.map((t) => (
-            <img
-              key={`base-${basemap}-${t.key}`}
-              src={baseTileUrl(zoom, t.y, t.wrapX)}
-              alt=""
-              draggable={false}
-              className="absolute block max-w-none"
-              style={{
-                width: t.sizePx,
-                height: t.sizePx,
-                left: t.left,
-                top: t.top
-              }}
-            />
-          ))}
-        </div>
+        <StaticTileLayer kind="base" basemap={basemap} zoom={zoom} tiles={tiles} />
 
         {/* Canlı RainViewer 512px HD Scheme 2 Doppler Yağış Katmanı (Z8-Z10 Kesintisiz Overzoom Destekli) */}
         {showRadar && radar && displayRadarFrame && (
-          <div className="pointer-events-none absolute inset-0 opacity-85">
-            {radarLayout.tiles.map((t) => (
-              <img
-                key={`radar-${t.key}`}
-                src={buildRadarTileUrl(
-                  radar.host,
-                  displayRadarFrame.path,
-                  radarLayout.radarZoom,
-                  t.wrapX,
-                  t.y
-                )}
-                alt=""
-                draggable={false}
-                onLoad={(ev) => {
-                  (ev.currentTarget as HTMLImageElement).style.opacity = "1";
-                }}
-                onError={(ev) => {
-                  (ev.currentTarget as HTMLImageElement).style.opacity = "0";
-                }}
-                className="absolute block max-w-none transition-opacity duration-150"
-                style={{
-                  width: t.sizePx,
-                  height: t.sizePx,
-                  left: t.left,
-                  top: t.top,
-                  imageRendering: "auto"
-                }}
-              />
-            ))}
-          </div>
+          <RadarTileLayer
+            host={radar.host}
+            displayRadarFrame={displayRadarFrame}
+            radarZoom={radarLayout.radarZoom}
+            tiles={radarLayout.tiles}
+            failedRadarTileKeys={failedRadarTileKeys}
+            buildTileUrl={buildRadarTileUrl}
+            onTileLoad={handleRadarTileLoad}
+            onTileError={handleRadarTileError}
+          />
         )}
 
         {/* FPS & Merkator Kalibreli Canlı 10m Rüzgar Akış Çizgileri */}
@@ -2626,78 +3699,17 @@ function LiveRadarMapBase({
         )}
 
         {/* Üst Referans Sınır & Şehir İsimleri Katmanı */}
-        <div className="pointer-events-none absolute inset-0 opacity-75">
-          {tiles.map((t) => (
-            <img
-              key={`ref-${t.key}`}
-              src={`https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/${zoom}/${t.y}/${t.wrapX}`}
-              alt=""
-              draggable={false}
-              onError={(ev) => {
-                (ev.currentTarget as HTMLImageElement).style.opacity = "0";
-              }}
-              className="absolute block max-w-none"
-              style={{
-                width: t.sizePx,
-                height: t.sizePx,
-                left: t.left,
-                top: t.top
-              }}
-            />
-          ))}
-        </div>
+        <StaticTileLayer kind="reference" basemap={basemap} zoom={zoom} tiles={tiles} />
 
         {/* Tembel Yüklenen Resmi 81-İl Vektör Sınır Katmanı & Seçili İl Camgöbeği/Kehribar Vurgusu */}
         {trBorderPaths && (
-          <svg
-            viewBox={`0 0 ${Math.max(1, size.width)} ${Math.max(1, size.height)}`}
-            className="pointer-events-none absolute inset-0 z-[8] h-full w-full overflow-hidden"
-            aria-hidden="true"
-          >
-            {trBorderPaths.allArcsD && (
-              <path
-                d={trBorderPaths.allArcsD}
-                fill="none"
-                stroke={
-                  basemap === "satellite"
-                    ? "rgba(248, 250, 252, 0.38)"
-                    : "rgba(148, 210, 250, 0.28)"
-                }
-                strokeWidth={zoom >= 7 ? 1.15 : 0.9}
-                strokeLinejoin="round"
-                strokeLinecap="round"
-              />
-            )}
-            {trBorderPaths.hoveredD && (
-              <path
-                d={trBorderPaths.hoveredD}
-                fill="rgba(56, 189, 248, 0.06)"
-                fillRule="evenodd"
-                stroke="rgba(56, 189, 248, 0.62)"
-                strokeWidth="1.35"
-                strokeLinejoin="round"
-              />
-            )}
-            {trBorderPaths.activeD && (
-              <>
-                <path
-                  d={trBorderPaths.activeD}
-                  fill="rgba(56, 189, 248, 0.08)"
-                  fillRule="evenodd"
-                  stroke="rgba(245, 158, 11, 0.48)"
-                  strokeWidth={zoom >= 7 ? 4.2 : 3.4}
-                  strokeLinejoin="round"
-                />
-                <path
-                  d={trBorderPaths.activeD}
-                  fill="none"
-                  stroke="#38bdf8"
-                  strokeWidth={zoom >= 7 ? 1.9 : 1.55}
-                  strokeLinejoin="round"
-                />
-              </>
-            )}
-          </svg>
+          <TrBordersSvgLayer
+            trBorderPaths={trBorderPaths}
+            width={size.width}
+            height={size.height}
+            basemap={basemap}
+            zoom={zoom}
+          />
         )}
 
         {/* 8-Oktant Konvektif Fırtına Hücre Vektörleri & 30dk İlerleme Okları (SVG Katmanı) */}
@@ -2708,10 +3720,11 @@ function LiveRadarMapBase({
             aria-hidden="true"
           >
             {projectedConvectiveCells.map((cell) => {
-              const badgeWidth = Math.max(58, cell.badgeText.length * 6.1 + 12);
+              const badgeWidth = Math.max(58, cell.badgeText.length * 6.2 + 12);
               const placeLeft = cell.x + 10 + badgeWidth > size.width - 8;
               const badgeX = placeLeft ? cell.x - 10 - badgeWidth : cell.x + 10;
               const badgeY = Math.max(46, Math.min(size.height - 62, cell.y - 11));
+              const showBadge = radarVisualPlan.visibleConvectiveBadgeIds.has(cell.id);
               return (
                 <g key={cell.id}>
                   {cell.tipPt && (
@@ -2743,30 +3756,32 @@ function LiveRadarMapBase({
                     strokeWidth="1.3"
                   />
                   <circle cx={cell.x} cy={cell.y} r="3" fill={cell.strokeColor} />
-                  <g transform={`translate(${badgeX.toFixed(1)}, ${badgeY.toFixed(1)})`}>
-                    <rect
-                      x="0"
-                      y="0"
-                      width={badgeWidth}
-                      height="19"
-                      rx="5"
-                      fill="rgba(7, 12, 22, 0.88)"
-                      stroke={cell.strokeColor}
-                      strokeOpacity="0.65"
-                      strokeWidth="1"
-                    />
-                    <text
-                      x={badgeWidth / 2}
-                      y="13"
-                      textAnchor="middle"
-                      fill="#f8fafc"
-                      fontSize="10"
-                      fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                      fontWeight="600"
-                    >
-                      {cell.badgeText}
-                    </text>
-                  </g>
+                  {showBadge && (
+                    <g transform={`translate(${badgeX.toFixed(1)}, ${badgeY.toFixed(1)})`}>
+                      <rect
+                        x="0"
+                        y="0"
+                        width={badgeWidth}
+                        height="19"
+                        rx="5"
+                        fill="rgba(7, 12, 22, 0.88)"
+                        stroke={cell.strokeColor}
+                        strokeOpacity="0.65"
+                        strokeWidth="1"
+                      />
+                      <text
+                        x={badgeWidth / 2}
+                        y="13"
+                        textAnchor="middle"
+                        fill="#f8fafc"
+                        fontSize="10"
+                        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                        fontWeight="600"
+                      >
+                        {cell.badgeText}
+                      </text>
+                    </g>
+                  )}
                 </g>
               );
             })}
@@ -2774,63 +3789,372 @@ function LiveRadarMapBase({
         )}
 
         {/* Seçili İle Ait Canlı Doğrulama İstasyonu İşaretçileri (`verification.stations`) */}
-        {projectedVerificationStations.map((st) => (
+        {radarVisualPlan.visibleStations.map((st) => (
           <div
             key={`vst-${st.id}`}
             style={{ left: st.x, top: st.y }}
-            className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 flex items-center gap-1 rounded-md border border-emerald-400/35 bg-obsidian-950/88 px-1.5 py-0.5 font-mono text-[10px] text-emerald-100 shadow-sm tabular"
+            className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap flex items-center gap-1 rounded-md border border-emerald-400/35 bg-obsidian-950/88 px-1.5 py-0.5 font-mono text-[10px] text-emerald-100 shadow-sm tabular"
           >
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
             <span>{st.label}</span>
             {st.tempLabel && <span className="text-emerald-300">{st.tempLabel}</span>}
           </div>
         ))}
 
-        {/* Hazır Şehir İşaretçileri (Doğrudan düğmeye tıklandığında şehri seçer; aktif Bursa değilse Bursa sabitlenmez) */}
-        {presetCities.map((city) => {
-          if (
-            isNonBursaSelection &&
-            (city.id === "bursa-tr" ||
-              city.provinceCode === "TR-16" ||
-              BURSA_EXCLUSIVE_RE.test(city.name))
-          ) {
-            return null;
-          }
-          const pt = projectToScreen(city.lat, city.lon);
-          if (
-            pt.x < 24 ||
-            pt.x > size.width - 24 ||
-            pt.y < 54 ||
-            pt.y > size.height - 58
-          ) {
-            return null;
-          }
-          const isSelected =
-            Math.abs(city.lat - selectedLat) < 0.15 &&
-            Math.abs(city.lon - selectedLon) < 0.15;
-          if (isSelected) return null;
-          const overlapsStation = projectedVerificationStations.some(
-            (st) => Math.hypot(st.x - pt.x, st.y - pt.y) < 38
-          );
-          if (overlapsStation) return null;
+        {/* Hazır Şehir İşaretçileri (Çakışma filtresiyle HUD & etiketlere asla binmez) */}
+        {radarVisualPlan.visibleCities.map(({ city, x, y }) => (
+          <button
+            key={city.id}
+            type="button"
+            onPointerDown={(ev) => ev.stopPropagation()}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              onPickCity(city);
+            }}
+            style={{ left: x, top: y }}
+            className="atmos-hud-glass absolute z-10 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:border-signal-sky/60 hover:text-ink-primary transition-colors"
+          >
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-signal-sky" />
+            <span>{city.name}</span>
+          </button>
+        ))}
 
-          return (
-            <button
-              key={city.id}
-              type="button"
-              onPointerDown={(ev) => ev.stopPropagation()}
-              onClick={(ev) => {
-                ev.stopPropagation();
-                onPickCity(city);
-              }}
-              style={{ left: pt.x, top: pt.y }}
-              className="atmos-hud-glass absolute z-10 -translate-x-1/2 -translate-y-1/2 flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:border-signal-sky/60 hover:text-ink-primary transition-colors"
+        {/* Çoklu Beyin Kütle Yörünge, Belirsizlik Konisi, Hareketli Elips & Bozulma SVG Katmanı (z-[11]) */}
+        {intelVisualScene && (
+          <>
+            <svg
+              data-testid="radar-multi-brain-layer"
+              viewBox={`0 0 ${Math.max(1, size.width)} ${Math.max(1, size.height)}`}
+              className="pointer-events-none absolute inset-0 z-[11] h-full w-full overflow-hidden"
+              aria-hidden="true"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-signal-sky" />
-              <span>{city.name}</span>
-            </button>
-          );
-        })}
+              <defs>
+                <linearGradient id="atmosConeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.28" />
+                  <stop offset="60%" stopColor="#f59e0b" stopOpacity="0.20" />
+                  <stop offset="100%" stopColor="#f43f5e" stopOpacity="0.08" />
+                </linearGradient>
+              </defs>
+
+              {intelVisualScene.masses.map((item) => {
+                const isSelected = selectedIntelEntityId === item.mass.id;
+                const showTermLabel = radarVisualPlan.visibleMassTermIds.has(item.mass.id);
+                return (
+                  <g key={`mb-mass-${item.mass.id}`}>
+                    {item.geom.conePolygon && (
+                      <polygon
+                        points={item.geom.conePolygon}
+                        fill="url(#atmosConeGrad)"
+                        fillOpacity={isSelected ? 0.85 : 0.45}
+                        stroke={item.strokeColor}
+                        strokeOpacity={isSelected ? 0.48 : 0.2}
+                        strokeWidth={isSelected ? 1.2 : 0.8}
+                      />
+                    )}
+                    {item.geom.splinePoints && (
+                      <polyline
+                        points={item.geom.splinePoints}
+                        fill="none"
+                        stroke={item.strokeColor}
+                        strokeWidth={isSelected ? 2.4 : 1.7}
+                        strokeOpacity={isSelected ? 0.95 : 0.72}
+                        strokeDasharray="6 6"
+                        strokeDashoffset={intelVisualScene.dashOffset}
+                        strokeLinecap="round"
+                      />
+                    )}
+                    {item.isElongated ? (
+                      <ellipse
+                        cx={item.pos.x}
+                        cy={item.pos.y}
+                        rx={item.minorRadiusPx}
+                        ry={item.majorRadiusPx}
+                        transform={`rotate(${item.orientationDeg.toFixed(1)} ${item.pos.x.toFixed(1)} ${item.pos.y.toFixed(1)})`}
+                        fill={item.strokeColor}
+                        fillOpacity={item.coreOpacity * 0.28}
+                        stroke={item.strokeColor}
+                        strokeOpacity={item.coreOpacity}
+                        strokeWidth={isSelected ? 2.2 : 1.5}
+                      />
+                    ) : (
+                      <circle
+                        cx={item.pos.x}
+                        cy={item.pos.y}
+                        r={item.circleRPx}
+                        fill={item.strokeColor}
+                        fillOpacity={item.coreOpacity * 0.28}
+                        stroke={item.strokeColor}
+                        strokeOpacity={item.coreOpacity}
+                        strokeWidth={isSelected ? 2.2 : 1.5}
+                      />
+                    )}
+                    {item.termPt && (
+                      <g transform={`translate(${item.termPt.x.toFixed(1)}, ${item.termPt.y.toFixed(1)})`}>
+                        <polygon
+                          points="0,-5 5,0 0,5 -5,0"
+                          fill="rgba(9, 13, 24, 0.9)"
+                          stroke="#fb7185"
+                          strokeWidth="1.3"
+                        />
+                        {showTermLabel && item.termLabel && (
+                          <text
+                            x="8"
+                            y="3"
+                            fill="#fecdd3"
+                            fontSize="9.5"
+                            fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                            fontWeight="600"
+                          >
+                            {item.termLabel}
+                          </text>
+                        )}
+                      </g>
+                    )}
+                  </g>
+                );
+              })}
+
+              {intelVisualScene.hotspots.map((item) => {
+                const hotPlan = radarVisualPlan.hotspotPlanById.get(item.hotspot.id);
+                if (!hotPlan) return null;
+                const isSelected = selectedIntelEntityId === item.hotspot.id;
+                return (
+                  <g key={`mb-hot-${item.hotspot.id}`}>
+                    {item.geom.conePolygon && (
+                      <polygon
+                        points={item.geom.conePolygon}
+                        fill="url(#atmosConeGrad)"
+                        fillOpacity={isSelected ? 0.72 : 0.3}
+                        stroke={item.strokeColor}
+                        strokeOpacity={isSelected ? 0.42 : 0.16}
+                        strokeWidth={isSelected ? 1.1 : 0.7}
+                      />
+                    )}
+                    {item.geom.splinePoints && (
+                      <polyline
+                        points={item.geom.splinePoints}
+                        fill="none"
+                        stroke={item.strokeColor}
+                        strokeWidth={isSelected ? 2.0 : 1.35}
+                        strokeOpacity={isSelected ? 0.9 : 0.58}
+                        strokeDasharray="4 6"
+                        strokeDashoffset={intelVisualScene.dashOffset}
+                        strokeLinecap="round"
+                      />
+                    )}
+                    {item.interp && item.interp.active && (
+                      <circle
+                        cx={item.pos.x}
+                        cy={item.pos.y}
+                        r={item.circleRPx}
+                        fill={item.strokeColor}
+                        fillOpacity={item.coreOpacity * 0.22}
+                        stroke={item.strokeColor}
+                        strokeOpacity={item.coreOpacity * 0.85}
+                        strokeDasharray="3 3"
+                        strokeWidth="1.3"
+                      />
+                    )}
+                    {item.termPt && (
+                      <g transform={`translate(${item.termPt.x.toFixed(1)}, ${item.termPt.y.toFixed(1)})`}>
+                        <polygon
+                          points="0,-4.5 4.5,0 0,4.5 -4.5,0"
+                          fill="rgba(9, 13, 24, 0.88)"
+                          stroke="#fda4af"
+                          strokeWidth="1.2"
+                        />
+                        {hotPlan.showTermLabel && item.termLabel && (
+                          <text
+                            x="7"
+                            y="3"
+                            fill="#fda4af"
+                            fontSize="9"
+                            fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                          >
+                            {item.termLabel}
+                          </text>
+                        )}
+                      </g>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+
+            {/* Etkileşimli Kütle & Olası Oluşum Noktası İşaretçileri (Birleşik AABB Çakışma Kontrolü) */}
+            <div className="pointer-events-none absolute inset-0">
+              {intelVisualScene.masses.map((item) => {
+                if (!radarVisualPlan.visibleMassPillIds.has(item.mass.id)) {
+                  return null;
+                }
+                const isSelected = selectedIntelEntityId === item.mass.id;
+                const layer0 = item.mass.coupledLayers[0];
+                const hourIdx = item.interp?.coupledHourIdx ?? layer0?.hourIdx ?? 0;
+                const hourIso = item.interp?.coupledHourIso ?? layer0?.timeIso ?? "";
+                return (
+                  <button
+                    key={`mass-btn-${item.mass.id}`}
+                    type="button"
+                    data-testid={`radar-mass-marker-${item.mass.id}`}
+                    onPointerDown={(ev) => ev.stopPropagation()}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      onSelectIntelEntity?.({
+                        kind: "mass",
+                        id: item.mass.id,
+                        coupledHourIdx: hourIdx,
+                        coupledHourIso: hourIso
+                      });
+                    }}
+                    style={{
+                      left: item.pos.x,
+                      top: item.pos.y,
+                      borderColor: item.strokeColor
+                    }}
+                    className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap inline-flex items-center gap-1 rounded-full border bg-obsidian-950/92 px-2 py-0.5 font-mono text-[10px] font-semibold text-white shadow-md transition-transform hover:scale-105 tabular ${
+                      isSelected ? "z-[16] ring-2 ring-white" : "z-[13]"
+                    }`}
+                    title={`${item.mass.labelTr} · ${item.mass.growthDbzPerMin >= 0 ? "+" : ""}${item.mass.growthDbzPerMin.toFixed(2)} dBZ/dk · ${item.mass.dissipationHorizonNoteTr ?? formatDissipationReasonBadgeTr(item.mass.dissipationReasonCode)}`}
+                  >
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: item.strokeColor }}
+                    />
+                    <span>{Math.round(item.interp?.dbz ?? item.mass.peakDbz)} dBZ</span>
+                  </button>
+                );
+              })}
+
+              {intelVisualScene.hotspots.map((item) => {
+                const hotPlan = radarVisualPlan.hotspotPlanById.get(item.hotspot.id);
+                if (!hotPlan) {
+                  return null;
+                }
+                const { hotspot, pos, interp } = item;
+                const isSelected = selectedIntelEntityId === hotspot.id;
+                const regStyle = getRegimeBadgeStyle(hotspot.regime);
+                const hourIdx = interp?.active
+                  ? interp.coupledHourIdx
+                  : hotspot.coupledHourIdx;
+                const hourIso = interp?.active
+                  ? interp.coupledHourIso
+                  : hotspot.coupledHourIso;
+                return (
+                  <button
+                    key={`hot-btn-${hotspot.id}`}
+                    type="button"
+                    data-testid={`radar-hotspot-marker-${hotspot.id}`}
+                    onPointerDown={(ev) => ev.stopPropagation()}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      onSelectIntelEntity?.({
+                        kind: "hotspot",
+                        id: hotspot.id,
+                        coupledHourIdx: hourIdx,
+                        coupledHourIso: hourIso
+                      });
+                    }}
+                    style={{
+                      left: pos.x,
+                      top: pos.y,
+                      borderColor: regStyle.borderHex,
+                      backgroundColor: "rgba(9, 13, 24, 0.92)"
+                    }}
+                    title={`Olası Oluşum · ${hotspot.nameTr} (%${hotspot.initiationConfidencePct}, +${hotspot.expectedOnsetMin} dk)`}
+                    aria-label={`Olası Oluşum ${hotspot.nameTr} %${hotspot.initiationConfidencePct} +${hotspot.expectedOnsetMin} dk`}
+                    className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-100 shadow-lg transition-transform hover:scale-105 tabular ${
+                      isSelected ? "z-[16] ring-2 ring-white" : "z-[12]"
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full bg-amber-300 ${
+                        prefersReducedMotion ? "" : "animate-pulse"
+                      }`}
+                    />
+                    <span>{hotPlan.compactText}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {/* Bursa TR-16 24s Adaptif Beyin Konumsal Eşik Uyarı Sembolleri (Yalnızca TR-16 + showRadar + symbols > 0) */}
+        {isBursaProvinceSelected &&
+          showRadar &&
+          declutteredBursaWarnings &&
+          declutteredBursaWarnings.visible.length > 0 && (
+            <div
+              data-testid="bursa-radar-warnings-layer"
+              className="pointer-events-none absolute inset-0"
+            >
+              {declutteredBursaWarnings.visible.map((item) => {
+                const isPinned = selectedWarningId === item.symbol.id;
+                const isHighlighted = activeBursaWarning?.id === item.symbol.id;
+                const isSevere = item.symbol.severity === "severe";
+                const warnPlan = radarVisualPlan.warningPlanById.get(item.symbol.id);
+                if (!warnPlan) return null;
+                const showInlineTag = warnPlan.showInlineTag;
+                const compactTagText = warnPlan.compactText;
+                return (
+                  <button
+                    key={item.symbol.id}
+                    type="button"
+                    data-testid={`bursa-warning-symbol-${item.symbol.phenomenon}`}
+                    data-warning-id={item.symbol.id}
+                    data-phenomenon={item.symbol.phenomenon}
+                    data-severity={item.symbol.severity}
+                    aria-label={buildBursaRadarWarningAriaLabel(item.symbol)}
+                    title={buildBursaRadarWarningAriaLabel(item.symbol)}
+                    onPointerDown={(ev) => ev.stopPropagation()}
+                    onMouseEnter={() => setHoveredWarningId(item.symbol.id)}
+                    onMouseLeave={() =>
+                      setHoveredWarningId((cur) =>
+                        cur === item.symbol.id ? null : cur
+                      )
+                    }
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      setSelectedWarningId((cur) =>
+                        cur === item.symbol.id ? null : item.symbol.id
+                      );
+                    }}
+                    style={{
+                      left: item.x,
+                      top: item.y,
+                      borderColor: item.palette.borderHex,
+                      backgroundColor: item.palette.bgHex,
+                      boxShadow: isHighlighted
+                        ? `0 0 0 2px #f8fafc, 0 0 16px ${item.palette.glowRgba}`
+                        : `0 0 12px ${item.palette.glowRgba}`
+                    }}
+                    className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap inline-flex items-center gap-1 rounded-full border transition-transform hover:scale-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+                      isHighlighted ? "z-[17]" : isPinned ? "z-[16]" : "z-[14]"
+                    } ${
+                      showInlineTag
+                        ? "px-2 py-0.5 text-[10px] font-mono font-semibold"
+                        : "h-6 w-6 justify-center"
+                    } ${isSevere ? "ring-1 ring-rose-300/60" : ""}`}
+                  >
+                    {renderBursaPhenomenonSvg(
+                      item.visual.svg,
+                      item.visual.accentHex,
+                      "h-3.5 w-3.5 shrink-0"
+                    )}
+                    {showInlineTag ? (
+                      <span className="whitespace-nowrap text-[10px] leading-none text-white">
+                        {compactTagText}
+                      </span>
+                    ) : (
+                      <span className="sr-only">
+                        {item.symbol.nameTr} · {item.visual.labelTr} · {item.etaBadgeTr}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
         {/* Seçili Ölçüm Noktası Dönen Doppler Nişangâhı */}
         {selectedPt.x >= -20 &&
@@ -2877,82 +4201,182 @@ function LiveRadarMapBase({
           )}
       </div>
 
-      {/* Birleşik Çakışmasız Üst HUD Kuşağı (Dar ekranda kompakt çekmece, geniş ekranda sol-sağ ayrılır) */}
+      {/* Sadeleştirilmiş Çakışmasız Üst HUD Kuşağı (Haritayı kapatmayan tek-satır kompakt şerit) */}
       <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex flex-col gap-1.5 sm:max-w-[58%]">
-          <div className="atmos-hud-glass pointer-events-auto sm:pointer-events-none max-w-full rounded-xl px-2.5 py-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-ink-secondary tabular">
-                <span className="font-semibold text-ink-primary">
-                  {overlayMode === "wind"
-                    ? "CANLI RÜZGAR AKIŞI"
-                    : overlayMode === "radar"
-                      ? "DOPPLER RADAR"
-                      : "DOPPLER + RÜZGAR"}
+        <div className="flex flex-col gap-1.5 sm:max-w-[60%]">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+            <div className="atmos-hud-glass inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10.5px] font-mono text-ink-secondary tabular">
+              <span className="font-semibold text-ink-primary">
+                {overlayMode === "wind"
+                  ? "RÜZGAR"
+                  : overlayMode === "radar"
+                    ? "RADAR"
+                    : "DOPPLER + RÜZGAR"}
+              </span>
+              {showRadar && (
+                <span
+                  className={
+                    isRadarArchive
+                      ? "text-amber-200"
+                      : frameTimingInfo.isForecast
+                        ? "text-sky-300"
+                        : "text-emerald-300"
+                  }
+                >
+                  {activeFrame
+                    ? activeClockLabel
+                    : loadingRadar
+                      ? "..."
+                      : "Çevrimdışı"}
                 </span>
-                {effectiveProvinceBadgeText && (
-                  <span className="rounded border border-sky-400/35 bg-sky-400/12 px-1.5 py-0.2 text-[10px] font-medium text-sky-200">
-                    {effectiveProvinceBadgeText}
-                  </span>
-                )}
-                {safeActiveWaterBody && (
-                  <span className="hidden md:inline-flex items-center gap-1 rounded border border-cyan-400/30 bg-cyan-400/10 px-1.5 py-0.2 text-[10px] text-cyan-200">
-                    <Waves className="h-2.5 w-2.5 text-cyan-300" />
-                    <span>
-                      {safeActiveWaterBody.labelTr}{" "}
-                      {formatTemperature(safeActiveWaterBody.tempC, unit)}
-                    </span>
-                  </span>
-                )}
-                {showRadar && (
-                  <>
-                    <span className="text-ink-muted">·</span>
-                    <span
-                      className={
-                        isRadarArchive
-                          ? "text-amber-200"
-                          : frameTimingInfo.isForecast
-                            ? "text-sky-300"
-                            : ""
-                      }
-                    >
-                      {activeFrame
-                        ? `${activeClockLabel} (${
-                            isRadarArchive ? "Arşiv Kare" : frameTimingInfo.label
-                          })`
-                        : loadingRadar
-                          ? "Yükleniyor..."
-                          : "Çevrimdışı"}
-                    </span>
-                    {isOverzoomActive && (
-                      <span className="rounded border border-sky-400/25 bg-sky-400/10 px-1.5 py-0.2 text-[10px] text-sky-200">
-                        Z{zoom} HD Ölçekli
-                      </span>
-                    )}
-                  </>
-                )}
-              </div>
-
-              {/* < 640px Kompakt "Katman & Lejant" Çekmece Tetikleyicisi */}
+              )}
+              {showRadar && isOverzoomActive && (
+                <span className="rounded bg-sky-400/15 px-1 py-0.2 text-[9.5px] text-sky-200">
+                  Z{zoom}
+                </span>
+              )}
               <button
                 type="button"
                 aria-expanded={mobileHudOpen}
-                onClick={() => setMobileHudOpen((v) => !v)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/15 bg-obsidian-950/85 px-2 py-1 text-[10px] font-medium text-ink-primary hover:bg-white/10 sm:hidden"
+                onPointerDown={(ev) => ev.stopPropagation()}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  setMobileHudOpen((v) => !v);
+                }}
+                className="inline-flex items-center gap-0.5 rounded border border-white/15 bg-obsidian-950/80 px-1.5 py-0.2 text-[10px] font-medium text-ink-primary hover:bg-white/10"
               >
-                <span>Katman & Lejant</span>
+                <span>Lejant</span>
                 {mobileHudOpen ? (
-                  <ChevronUp className="h-3 w-3 text-signal-sky" />
+                  <ChevronUp className="h-2.5 w-2.5 text-signal-sky" />
                 ) : (
-                  <ChevronDown className="h-3 w-3 text-ink-muted" />
+                  <ChevronDown className="h-2.5 w-2.5 text-ink-muted" />
                 )}
               </button>
             </div>
 
-            {/* Z-R Scheme 2 & Rüzgar Lejantı: Masaüstünde açık, mobilde çekmece içinde */}
-            <div className={mobileHudOpen ? "mt-2 block space-y-1.5" : "hidden sm:block"}>
+            {showRadar && activeSystemIntel && (
+              <div
+                data-testid="radar-system-intel-pill"
+                onPointerDown={(ev) => ev.stopPropagation()}
+                className="atmos-hud-glass inline-flex items-center gap-1 rounded-lg border border-sky-400/30 bg-obsidian-950/90 px-2 py-1 font-mono text-[10px] text-sky-100 tabular whitespace-nowrap"
+                title={formatSystemRegimeLabelTr(activeSystemIntel.systemRegime)}
+              >
+                <Activity className="h-3 w-3 text-sky-300 shrink-0" />
+                <span className="font-semibold text-white">Kütle Beyni</span>
+                <span className="text-ink-muted">·</span>
+                <span>{activeSystemIntel.extractedMasses.length}k</span>
+                <span className="text-amber-200">/{activeSystemIntel.initiationHotspots.length}o</span>
+                {hasIntelEntities && showIntelOverlay && (
+                  <span className="hidden sm:inline rounded bg-white/10 px-1 py-0.2 text-[9.5px] text-white">
+                    T+{Math.round(lifecycleT)}d
+                  </span>
+                )}
+                {hasIntelEntities && (
+                  <>
+                    <button
+                      type="button"
+                      aria-pressed={showIntelOverlay}
+                      aria-label="Kütle Rota & Oluşum Katmanını Aç/Kapat"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setShowIntelOverlay((v) => !v);
+                      }}
+                      className="inline-flex items-center gap-0.5 rounded border border-white/15 bg-white/5 px-1 py-0.2 text-[9.5px] text-ink-primary hover:bg-white/15"
+                    >
+                      {showIntelOverlay ? (
+                        <Eye className="h-2.5 w-2.5 text-sky-300" />
+                      ) : (
+                        <EyeOff className="h-2.5 w-2.5 text-ink-muted" />
+                      )}
+                      <span>Rota</span>
+                    </button>
+                    {showIntelOverlay && (
+                      <button
+                        type="button"
+                        disabled={prefersReducedMotion}
+                        aria-pressed={intelAnimating && !prefersReducedMotion}
+                        aria-label="Kütle Rota Animasyonu"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setIntelAnimating((v) => !v);
+                        }}
+                        className="inline-flex items-center gap-0.5 rounded border border-white/15 bg-white/5 px-1 py-0.2 text-[9.5px] text-ink-primary hover:bg-white/15 disabled:opacity-45"
+                      >
+                        <Sparkles className="h-2.5 w-2.5 text-amber-300" />
+                        <span>{intelAnimating && !prefersReducedMotion ? "Akış" : "Durak"}</span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {isBursaProvinceSelected &&
+              showRadar &&
+              mergedBursaWarnings &&
+              (mergedBursaWarnings.learningActive || mergedBursaWarnings.symbols.length > 0) && (
+                <button
+                  type="button"
+                  data-testid="bursa-brain-status-pill"
+                  aria-expanded={bursaBrainLegendOpen}
+                  onPointerDown={(ev) => ev.stopPropagation()}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    setBursaBrainLegendOpen((v) => !v);
+                  }}
+                  title={formatBursaRegimeLabelTr(mergedBursaWarnings.activeSystemRegime)}
+                  className="atmos-hud-glass inline-flex items-center gap-1 rounded-lg border border-sky-400/30 bg-obsidian-950/90 px-2 py-1 font-mono text-[10px] text-sky-100 hover:border-sky-300/60 transition-colors tabular whitespace-nowrap"
+                >
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      mergedBursaWarnings.symbols.length > 0
+                        ? "bg-amber-400"
+                        : "bg-emerald-400"
+                    }`}
+                  />
+                  <span className="font-semibold text-white">Bursa 24s Beyin</span>
+                  <span className="hidden sm:inline text-ink-muted">·</span>
+                  <span className="hidden sm:inline">{mergedBursaWarnings.learningSampleCount} kare</span>
+                  <span className="hidden sm:inline text-emerald-300">
+                    %{mergedBursaWarnings.learningConfidencePct} güven
+                  </span>
+                  {mergedBursaWarnings.symbols.length > 0 && (
+                    <span className="rounded bg-amber-500/20 px-1 py-0.2 text-amber-200 border border-amber-400/40">
+                      {mergedBursaWarnings.symbols.length} uyarı
+                    </span>
+                  )}
+                  {bursaBrainLegendOpen ? (
+                    <ChevronUp className="h-2.5 w-2.5 text-sky-300" />
+                  ) : (
+                    <ChevronDown className="h-2.5 w-2.5 text-ink-muted" />
+                  )}
+                </button>
+              )}
+          </div>
+
+          {/* İsteğe Bağlı Açılan Lejant & Mobil Katman Çekmecesi (Varsayılan Kapalı: radarı kapatmaz) */}
+          {mobileHudOpen && (
+            <div
+              onPointerDown={(ev) => ev.stopPropagation()}
+              className="atmos-hud-glass pointer-events-auto max-w-sm rounded-xl border border-white/15 bg-obsidian-950/95 p-2.5 space-y-2 shadow-xl"
+            >
+              {effectiveProvinceBadgeText && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                  <span className="rounded border border-sky-400/35 bg-sky-400/12 px-1.5 py-0.2 text-sky-200">
+                    {effectiveProvinceBadgeText}
+                  </span>
+                  {safeActiveWaterBody && (
+                    <span className="inline-flex items-center gap-1 rounded border border-cyan-400/30 bg-cyan-400/10 px-1.5 py-0.2 text-cyan-200">
+                      <Waves className="h-2.5 w-2.5 text-cyan-300" />
+                      <span>
+                        {safeActiveWaterBody.labelTr} {formatTemperature(safeActiveWaterBody.tempC, unit)}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              )}
               {showRadar && (
-                <div className="mt-1.5 flex items-center gap-1.5 text-[10px] font-mono text-ink-muted tabular">
+                <div className="flex items-center gap-1.5 text-[10px] font-mono text-ink-muted tabular">
                   <span>20 dBZ ({lowLegendRate})</span>
                   <span
                     className="h-1.5 w-20 sm:w-24 shrink-0 rounded-full"
@@ -2962,7 +4386,7 @@ function LiveRadarMapBase({
                 </div>
               )}
               {showWind && (
-                <div className="mt-1 flex items-center gap-1.5 text-[10px] font-mono text-ink-muted tabular">
+                <div className="flex items-center gap-1.5 text-[10px] font-mono text-ink-muted tabular">
                   <span>
                     {showRadar && frameTimingInfo.isHistoricalOrFuture
                       ? "Canlı 10m"
@@ -2980,8 +4404,6 @@ function LiveRadarMapBase({
                   </span>
                 </div>
               )}
-
-              {/* Mobil Çekmece İçi Katman, 81 İl Sınırı & Taban Seçicileri */}
               <div className="flex flex-wrap items-center gap-1.5 pt-1 sm:hidden">
                 <div className="inline-flex rounded-lg border border-white/10 bg-obsidian-950/90 p-0.5 text-[11px]">
                   <button
@@ -3063,19 +4485,141 @@ function LiveRadarMapBase({
                 </button>
               </div>
             </div>
-          </div>
+          )}
 
           {trBorderPaths?.hoveredProv && (
-            <div className="atmos-hud-glass hidden sm:inline-flex self-start items-center gap-1.5 rounded-lg border border-sky-400/35 bg-obsidian-950/90 px-2.5 py-1 font-mono text-[11px] text-sky-100">
+            <div className="atmos-hud-glass hidden sm:inline-flex self-start items-center gap-1.5 rounded-lg border border-sky-400/35 bg-obsidian-950/90 px-2 py-0.5 font-mono text-[10px] text-sky-100">
               <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
               <span>
                 {trBorderPaths.hoveredProv.code} · {trBorderPaths.hoveredProv.nameTr}
               </span>
-              <span className="text-[10px] text-ink-muted">
-                (Tıkla: Nokta & Rakım Ölç)
-              </span>
             </div>
           )}
+
+          {/* Seçili Bursa Uyarı Sembol Detayı & Sınırlı Boyutlu Açılır Lejant */}
+          {isBursaProvinceSelected &&
+            showRadar &&
+            mergedBursaWarnings &&
+            (activeBursaWarning || bursaBrainLegendOpen) && (
+              <div className="pointer-events-auto flex flex-col gap-1.5 self-start max-w-xs">
+                {activeBursaWarning && (() => {
+                  const selVisual = getBursaPhenomenonVisualSpec(
+                    activeBursaWarning.phenomenon
+                  );
+                  const selPalette = getBursaSeverityPalette(
+                    activeBursaWarning.severity
+                  );
+                  return (
+                    <div
+                      data-testid="bursa-warning-detail-card"
+                      onPointerDown={(ev) => ev.stopPropagation()}
+                      className="atmos-hud-glass max-w-xs rounded-xl border bg-obsidian-950/95 p-2.5 text-[11px] text-ink-primary shadow-lg space-y-1.5"
+                      style={{ borderColor: selPalette.borderHex }}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {renderBursaPhenomenonSvg(
+                            selVisual.svg,
+                            selVisual.accentHex,
+                            "h-4 w-4 shrink-0"
+                          )}
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-white">
+                              {activeBursaWarning.nameTr}{" "}
+                              <span className="font-mono text-[10px] text-ink-muted">
+                                ({activeBursaWarning.elevationM} m)
+                              </span>
+                            </p>
+                            <p className="text-[10px] text-sky-200">
+                              {selVisual.labelTr} · {selPalette.labelTr}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="Uyarı detayını kapat"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            setSelectedWarningId(null);
+                            setHoveredWarningId(null);
+                          }}
+                          className="rounded p-0.5 text-ink-muted hover:bg-white/10 hover:text-white"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] tabular">
+                        <span className={`rounded border px-1.5 py-0.2 ${selPalette.pillClass}`}>
+                          {activeBursaWarning.status === "active" ||
+                          activeBursaWarning.etaMinutes === 0
+                            ? "Aktif Sistem"
+                            : `Yaklaşıyor · ~${activeBursaWarning.etaMinutes ?? "?"} dk`}
+                        </span>
+                        <span>Olasılık %{activeBursaWarning.probabilityPct}</span>
+                        <span>Güven %{activeBursaWarning.confidencePct}</span>
+                        <span>{Math.round(activeBursaWarning.radarDbz)} dBZ</span>
+                      </div>
+                      {activeBursaWarning.driversTr.length > 0 && (
+                        <p className="font-mono text-[10px] text-ink-secondary">
+                          {activeBursaWarning.driversTr.join(" · ")}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {bursaBrainLegendOpen && (
+                  <div
+                    data-testid="bursa-brain-legend"
+                    onPointerDown={(ev) => ev.stopPropagation()}
+                    className="atmos-hud-glass max-h-[210px] max-w-xs overflow-y-auto rounded-xl border border-white/15 bg-obsidian-950/95 p-2.5 text-[10px] text-ink-secondary space-y-2 shadow-xl"
+                  >
+                    <div className="flex flex-wrap gap-1">
+                      {BURSA_PHENOMENON_IDS.map((pid) => {
+                        const spec = getBursaPhenomenonVisualSpec(pid);
+                        return (
+                          <span
+                            key={pid}
+                            className="inline-flex items-center gap-1 rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-ink-primary"
+                          >
+                            {renderBursaPhenomenonSvg(spec.svg, spec.accentHex, "h-3 w-3")}
+                            <span>{spec.labelTr}</span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                    {sortedBursaWarningSymbols.length > 0 && (
+                      <div className="space-y-1 border-t border-white/10 pt-1.5">
+                        {sortedBursaWarningSymbols.map((sym) => {
+                          const vis = getBursaPhenomenonVisualSpec(sym.phenomenon);
+                          const pal = getBursaSeverityPalette(sym.severity);
+                          return (
+                            <button
+                              key={`leg-${sym.id}`}
+                              type="button"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                setSelectedWarningId(sym.id);
+                              }}
+                              className="flex w-full items-center justify-between gap-2 rounded px-1.5 py-1 text-left font-mono hover:bg-white/10 tabular"
+                            >
+                              <span className="flex items-center gap-1.5 truncate text-ink-primary">
+                                {renderBursaPhenomenonSvg(vis.svg, vis.accentHex, "h-3 w-3 shrink-0")}
+                                <span className="truncate">{sym.nameTr}</span>
+                                <span className="text-ink-muted">· {vis.shortBadgeTr}</span>
+                              </span>
+                              <span className={`shrink-0 rounded border px-1 ${pal.pillClass}`}>
+                                {formatBursaEtaBadgeTr(sym)} · %{sym.probabilityPct}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
           {/* Radar Hatası (HUD akışı içinde çakışmasız durur; yalnızca elde kayıtlı kare yoksa gösterilir) */}
           {showRadar && radarError && !radar && (
@@ -3092,171 +4636,185 @@ function LiveRadarMapBase({
           )}
         </div>
 
-        {/* Üst Sağ: Masaüstü Katman, 81 İl Sınırı & Taban Seçiciler + Yakınlaştır & Mobil Sürükleme Kilidi */}
-        <div className="pointer-events-auto flex flex-col items-end gap-1.5 self-end sm:self-auto">
-          <div className="hidden sm:flex flex-wrap justify-end gap-1.5">
-            {/* 81 İl Resmi Sınır Katmanı Düğmesi (Varsayılan Açık) */}
+        {/* Üst Sağ: Tek Satır Masaüstü Katman, 81 İl Sınırı & Taban Seçiciler */}
+        <div className="pointer-events-auto hidden sm:flex items-center gap-1.5 self-auto">
+          <button
+            type="button"
+            aria-pressed={showProvinceBorders}
+            onClick={() => setShowProvinceBorders((v) => !v)}
+            title="Resmi 81 İl Sınır Katmanı"
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-medium whitespace-nowrap transition-colors ${
+              showProvinceBorders
+                ? "border-sky-400/45 bg-obsidian-950/90 text-sky-200 shadow-[0_0_12px_rgba(56,189,248,0.16)]"
+                : "border-white/10 bg-obsidian-950/85 text-ink-muted hover:text-ink-primary"
+            }`}
+          >
+            <MapIcon className="h-3 w-3 text-sky-300" />
+            <span>81 İl</span>
+          </button>
+
+          <div className="inline-flex rounded-lg border border-white/10 bg-obsidian-950/85 p-0.5 text-[10.5px]">
             <button
               type="button"
-              aria-pressed={showProvinceBorders}
-              onClick={() => setShowProvinceBorders((v) => !v)}
-              title="Resmi 81 İl Sınır Katmanı"
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                showProvinceBorders
-                  ? "border-sky-400/45 bg-obsidian-950/90 text-sky-200 shadow-[0_0_12px_rgba(56,189,248,0.16)]"
-                  : "border-white/10 bg-obsidian-950/85 text-ink-muted hover:text-ink-primary"
+              onClick={() => setOverlayMode("both")}
+              className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+                overlayMode === "both"
+                  ? "bg-white/15 text-ink-primary"
+                  : "text-ink-muted hover:text-ink-primary"
               }`}
             >
-              <MapIcon className="h-3 w-3 text-sky-300" />
-              <span>81 İl Sınırı</span>
+              İkisi
             </button>
-
-            {/* Canlı Atmosfer Katman Seçici */}
-            <div className="inline-flex rounded-lg border border-white/10 bg-obsidian-950/85 p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setOverlayMode("both")}
-                className={`rounded-md px-2 py-1 font-medium transition-colors ${
-                  overlayMode === "both"
-                    ? "bg-white/15 text-ink-primary"
-                    : "text-ink-muted hover:text-ink-primary"
-                }`}
-              >
-                İkisi
-              </button>
-              <button
-                type="button"
-                onClick={() => setOverlayMode("radar")}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
-                  overlayMode === "radar"
-                    ? "bg-white/15 text-ink-primary"
-                    : "text-ink-muted hover:text-ink-primary"
-                }`}
-              >
-                <CloudRain className="h-3 w-3" />
-                <span>Yağış</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setOverlayMode("wind")}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
-                  overlayMode === "wind"
-                    ? "bg-white/15 text-ink-primary"
-                    : "text-ink-muted hover:text-ink-primary"
-                }`}
-              >
-                <Wind className="h-3 w-3" />
-                <span>Rüzgar</span>
-              </button>
-            </div>
-
-            {/* Taban Harita Seçici */}
-            <div className="inline-flex rounded-lg border border-white/10 bg-obsidian-950/85 p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setBasemap("dark")}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
-                  basemap === "dark"
-                    ? "bg-white/15 text-ink-primary"
-                    : "text-ink-muted hover:text-ink-primary"
-                }`}
-              >
-                <Layers className="h-3 w-3" />
-                <span>Koyu</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setBasemap("satellite")}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
-                  basemap === "satellite"
-                    ? "bg-white/15 text-ink-primary"
-                    : "text-ink-muted hover:text-ink-primary"
-                }`}
-              >
-                <Satellite className="h-3 w-3" />
-                <span>Uydu</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setOverlayMode("radar")}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
+                overlayMode === "radar"
+                  ? "bg-white/15 text-ink-primary"
+                  : "text-ink-muted hover:text-ink-primary"
+              }`}
+            >
+              <CloudRain className="h-3 w-3" />
+              <span>Yağış</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOverlayMode("wind")}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
+                overlayMode === "wind"
+                  ? "bg-white/15 text-ink-primary"
+                  : "text-ink-muted hover:text-ink-primary"
+              }`}
+            >
+              <Wind className="h-3 w-3" />
+              <span>Rüzgar</span>
+            </button>
           </div>
 
-          <div className="flex flex-row sm:flex-col gap-1.5">
+          <div className="inline-flex rounded-lg border border-white/10 bg-obsidian-950/85 p-0.5 text-[10.5px]">
             <button
               type="button"
-              aria-pressed={mobileDragLock}
-              aria-label="Harita Sürükleme Kilidi"
-              title="Harita Sürükleme Kilidi"
-              onClick={() => setMobileDragLock((v) => !v)}
-              className={`flex sm:hidden h-8 items-center gap-1 rounded-lg border px-2 text-[10px] font-medium transition-colors ${
-                mobileDragLock
-                  ? "border-sky-400/50 bg-sky-400/20 text-sky-200"
-                  : "border-white/10 bg-obsidian-950/85 text-ink-secondary hover:text-ink-primary"
+              onClick={() => setBasemap("dark")}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
+                basemap === "dark"
+                  ? "bg-white/15 text-ink-primary"
+                  : "text-ink-muted hover:text-ink-primary"
               }`}
             >
-              {mobileDragLock ? (
-                <Lock className="h-3.5 w-3.5 text-sky-300" />
-              ) : (
-                <Unlock className="h-3.5 w-3.5" />
-              )}
-              <span>Sürükle</span>
+              <Layers className="h-3 w-3" />
+              <span>Koyu</span>
             </button>
             <button
               type="button"
-              onClick={() =>
-                setView((prev) => ({
-                  ...prev,
-                  zoom: Math.min(MAX_ZOOM, prev.zoom + 1)
-                }))
-              }
-              disabled={zoom >= MAX_ZOOM}
-              aria-label="Haritayı yakınlaştır"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-obsidian-950/85 text-ink-primary hover:bg-obsidian-800 disabled:opacity-40 transition-colors"
+              onClick={() => setBasemap("satellite")}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
+                basemap === "satellite"
+                  ? "bg-white/15 text-ink-primary"
+                  : "text-ink-muted hover:text-ink-primary"
+              }`}
             >
-              <Plus className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setView((prev) => ({
-                  ...prev,
-                  zoom: Math.max(MIN_ZOOM, prev.zoom - 1)
-                }))
-              }
-              disabled={zoom <= MIN_ZOOM}
-              aria-label="Haritayı uzaklaştır"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-obsidian-950/85 text-ink-primary hover:bg-obsidian-800 disabled:opacity-40 transition-colors"
-            >
-              <Minus className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setView({
-                  center: { lat: selectedLat, lon: selectedLon },
-                  zoom: 7
-                });
-              }}
-              aria-label="Seçili konuma odaklan"
-              title="Seçili konuma odaklan"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-obsidian-950/85 text-ink-secondary hover:text-ink-primary hover:bg-obsidian-800 transition-colors"
-            >
-              <Crosshair className="h-4 w-4" />
+              <Satellite className="h-3 w-3" />
+              <span>Uydu</span>
             </button>
           </div>
         </div>
       </div>
 
-      {/* Alt Zaman Oynatıcı & İpucu */}
-      <div className="absolute inset-x-3 bottom-3 z-20 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+      {/* Alt Sağ Sabit Yakınlaştırma & Mobil Sürükleme Kilidi (Harita merkezine asla taşmaz) */}
+      <div className="pointer-events-auto absolute bottom-14 right-3 z-20 flex items-center gap-1">
+        <button
+          type="button"
+          aria-pressed={mobileDragLock}
+          aria-label="Harita Sürükleme Kilidi"
+          title="Harita Sürükleme Kilidi"
+          onClick={() => setMobileDragLock((v) => !v)}
+          className={`flex sm:hidden h-7 items-center gap-1 rounded-lg border px-2 text-[10px] font-medium transition-colors ${
+            mobileDragLock
+              ? "border-sky-400/50 bg-sky-400/20 text-sky-200"
+              : "border-white/10 bg-obsidian-950/90 text-ink-secondary hover:text-ink-primary"
+          }`}
+        >
+          {mobileDragLock ? (
+            <Lock className="h-3 w-3 text-sky-300" />
+          ) : (
+            <Unlock className="h-3 w-3" />
+          )}
+          <span>Sürükle</span>
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            setView((prev) => ({
+              ...prev,
+              zoom: Math.min(MAX_ZOOM, prev.zoom + 1)
+            }))
+          }
+          disabled={zoom >= MAX_ZOOM}
+          aria-label="Haritayı yakınlaştır"
+          className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-obsidian-950/90 text-ink-primary hover:bg-obsidian-800 disabled:opacity-40 transition-colors"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            setView((prev) => ({
+              ...prev,
+              zoom: Math.max(MIN_ZOOM, prev.zoom - 1)
+            }))
+          }
+          disabled={zoom <= MIN_ZOOM}
+          aria-label="Haritayı uzaklaştır"
+          className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-obsidian-950/90 text-ink-primary hover:bg-obsidian-800 disabled:opacity-40 transition-colors"
+        >
+          <Minus className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setView({
+              center: { lat: selectedLat, lon: selectedLon },
+              zoom: 7
+            });
+          }}
+          aria-label="Seçili konuma odaklan"
+          title="Seçili konuma odaklan"
+          className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-obsidian-950/90 text-ink-secondary hover:text-ink-primary hover:bg-obsidian-800 transition-colors"
+        >
+          <Crosshair className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {/* Kompakt Alt Zaman Oynatıcı */}
+      <div className="absolute inset-x-3 bottom-2.5 z-20 flex items-center">
         {showRadar ? (
-          <div className="flex flex-1 items-center gap-2.5 rounded-xl border border-white/10 bg-obsidian-950/90 px-3 py-2">
+          <div className="flex flex-1 items-center gap-2 rounded-xl border border-white/10 bg-obsidian-950/90 px-2.5 py-1.5">
             <button
               type="button"
-              onClick={() => setPlaying((p) => !p)}
-              disabled={!radar || radar.frames.length < 2}
-              aria-label={playing ? "Radar animasyonunu durdur" : "Radar animasyonunu oynat"}
+              onClick={() => {
+                if (prefersReducedMotion) return;
+                setPlaying((p) => !p);
+              }}
+              disabled={!radar || radar.frames.length < 2 || prefersReducedMotion}
+              title={
+                prefersReducedMotion
+                  ? "Azaltılmış hareket tercihi etkin (statik kare)"
+                  : undefined
+              }
+              aria-label={
+                prefersReducedMotion
+                  ? "Azaltılmış hareket tercihi nedeniyle radar oynatma devre dışı"
+                  : playing
+                    ? "Radar animasyonunu durdur"
+                    : "Radar animasyonunu oynat"
+              }
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-ink-primary text-obsidian-950 hover:bg-white disabled:opacity-40 transition-colors"
             >
-              {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+              {playing && !prefersReducedMotion ? (
+                <Pause className="h-3.5 w-3.5" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
             </button>
 
             <input
@@ -3279,25 +4837,17 @@ function LiveRadarMapBase({
                   Tahmin
                 </span>
               )}
-              <span className="min-w-[68px] text-right text-ink-primary">
+              <span className="min-w-[60px] text-right text-ink-primary">
                 {activeClockLabel}
               </span>
             </div>
           </div>
         ) : (
-          <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-obsidian-950/85 px-3 py-2 font-mono text-[11px] text-ink-secondary">
+          <div className="flex flex-1 items-center gap-2 rounded-xl border border-white/10 bg-obsidian-950/85 px-3 py-1.5 font-mono text-[11px] text-ink-secondary">
             <Wind className="h-3.5 w-3.5 text-signal-sky" />
-            <span>Gerçek 10m Rüzgar Vektör Alanı (5×5 Bilineer Enterpolasyon · Open-Meteo)</span>
+            <span>10m Rüzgar Akış Alanı · Open-Meteo</span>
           </div>
         )}
-
-        <div className="pointer-events-none hidden sm:flex items-center gap-2 rounded-xl border border-white/10 bg-obsidian-950/85 px-2.5 py-2 text-[11px] text-ink-muted">
-          <span>
-            {effectiveProvinceBadgeText
-              ? `${effectiveProvinceBadgeText} · Tıkla: Nokta & DEM Rakım Ölç · RainViewer HD`
-              : "Tıkla: Koordinat & DEM Rakım Ölç · Esri · RainViewer HD · Open-Meteo"}
-          </span>
-        </div>
       </div>
     </div>
   );

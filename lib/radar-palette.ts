@@ -73,13 +73,13 @@ const PALETTE_SEGMENTS: readonly PaletteSegment[] = (() => {
   return segs;
 })();
 
-const MAX_SEGMENT_DISTANCE = 95;
+const MAX_SEGMENT_DISTANCE = 54;
 const MAX_SEGMENT_DISTANCE_SQ = MAX_SEGMENT_DISTANCE * MAX_SEGMENT_DISTANCE;
 
 /**
  * Exact continuous 3D RGB polyline orthogonal projection onto RainViewer Color Scheme 2.
- * Rejects transparent pixels (`a < 20`), achromatic/grayscale error banners (`chroma <= 10`),
- * and out-of-gamut artifacts (`d_min > 95`).
+ * Rejects transparent pixels (`a < 20`), achromatic/low-chroma/washed-out error banners
+ * (`chroma <= 28` or `chroma / maxC < 0.16`), and out-of-gamut artifacts (`d_min > 54`).
  */
 export function projectRgbToScheme2Dbz(r: number, g: number, b: number, a: number): number {
   if (a < 20) return 0;
@@ -87,7 +87,7 @@ export function projectRgbToScheme2Dbz(r: number, g: number, b: number, a: numbe
   const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
   const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
   const chroma = maxC - minC;
-  if (chroma <= 10) return 0;
+  if (chroma <= 28 || maxC <= 0 || chroma / maxC < 0.16) return 0;
 
   let bestDistSq = Infinity;
   let bestDbz = 0;
@@ -148,8 +148,8 @@ export function rgbaPixelToScheme2Dbz(r: number, g: number, b: number, a: number
 
 /**
  * O(1) RGB555 LUT-accelerated RGBA pixel -> RainViewer Scheme 2 dBZ decoder.
- * Performs the exact `chroma <= 10` grayscale check on raw `(r, g, b)` BEFORE 5-bit quantization
- * so achromatic gray pixels (e.g. `110, 110, 110`) can never alias into colored bins.
+ * Performs the exact `chroma <= 28` and saturation (`chroma / maxC < 0.16`) checks on raw `(r, g, b)`
+ * BEFORE 5-bit quantization so achromatic/washed-out gray pixels can never alias into colored bins.
  */
 export function rgbaPixelToScheme2DbzFast(r: number, g: number, b: number, a: number): number {
   if (a < 20) return 0;
@@ -157,7 +157,7 @@ export function rgbaPixelToScheme2DbzFast(r: number, g: number, b: number, a: nu
   const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
   const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
   const chroma = maxC - minC;
-  if (chroma <= 10) return 0;
+  if (chroma <= 28 || maxC <= 0 || chroma / maxC < 0.16) return 0;
 
   const ri = (r <= 0 ? 0 : r >= 255 ? 255 : r) >> 3;
   const gi = (g <= 0 ? 0 : g >= 255 ? 255 : g) >> 3;

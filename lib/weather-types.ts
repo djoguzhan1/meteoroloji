@@ -1,4 +1,10 @@
+import type {
+  BursaRadarWarningPayload,
+  BursaRadarWarningSymbol
+} from "./bursa-radar-adaptive";
 import type { ProvinceClientSummary } from "./provinces/types";
+
+export type { BursaRadarWarningPayload, BursaRadarWarningSymbol };
 
 export type UnitSystem = "metric" | "imperial";
 
@@ -400,6 +406,7 @@ export type HourlyPoint = {
   liftedIndex: number | null;
   freezingLevelM: number | null;
   temp850hPa: number | null;
+  verticalVelocity700Ms?: number | null;
   stabilityGrade?: "LOCKED" | "CONVERGING" | "WATCH";
 };
 
@@ -844,6 +851,8 @@ export type WeatherBundle = {
   storm?: StormAssessment;
   snowAndLightning?: SnowAndLightningObservatorySummary;
   cryosphere?: BursaCryosphereSummary | null;
+  bursaBrainWarnings?: BursaRadarWarningPayload;
+  radarSystemIntel?: RadarSystemIntelligencePayload;
   hybrid: HybridMeta;
 };
 
@@ -889,6 +898,190 @@ export type MultiModelBundle = {
   };
 };
 
+export type RadarSystemRegime =
+  | "SYNOPTIC_FRONTAL_BAND"
+  | "STRATIFORM_SHIELD"
+  | "CONVECTIVE_CELLULAR"
+  | "SQUALL_LINE_BOW"
+  | "CRYOSPHERE_DEK_BAND"
+  | "OROGRAPHIC_SLOPE_CELL"
+  | "MIXED_TRANSITION"
+  | "CLEAR_MONITORING";
+
+export type MassLifecycleStage =
+  | "INITIATION"
+  | "INTENSIFYING"
+  | "MATURE"
+  | "WEAKENING"
+  | "DISSIPATED";
+
+export type DissipationReasonCode =
+  | "DRY_ENTRAINMENT"
+  | "CIN_CAP_SUBSIDENCE"
+  | "OROGRAPHIC_RAIN_SHADOW"
+  | "SHEAR_TEARING"
+  | "CAPE_EXHAUSTION"
+  | "DIURNAL_STABILIZATION"
+  | "DOMAIN_EXIT"
+  | "SUSTAINED_ACTIVE";
+
+export type BrainVoteId =
+  | "neural_phenomenon"
+  | "thermo_moisture_trigger"
+  | "kinematic_shear_steering"
+  | "orographic_mesoscale"
+  | "lifecycle_decay";
+
+export interface BrainVoteSummary {
+  brain: BrainVoteId;
+  labelTr: string;
+  scorePct: number;
+  polarity: "amplifying" | "neutral" | "suppressing";
+  summaryTr: string;
+}
+
+export interface CoupledLayerLevelRow {
+  pressureHpa: number;
+  altitudeM: number;
+  tempC: number;
+  dewPointC: number;
+  rhPct: number;
+  windSpeedKt: number;
+  windDirectionDeg: number;
+  mixingRatioGKg?: number;
+  equivPotentialTempK?: number;
+}
+
+export interface CoupledAtmosphericLayerSnapshot {
+  hourIdx: number;
+  timeIso: string;
+  hourLabel: string;
+  surfacePressureHpa: number;
+  temp2mC: number;
+  wetBulbC: number;
+  dewPointC: number;
+  rhPct: number;
+  windSpeedKmh: number;
+  windDirectionDeg: number;
+  precipMmHr: number;
+  capeJkg: number;
+  muCapeJkg?: number;
+  sbCapeJkg?: number;
+  mlCapeJkg?: number;
+  cinJkg: number;
+  dcapeJkg?: number;
+  srh01M2s2?: number;
+  srh03M2s2?: number;
+  scp?: number;
+  stp?: number;
+  liftedIndex: number;
+  showalterIndex?: number;
+  kIndex: number;
+  totalTotals?: number;
+  sweatIndex?: number;
+  thickness5001000Dam?: number;
+  bulkShear06Kt: number;
+  lapseRate700500CPerKm: number;
+  freezingLevelM: number | null;
+  snowLineM: number | null;
+  verticalVelocity700Ms: number | null;
+  lclHeightM: number;
+  lfcPressureHpa: number | null;
+  elPressureHpa: number | null;
+  levels: CoupledLayerLevelRow[];
+}
+
+export interface LifecycleWaypoint {
+  offsetMin: number;
+  validAtIso: string;
+  lat: number;
+  lon: number;
+  projectedDbz: number;
+  projectedRateMmHr: number;
+  projectedPhase: PrecipPhase;
+  corridorRadiusKm: number;
+  stage: MassLifecycleStage;
+  coupledHourIdx: number;
+  coupledHourIso: string;
+}
+
+export interface RadarExtractedMass {
+  id: string;
+  labelTr: string;
+  regime: RadarSystemRegime;
+  centroidLat: number;
+  centroidLon: number;
+  areaKm2: number;
+  majorAxisKm: number;
+  minorAxisKm: number;
+  aspectRatio: number;
+  orientationDeg: number;
+  meanDbz: number;
+  peakDbz: number;
+  echotopProxyKm: number;
+  growthDbzPerMin: number;
+  steeringSpeedKmh: number;
+  steeringToDeg: number;
+  stage: MassLifecycleStage;
+  peakProjectedDbz: number;
+  peakAtMin: number;
+  dissipationMinutes: number | null;
+  dissipationReasonCode: DissipationReasonCode;
+  dissipationReasonTr: string;
+  evolutionDriversTr?: string[];
+  localMotionConfidence?: number;
+  dissipationHorizonNoteTr?: string;
+  waypoints: LifecycleWaypoint[];
+  brainVotes: BrainVoteSummary[];
+  coupledLayers: CoupledAtmosphericLayerSnapshot[];
+}
+
+export interface MassInitiationHotspot {
+  id: string;
+  pointId?: string;
+  districtKey?: string;
+  nameTr: string;
+  lat: number;
+  lon: number;
+  elevationM: number;
+  provinceCode?: string;
+  initiationConfidencePct: number;
+  expectedOnsetMin: number;
+  peakDbzExpected: number;
+  expectedPhase: PrecipPhase;
+  dominantPhenomenon?: BursaRadarWarningSymbol["phenomenon"] | null;
+  regime: RadarSystemRegime;
+  triggerMechanismTr: string;
+  dissipationMinutes: number | null;
+  dissipationReasonCode: DissipationReasonCode;
+  dissipationReasonTr: string;
+  evolutionDriversTr?: string[];
+  dissipationHorizonNoteTr?: string;
+  coupledHourIdx: number;
+  coupledHourIso: string;
+  waypoints: LifecycleWaypoint[];
+  brainVotes: BrainVoteSummary[];
+  coupledLayers: CoupledAtmosphericLayerSnapshot[];
+}
+
+export interface RadarSystemIntelligencePayload {
+  generatedAtIso: string;
+  provinceCode: string;
+  targetLat: number;
+  targetLon: number;
+  radarBacked: boolean;
+  systemRegime: RadarSystemRegime;
+  systemRegimeLabelTr: string;
+  systemConfidencePct: number;
+  steeringSpeedKmh: number;
+  steeringFromDeg: number;
+  steeringToDeg: number;
+  decompositionSummaryTr: string;
+  evolutionDriversTr?: string[];
+  extractedMasses: RadarExtractedMass[];
+  initiationHotspots: MassInitiationHotspot[];
+}
+
 export type RadarFrame = {
   time: number;
   path: string;
@@ -901,6 +1094,8 @@ export type RadarMetadata = {
   lastPastIndex?: number;
   frames: RadarFrame[];
   freshness?: DataFreshnessMeta;
+  bursaWarnings?: BursaRadarWarningPayload;
+  systemIntel?: RadarSystemIntelligencePayload;
 };
 
 export type WindGridBundle = {

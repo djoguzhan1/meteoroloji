@@ -700,6 +700,10 @@ export async function resolveGeocodeQuery(
     url.searchParams.set("count", "8");
     url.searchParams.set("language", "tr");
     url.searchParams.set("format", "json");
+    // Ülke ipucu biliniyorsa sonuçları o ülkeyle sınırla (ör. URL'de cc=TR).
+    if (countryHint && /^[A-Za-z]{2}$/.test(countryHint.trim())) {
+      url.searchParams.set("countryCode", countryHint.trim().toUpperCase());
+    }
 
     const res = await fetch(url.toString(), {
       headers: {
@@ -797,6 +801,16 @@ export async function resolveInitialServerLocation(input: {
   if (parsedUrl.kind === "coords") {
     return {
       location: enrichGeoLocationWithTrCatalog(parsedUrl.location),
+      fromUrl: true
+    };
+  }
+
+  // lat/lon present but invalid: do NOT geocode the city name (it can resolve to a
+  // foreign place, e.g. "Test" -> Indonesia). Fall back to the default location.
+  const hasCoordParams = /(^|[?&])(lat|lon)=/.test(input.searchStr ?? "");
+  if (parsedUrl.kind === "city-only" && hasCoordParams) {
+    return {
+      location: stampLocationProvinceCode(DEFAULT_LOCATION),
       fromUrl: true
     };
   }
