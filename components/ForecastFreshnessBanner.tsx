@@ -66,7 +66,7 @@ function ForecastFreshnessBannerBase() {
         aria-live="polite"
         className="mx-auto mb-4 max-w-7xl px-4 sm:px-6 lg:px-8"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-signal-emerald/40 bg-[#061814]/94 px-4 py-2.5 text-xs text-ink-primary shadow-[0_10px_30px_rgba(0,0,0,0.35)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-signal-emerald/40 bg-[#061814]/[0.94] px-4 py-2.5 text-xs text-ink-primary shadow-[0_10px_30px_rgba(0,0,0,0.35)]">
           <div className="flex items-center gap-2.5">
             <CheckCircle2 className="h-4 w-4 shrink-0 text-signal-emerald" />
             <span className="font-medium text-emerald-200">
@@ -106,7 +106,7 @@ function ForecastFreshnessBannerBase() {
         <div
           className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs shadow-[0_12px_34px_rgba(0,0,0,0.42)] ${hardBorderCls}`}
         >
-          <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
+          <div className="flex min-w-[14rem] flex-1 items-start gap-3 sm:items-center">
             <div
               className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border sm:mt-0 ${hardBadgeCls}`}
             >
@@ -186,8 +186,8 @@ function ForecastFreshnessBannerBase() {
       aria-live="polite"
       className="mx-auto mb-4 max-w-7xl px-4 sm:px-6 lg:px-8"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-signal-amber/40 bg-[#161006]/94 px-4 py-3 text-xs shadow-[0_12px_34px_rgba(0,0,0,0.42)]">
-        <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-signal-amber/40 bg-[#161006]/[0.94] px-4 py-3 text-xs shadow-[0_12px_34px_rgba(0,0,0,0.42)]">
+        <div className="flex min-w-[14rem] flex-1 items-start gap-3 sm:items-center">
           <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-signal-amber/35 bg-signal-amber/15 text-amber-200 sm:mt-0">
             {isOffline ? (
               <WifiOff className="h-4 w-4" />

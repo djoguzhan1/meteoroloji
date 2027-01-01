@@ -2581,7 +2581,7 @@ export default function DashboardView() {
                       <span
                         className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${cardTierBadge.className}`}
                       >
-                        {cardTierBadge.code}
+                        {calibrationTierLabelTr(cardTierBadge.code)}
                       </span>
                     )}
                     {isStaleCard && (

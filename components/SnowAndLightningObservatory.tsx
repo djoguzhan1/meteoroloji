@@ -3371,7 +3371,7 @@ function SnowAndLightningObservatoryBase({
                   {liveSnowpackBadgeText}
                 </span>
               )}
-              {hasAnyRelevantSnowLine15d && summary.lowest15dSnowLineM !== null ? (
+              {hasAnyRelevantSnowLine15d && summary.lowest15dSnowLineM !== null && summary.lowest15dSnowLineM > 0 ? (
                 <span className="rounded border border-sky-400/25 bg-sky-400/10 px-2 py-0.5 text-sky-200">
                   En Düşük Kar Sınırı: {formatElevation(summary.lowest15dSnowLineM, unit)}
                 </span>
@@ -3686,7 +3686,7 @@ function SnowAndLightningObservatoryBase({
           SAĞ MODÜL: 3-HALKALI CANLI / NWP PROJEKSİYONLU ŞİMŞEK & KONVEKTİF RADAR
           ===================================================================== */}
       {showLightningFull ? (
-        <div className="surface-panel p-4 sm:p-6 flex flex-col justify-between space-y-4">
+        <div className="surface-panel p-4 sm:p-6 flex flex-col justify-start space-y-4 xl:self-start">
           <div className="space-y-4">
             {/* Başlık */}
             <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/[0.08] pb-3.5">

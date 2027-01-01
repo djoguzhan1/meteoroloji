@@ -616,8 +616,8 @@ export default function AppShell({ children }: { children?: ReactNode }) {
       <header
         className={`fixed inset-x-0 top-0 z-50 transition-all duration-300 ${
           scrolled
-            ? "border-b border-white/[0.14] bg-[#050912]/94 shadow-[0_14px_44px_rgba(0,0,0,0.62)] backdrop-blur-2xl"
-            : "border-b border-white/[0.09] bg-[#060a14]/86 backdrop-blur-xl"
+            ? "border-b border-white/[0.14] bg-[#050912]/[0.94] shadow-[0_14px_44px_rgba(0,0,0,0.62)] backdrop-blur-2xl"
+            : "border-b border-white/[0.09] bg-[#060a14]/[0.86] backdrop-blur-xl"
         }`}
       >
         <div
@@ -823,7 +823,7 @@ export default function AppShell({ children }: { children?: ReactNode }) {
             <nav
               aria-label="Aktif il alt-lokasyon hızlı geçiş şeridi"
               data-testid="province-sublocation-strip"
-              className="flex items-center gap-2 overflow-x-auto rounded-2xl border border-white/[0.09] bg-[#060b16]/82 px-2.5 py-1.5 shadow-[0_8px_28px_rgba(0,0,0,0.34)] backdrop-blur-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              className="flex items-center gap-2 overflow-x-auto rounded-2xl border border-white/[0.09] bg-[#060b16]/[0.82] px-2.5 py-1.5 shadow-[0_8px_28px_rgba(0,0,0,0.34)] backdrop-blur-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
               {quickStrip.headerBadge && quickStrip.headerTitle && (
                 <span className="flex shrink-0 items-center gap-1.5 border-r border-white/10 pr-2.5 text-[11px] font-medium text-ink-secondary">

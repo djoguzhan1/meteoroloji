@@ -1230,7 +1230,7 @@ function HourlyForecastStripBase({
             <button
               type="button"
               onClick={handleResetToNow}
-              className="atmos-btn inline-flex items-center gap-1.5 rounded-xl border border-[var(--atmos-accent)]/35 bg-[var(--atmos-accent)]/12 px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:bg-[var(--atmos-accent)]/20"
+              className="atmos-btn inline-flex items-center gap-1.5 rounded-xl border border-[var(--atmos-accent)]/35 bg-[var(--atmos-accent)]/[0.12] px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:bg-[var(--atmos-accent)]/20"
             >
               <RotateCcw className="h-3.5 w-3.5 text-[var(--atmos-accent)]" />
               <span>Şimdi&apos;ye dön</span>
@@ -1443,7 +1443,7 @@ function HourlyForecastStripBase({
                       <span
                         className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold leading-none tracking-tight ${
                           idx === 0
-                            ? "bg-[var(--atmos-accent)]/18 text-[var(--atmos-accent)]"
+                            ? "bg-[var(--atmos-accent)]/[0.18] text-[var(--atmos-accent)]"
                             : "bg-white/[0.08] text-ink-primary"
                         }`}
                       >

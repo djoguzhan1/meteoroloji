@@ -1233,7 +1233,7 @@ export default function HeroSceneView() {
   const isArchiveMode = isStale || isOffline;
   const statusPillBorder = isArchiveMode
     ? "border-signal-amber/40 bg-[#171107]/80 text-amber-100"
-    : "border-white/15 bg-[#080d18]/88 text-ink-primary";
+    : "border-white/15 bg-[#080d18]/[0.88] text-ink-primary";
   const statusBeaconColor = isArchiveMode ? "#f59e0b" : "var(--atmos-accent)";
   const statusTimeText = isArchiveMode
     ? temporalView.frameIndex === 0
@@ -1295,7 +1295,7 @@ export default function HeroSceneView() {
                   className={`atmos-btn flex h-7 w-7 items-center justify-center rounded-lg border ${
                     fav
                       ? "border-signal-amber/45 bg-signal-amber/15 text-amber-200"
-                      : "border-white/10 bg-[#080d18]/86 text-ink-secondary hover:text-ink-primary"
+                      : "border-white/10 bg-[#080d18]/[0.86] text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
                   <Star className={`h-3.5 w-3.5 transition-transform ${fav ? "fill-amber-300 text-amber-300 scale-110" : ""}`} />
@@ -1310,7 +1310,7 @@ export default function HeroSceneView() {
                   aria-busy={loading || isRevalidating}
                   title="Verileri güncelle"
                   aria-label="Verileri güncelle"
-                  className="atmos-btn flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-[#080d18]/86 text-ink-secondary hover:text-ink-primary"
+                  className="atmos-btn flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-[#080d18]/[0.86] text-ink-secondary hover:text-ink-primary"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${loading || isRevalidating ? "animate-spin" : ""}`} />
                 </button>
@@ -1325,7 +1325,7 @@ export default function HeroSceneView() {
                   className={`atmos-btn flex h-7 w-7 items-center justify-center rounded-lg border ${
                     copiedLink
                       ? "border-signal-emerald/45 bg-signal-emerald/15 text-signal-emerald"
-                      : "border-white/10 bg-[#080d18]/86 text-ink-secondary hover:text-ink-primary"
+                      : "border-white/10 bg-[#080d18]/[0.86] text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
                   {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Share2 className="h-3.5 w-3.5" />}
@@ -1387,7 +1387,7 @@ export default function HeroSceneView() {
                 {waterBodyBadge && (
                   <span
                     title={waterBodyBadge.tooltipTr}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/25 bg-[#08121f]/88 px-3 py-1.5 font-mono text-cyan-100"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/25 bg-[#08121f]/[0.88] px-3 py-1.5 font-mono text-cyan-100"
                   >
                     <Waves className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
                     <span>

@@ -2,6 +2,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Clock, Compass, Mountain, RefreshCw, ShieldCheck } from "lucide-react";
+import { calibrationTierLabelTr } from "@/lib/labels-tr";
 import {
   ATMOS_EPOCH_CHANGE_EVENT,
   useWeatherData,
@@ -1286,7 +1287,7 @@ function ModelComparisonChartBase({
               >
                 <ShieldCheck className="h-3 w-3" />
                 <span>
-                  {tierBadge.code} · {tierBadge.detail}
+                  {calibrationTierLabelTr(tierBadge.code)} · {tierBadge.detail}
                 </span>
               </span>
             )}

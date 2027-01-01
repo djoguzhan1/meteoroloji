@@ -2045,8 +2045,8 @@ function drawCornerWindCompass(
   ctx.lineWidth = 2.6;
   ctx.lineJoin = "round";
   ctx.strokeStyle = "rgba(2, 6, 16, 0.85)";
-  ctx.strokeText(`${Math.round(windKmh)} km/s`, cx, cy + 32 * scale);
-  ctx.fillText(`${Math.round(windKmh)} km/s`, cx, cy + 32 * scale);
+  ctx.strokeText(`${Math.round(windKmh)} km/sa`, cx, cy + 32 * scale);
+  ctx.fillText(`${Math.round(windKmh)} km/sa`, cx, cy + 32 * scale);
   ctx.restore();
 }
 

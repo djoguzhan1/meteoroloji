@@ -422,7 +422,7 @@ export default function CitySearch({
         setSearchError(null);
         const res = await fetch(
           `/api/geocode?q=${encodeURIComponent(remoteApiQuery)}`,
-          { signal: controller.signal }
+          { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]) }
         );
         if (!res.ok) {
           setSearchError(
@@ -689,7 +689,7 @@ export default function CitySearch({
       </div>
 
       {open && (
-        <div className="absolute left-0 right-0 sm:left-auto sm:right-0 sm:w-[24rem] top-[calc(100%+6px)] z-[65] overflow-hidden rounded-xl border border-white/18 bg-[#070c18]/98 shadow-[0_24px_64px_rgba(0,0,0,0.78)] backdrop-blur-2xl">
+        <div className="absolute left-0 right-0 sm:left-auto sm:right-0 sm:w-[24rem] top-[calc(100%+6px)] z-[65] overflow-hidden rounded-xl border border-white/18 bg-[#070c18]/[0.98] shadow-[0_24px_64px_rgba(0,0,0,0.78)] backdrop-blur-2xl">
           <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] px-3.5 py-2 text-xs text-ink-muted">
             <span className="flex items-center gap-1.5 truncate">
               {plateQuery ? (

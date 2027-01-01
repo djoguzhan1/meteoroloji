@@ -448,7 +448,7 @@ export default function CommandPalette({
       setSearching(true);
       try {
         const res = await fetch(`/api/geocode?q=${encodeURIComponent(remoteApiQuery)}`, {
-          signal: controller.signal
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)])
         });
         if (!res.ok) {
           setSearchError(
@@ -651,7 +651,7 @@ export default function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex items-start justify-center bg-[#03060d]/76 px-4 pt-[10vh] sm:pt-[13vh] backdrop-blur-md"
+      className="fixed inset-0 z-[80] flex items-start justify-center bg-[#03060d]/[0.76] px-4 pt-[10vh] sm:pt-[13vh] backdrop-blur-md"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           handleClosePalette();
