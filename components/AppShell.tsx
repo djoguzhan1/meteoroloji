@@ -38,11 +38,8 @@ import AtmosphereAudio from "./AtmosphereAudio";
 import WeatherThemeSync from "./WeatherThemeSync";
 import RouteTransitionStage from "./RouteTransitionStage";
 import ForecastFreshnessBanner from "./ForecastFreshnessBanner";
+import DeferredStormScene from "./DeferredStormScene";
 
-const StormScene = dynamic(() => import("./StormScene"), {
-  ssr: false,
-  loading: () => <div className="fixed inset-0 z-0 bg-obsidian-950" />
-});
 
 const CommandPalette = dynamic(() => import("./CommandPalette"), {
   ssr: false
@@ -342,7 +339,7 @@ const AtmosSkyAndAudioStage = memo(function AtmosSkyAndAudioStage({
   return (
     <>
       {!skipSkyBackdrop ? (
-        <StormScene atmosphere={atmosphere} />
+        <DeferredStormScene atmosphere={atmosphere} />
       ) : (
         <div className="fixed inset-0 z-0 bg-[#05080f]" />
       )}
@@ -633,7 +630,7 @@ export default function AppShell({ children }: { children?: ReactNode }) {
           <div className="flex min-w-0 items-center gap-3 xl:gap-4">
             <Link
               href={buildLocationHref("/", activeLocation)}
-              className="group flex shrink-0 items-center gap-2 font-display text-base font-bold tracking-[0.14em] text-ink-primary"
+              className="group flex min-h-[44px] min-w-[44px] shrink-0 items-center gap-2 font-display text-base font-bold tracking-[0.14em] text-ink-primary"
             >
               <AtmosBrandMark />
               <span className="transition-colors group-hover:text-white">ATMOS</span>

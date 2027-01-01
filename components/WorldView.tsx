@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDecimalTr } from "@/lib/tr-format";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
@@ -411,7 +412,7 @@ export function mergeWorldReverseGeocodeLocation(params: {
   fallbackProvince?: { code: TrProvinceCode; nameTr: string } | null;
 }): GeoLocation {
   const { lat, lon, payload, fallbackProvince } = params;
-  const fallbackCoordLabel = `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
+  const fallbackCoordLabel = `${formatDecimalTr(lat, 2)}°, ${formatDecimalTr(lon, 2)}°`;
 
   const rawId =
     typeof payload?.id === "string" && payload.id.trim().length > 0
@@ -602,7 +603,7 @@ export function createWorldPointSelectionCoordinator(options: {
       options.trTopo && options.findProvinceAt
         ? options.findProvinceAt(options.trTopo, lat, lon)
         : null;
-    const fallbackCoordLabel = `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
+    const fallbackCoordLabel = `${formatDecimalTr(lat, 2)}°, ${formatDecimalTr(lon, 2)}°`;
 
     selectedLoc = {
       id: `coord_${lat.toFixed(4)}_${lon.toFixed(4)}`,
@@ -1299,7 +1300,7 @@ export default function WorldView() {
         ? radarGeo.findProvinceAt(radarGeo.trTopo, lat, lon)
         : null;
 
-      const fallbackCoordLabel = `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
+      const fallbackCoordLabel = `${formatDecimalTr(lat, 2)}°, ${formatDecimalTr(lon, 2)}°`;
       // Immediate optimistic update: clears stale markers/water-body and highlights clicked province in 0ms
       setManualPick({
         baseId,
@@ -1669,8 +1670,8 @@ export default function WorldView() {
         ? hsNameTrimmed
           ? `${cleanBasePlace} (${hsNameTrimmed})`
           : cleanBasePlace
-        : hsNameTrimmed || `${hs.lat.toFixed(2)}°, ${hs.lon.toFixed(2)}°`
-      : hsNameTrimmed || cleanBasePlace || `${hs.lat.toFixed(2)}°, ${hs.lon.toFixed(2)}°`;
+        : hsNameTrimmed || `${formatDecimalTr(hs.lat, 2)}°, ${formatDecimalTr(hs.lon, 2)}°`
+      : hsNameTrimmed || cleanBasePlace || `${formatDecimalTr(hs.lat, 2)}°, ${formatDecimalTr(hs.lon, 2)}°`;
     return canonicalizeWorldPointLocation({
       id: hs.pointId || `coord_${hs.lat.toFixed(4)}_${hs.lon.toFixed(4)}`,
       name: resolvedHotspotName,
@@ -2242,10 +2243,10 @@ export default function WorldView() {
                                 : "text-emerald-300";
                         const routeLabel =
                           item.hitStatus === "overhead"
-                            ? `Üzerinde (${item.distanceKm.toFixed(0)} km)`
+                            ? `Üzerinde (${formatDecimalTr(item.distanceKm, 0)} km)`
                             : item.hitStatus === "direct_hit"
                               ? "Doğrudan Hat"
-                              : `Teğet · ${item.distanceKm.toFixed(0)} km`;
+                              : `Teğet · ${formatDecimalTr(item.distanceKm, 0)} km`;
                         const phaseText = item.projectedPhase
                           ? formatWorldPrecipPhaseTr(item.projectedPhase)
                           : "Konvektif";
@@ -2576,7 +2577,7 @@ export default function WorldView() {
                                         : "—"}{" "}
                                       ·{" "}
                                       {activeCoupledLayer.verticalVelocity700Ms !== null
-                                        ? `${activeCoupledLayer.verticalVelocity700Ms.toFixed(2)} m/s`
+                                        ? `${formatDecimalTr(activeCoupledLayer.verticalVelocity700Ms, 2)} m/s`
                                         : "—"}
                                     </p>
                                   </div>

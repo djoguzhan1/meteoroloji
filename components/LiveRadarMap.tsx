@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDecimalTr } from "@/lib/tr-format";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -818,7 +819,7 @@ export function mergeReverseGeocodeToGeoLocation(params: {
   fallbackProvince?: { code: TrProvinceCode; nameTr: string } | null;
 }): GeoLocation {
   const { lat, lon, payload, fallbackProvince } = params;
-  const fallbackCoordLabel = `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
+  const fallbackCoordLabel = `${formatDecimalTr(lat, 2)}°, ${formatDecimalTr(lon, 2)}°`;
 
   const rawId =
     typeof payload?.id === "string" && payload.id.trim().length > 0
@@ -4014,7 +4015,7 @@ function LiveRadarMapBase({
                     className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap inline-flex items-center gap-1 rounded-full border bg-obsidian-950/92 px-2 py-0.5 font-mono text-[10px] font-semibold text-white shadow-md transition-transform hover:scale-105 tabular ${
                       isSelected ? "z-[16] ring-2 ring-white" : "z-[13]"
                     }`}
-                    title={`${item.mass.labelTr} · ${item.mass.growthDbzPerMin >= 0 ? "+" : ""}${item.mass.growthDbzPerMin.toFixed(2)} dBZ/dk · ${item.mass.dissipationHorizonNoteTr ?? formatDissipationReasonBadgeTr(item.mass.dissipationReasonCode)}`}
+                    title={`${item.mass.labelTr} · ${item.mass.growthDbzPerMin >= 0 ? "+" : ""}${formatDecimalTr(item.mass.growthDbzPerMin, 2)} dBZ/dk · ${item.mass.dissipationHorizonNoteTr ?? formatDissipationReasonBadgeTr(item.mass.dissipationReasonCode)}`}
                   >
                     <span
                       className="h-1.5 w-1.5 shrink-0 rounded-full"

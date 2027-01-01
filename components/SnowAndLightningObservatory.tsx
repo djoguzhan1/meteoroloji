@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDecimalTr } from "@/lib/tr-format";
 import {
   memo,
   useCallback,
@@ -1990,7 +1991,7 @@ export function BursaCryosphereObservatoryPanel({
             Duyarlılık:{" "}
             {unit === "imperial"
               ? `${formatSnowDepth(q.knifeEdge72h.deltaCmPerDegC / 1.8, unit)}/°F`
-              : `${q.knifeEdge72h.deltaCmPerDegC.toFixed(1)} cm/°C`}
+              : `${formatDecimalTr(q.knifeEdge72h.deltaCmPerDegC, 1)} cm/°C`}
           </p>
         </div>
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDecimalTr } from "@/lib/tr-format";
 import { memo, useMemo, useState } from "react";
 import { CloudOff, CloudRain, Clock, Radar, Snowflake, Zap } from "lucide-react";
 import { getPrecipPhaseVisual } from "@/lib/hourly-meteogram";
@@ -570,7 +571,7 @@ function RadarNowcastRibbonBase({
             <div
               className="atmos-hud-glass pointer-events-none absolute top-0 z-20 -translate-x-1/2 max-w-[calc(100%-1rem)] flex items-center gap-1.5 whitespace-normal sm:whitespace-nowrap rounded-lg px-2 sm:px-2.5 py-0.5 font-mono text-[10px] sm:text-[11px] leading-tight text-ink-primary tabular"
               style={{
-                left: `clamp(calc(50% - max(0px, 50% - 8.5rem)), ${inspectedPctX.toFixed(2)}%, calc(50% + max(0px, 50% - 8.5rem)))`
+                left: `clamp(calc(50% - max(0px, 50% - 8.5rem)), ${formatDecimalTr(inspectedPctX, 2)}%, calc(50% + max(0px, 50% - 8.5rem)))`
               }}
             >
               <span

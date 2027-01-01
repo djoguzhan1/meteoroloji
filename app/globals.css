@@ -681,3 +681,15 @@ input[type="range"].meteo-range::-moz-range-thumb:hover {
     min-width: 44px;
   }
 }
+
+@media (max-width: 767px) {
+  input[type="text"],
+  input[type="search"] {
+    min-height: 44px;
+  }
+  footer a {
+    display: inline-block;
+    min-height: 44px;
+    line-height: 44px;
+  }
+}
