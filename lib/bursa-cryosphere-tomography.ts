@@ -148,7 +148,7 @@ export function findBursaCryospherePoint(keyOrId: string): BursaCryospherePointS
 // 2. LIVE 3D VERTICAL SNOW-LINE TOMOGRAPHY
 // ============================================================================
 
-const MGM_RAIN_CODES = new Set(["HY", "Y", "KY", "SY", "KSY", "GSY", "KGY"]);
+const MGM_RAIN_CODES = new Set(["HY", "Y", "KY", "SY", "KSY", "GSY", "KGY", "HHY"]);
 const MGM_SLEET_CODES = new Set(["KKY"]);
 const MGM_SNOW_CODES = new Set(["HKY", "K", "YKY"]);
 

@@ -5,8 +5,8 @@
  *
  * ZERO mutations to SHA-256 frozen `lib/radar-nowcast.ts` — composes ONLY its exported
  * pure decoders (`decodePngBufferToRgba`, `tileToDbzGrid`, `isGrayscaleErrorTile`,
- * `latLonToSlippyTilePixel`, `runSemiLagrangianRadarNowcast`, `buildRainViewerTileUrl`,
- * `dbzToRainRateMmHr`).
+ * `latLonToSlippyTilePixel`, `buildRainViewerTileUrl`, `dbzToRainRateMmHr`) and
+ * `lib/radar-physics-evolution.ts` multi-scale optical flow & Eulerian/Lagrangian evolution.
  */
 
 import {
@@ -21,12 +21,21 @@ import {
   latLonToSlippyTilePixel,
   RAINVIEWER_HD_TILE_SIZE,
   RAINVIEWER_NATIVE_MAX_ZOOM,
-  runSemiLagrangianRadarNowcast,
   tileToDbzGrid,
   type DecodedPngTile,
   type NowcastSteeringContext,
   type RadarNowcastResult
 } from "./radar-nowcast";
+import {
+  computeMesoscaleEnvelopeGrid,
+  estimateMultiScaleOpticalFlowField,
+  evolveEulerianRadarFieldProfile,
+  runPhysicalMultiScaleNowcast,
+  sampleOpticalFlowAtPoint,
+  trackObjectLagrangianTendency,
+  type MesoscaleEnvelopeGrid,
+  type MultiScaleOpticalFlowField
+} from "./radar-physics-evolution";
 import type { PrecipPhase } from "./weather-types";
 
 const RADAR_2D_UA =
@@ -58,6 +67,10 @@ export interface Bursa2dRadarPointForecast {
   hourlyMeanMmHr: [number, number, number];
   peakDbz3h: number;
   nextOnsetMinutes: number | null;
+  growthDbzPerMin?: number;
+  localSpeedKmH?: number;
+  localFromDeg?: number;
+  motionConfidence?: number;
 }
 
 export interface Bursa2dRadarNowcastBundle {
@@ -68,6 +81,12 @@ export interface Bursa2dRadarNowcastBundle {
   stitchedWidth: number;
   stitchedHeight: number;
   points22: Map<string, Bursa2dRadarPointForecast>;
+  stitchedCurrGrid?: Float32Array;
+  stitchedPrevGrid?: Float32Array;
+  stitchedOlderGrid?: Float32Array | null;
+  intervalMin?: number;
+  baseTimeMs?: number;
+  flowField?: MultiScaleOpticalFlowField;
 }
 
 interface CachedStitchedRadarFrames {
@@ -98,6 +117,129 @@ export function resetBursa2dRadarCacheForTests(): void {
 function clamp(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) return lo;
   return Math.max(lo, Math.min(hi, v));
+}
+
+function areRadarGridsIdentical(
+  a: Float32Array | null | undefined,
+  b: Float32Array | null | undefined
+): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  if (a === b) return true;
+  let step = Math.max(1, Math.floor(a.length / 8192));
+  if (step > 1 && step % 2 === 0) step += 1;
+  for (let i = 0; i < a.length; i += step) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function hasAnyRadarEchoGe(
+  grid: Float32Array | null | undefined,
+  minDbz: number
+): boolean {
+  if (!grid || grid.length === 0) return false;
+  for (let i = 0; i < grid.length; i++) {
+    const v = grid[i];
+    if (Number.isFinite(v) && v >= minDbz) return true;
+  }
+  return false;
+}
+
+function sampleLocalFootprintDbzStats(
+  grid: Float32Array,
+  width: number,
+  height: number,
+  cx: number,
+  cy: number,
+  radiusPx = 6
+): { peak: number; mean: number; p85: number } {
+  const rx = Math.round(cx);
+  const ry = Math.round(cy);
+  const vals: number[] = [];
+  let peak = 0;
+  let sum = 0;
+  const rSq = radiusPx * radiusPx + 1;
+  for (let dy = -radiusPx; dy <= radiusPx; dy++) {
+    const yy = ry + dy;
+    if (yy < 0 || yy >= height) continue;
+    const rowOff = yy * width;
+    for (let dx = -radiusPx; dx <= radiusPx; dx++) {
+      if (dx * dx + dy * dy > rSq) continue;
+      const xx = rx + dx;
+      if (xx < 0 || xx >= width) continue;
+      const v = grid[rowOff + xx];
+      if (Number.isFinite(v) && v >= 10) {
+        vals.push(v);
+        sum += v;
+        if (v > peak) peak = v;
+      }
+    }
+  }
+  if (vals.length === 0) return { peak: 0, mean: 0, p85: 0 };
+  vals.sort((a, b) => a - b);
+  return {
+    peak,
+    mean: sum / vals.length,
+    p85: vals[Math.min(vals.length - 1, Math.floor(vals.length * 0.85))]
+  };
+}
+
+function buildDryBursaNowcastResult(
+  baseTimeMs: number,
+  steering: NowcastSteeringContext
+): RadarNowcastResult {
+  const steerSpeedKmh = Math.max(
+    0,
+    Number.isFinite(steering.steeringWindSpeedKt) ? steering.steeringWindSpeedKt * 1.852 : 0
+  );
+  const steerFromDeg = Number.isFinite(steering.steeringWindFromDeg)
+    ? ((steering.steeringWindFromDeg % 360) + 360) % 360
+    : 270;
+  const gaugeRain = steering.liveGaugeRainMmHr;
+  const hasGaugeRescue =
+    gaugeRain !== null && gaugeRain !== undefined && Number.isFinite(gaugeRain) && gaugeRain >= 0.25;
+
+  const steps5Min = [];
+  for (let min = 0; min <= 180; min += 5) {
+    const rainRate =
+      hasGaugeRescue && min <= 45 ? Number((gaugeRain! * Math.exp(-min / 35)).toFixed(2)) : 0;
+    const conf = Math.max(0.2, 0.55 * Math.exp(-min / 150));
+    steps5Min.push({
+      offsetMinutes: min,
+      validAtIso: new Date(baseTimeMs + min * 60_000).toISOString(),
+      estimatedDbz: 0,
+      rainRateMmHr: rainRate < 0.06 ? 0 : rainRate,
+      virgaSuppressed: false,
+      confidence: Number(conf.toFixed(2))
+    });
+  }
+
+  const nowRain = steps5Min[0]?.rainRateMmHr ?? 0;
+  const isRainingNow = nowRain >= 0.1;
+  let rainCessationMinutes: number | null = null;
+  if (isRainingNow) {
+    const firstDry = steps5Min.find((s, idx) => idx > 0 && s.rainRateMmHr < 0.08);
+    if (firstDry) rainCessationMinutes = firstDry.offsetMinutes;
+  }
+
+  return {
+    generatedAtIso: new Date(baseTimeMs).toISOString(),
+    radarAvailable: true,
+    currentDbzOverTarget: 0,
+    currentRainRateMmHr: nowRain,
+    advectionSpeedKmH: Number(steerSpeedKmh.toFixed(1)),
+    advectionFromDeg: Math.round(steerFromDeg),
+    gaugeRadarMultiplier: 1.0,
+    nextRainOnsetMinutes: null,
+    rainCessationMinutes,
+    summaryCode: isRainingNow
+      ? rainCessationMinutes !== null && rainCessationMinutes <= 45
+        ? "RAIN_ENDING"
+        : "RAIN_ACTIVE"
+      : "DRY_CLEAR",
+    steps5Min,
+    convectiveCells: []
+  };
 }
 
 /**
@@ -403,7 +545,7 @@ async function fetchSingleDecodedTileGrid(
   }
 }
 
-async function fetchStitchedQuadFrame(
+export async function fetchStitchedQuadFrame(
   host: string,
   framePath: string,
   quad: BursaRadarTileQuad,
@@ -414,6 +556,10 @@ async function fetchStitchedQuadFrame(
       fetchSingleDecodedTileGrid(host, framePath, quad.zoom, quad.tileSize, t.tx, t.ty, timeoutMs)
     )
   );
+  // Bursa core tile (tx=74, ty=48) is `br` for NORTHERLY_DEK (originTy=47) and `tr` for SOUTHERLY_LODOS (originTy=48).
+  // If the core tile failed or was rejected (e.g. grayscale error tile), abort instead of zero-filling Bursa.
+  const coreTile = quad.sector === "NORTHERLY_DEK" ? br : tr;
+  if (!coreTile) return null;
   if (!tl && !tr && !bl && !br) return null;
   return stitch2x2DbzTiles(tl, tr, bl, br, quad.tileSize);
 }
@@ -511,33 +657,197 @@ function sampleSmoothedDbz3x3(
 }
 
 /**
- * Ultra-fast single-pass Semi-Lagrangian 0..180 min point extractor sharing the
- * already-solved synoptic optical-flow `(vxPxPerMin, vyPxPerMin)` vector (~0.08 ms/point!).
+ * Scale-separated Eulerian-Lagrangian 0..180 min point extractor using per-location
+ * multi-scale optical flow (`flowField`) and mesoscale/convective decorrelation (`mesoEnvelope`).
  */
 function extractPointForecastAlongAdvection(params: {
   pt: BursaCryospherePointSpec;
-  grid: Float32Array;
+  currGrid: Float32Array;
+  prevGrid: Float32Array | null;
+  olderGrid: Float32Array | null;
+  mesoEnvelope: MesoscaleEnvelopeGrid;
+  flowField: MultiScaleOpticalFlowField;
   width: number;
   height: number;
   px: number;
   py: number;
-  vxPxPerMin: number;
-  vyPxPerMin: number;
+  metersPerPixel: number;
+  intervalMin: number;
+  steering: NowcastSteeringContext;
+  fallbackSpeedKmH: number;
+  fallbackFromDeg: number;
   dewPointSpreadC: number;
   orographicFactor: number;
+  capeJkg?: number;
+  bulkShear06Kt?: number;
+  rh700_500?: number;
+  omega700Ms?: number | null;
 }): Bursa2dRadarPointForecast {
   const {
     pt,
-    grid,
+    currGrid,
+    prevGrid,
+    olderGrid,
+    mesoEnvelope,
+    flowField,
     width,
     height,
     px,
     py,
+    metersPerPixel,
+    intervalMin,
+    steering,
+    fallbackSpeedKmH,
+    fallbackFromDeg,
+    dewPointSpreadC,
+    orographicFactor,
+    capeJkg,
+    bulkShear06Kt,
+    rh700_500,
+    omega700Ms
+  } = params;
+
+  const safeInterval = Math.max(1, Number.isFinite(intervalMin) ? intervalMin : 10);
+  const safeMpp = Math.max(1, Number.isFinite(metersPerPixel) ? metersPerPixel : 466);
+  const steerSpeedKmh = Math.max(0, steering.steeringWindSpeedKt * 1.852);
+  const steerFromDeg = Number.isFinite(steering.steeringWindFromDeg)
+    ? ((steering.steeringWindFromDeg % 360) + 360) % 360
+    : fallbackFromDeg;
+
+  const optSample = sampleOpticalFlowAtPoint({
+    field: flowField,
+    px,
+    py,
+    fallbackSteerSpeedKmh: fallbackSpeedKmH > 0.5 ? fallbackSpeedKmH : steerSpeedKmh,
+    fallbackSteerFromDeg: fallbackSpeedKmH > 0.5 ? fallbackFromDeg : steerFromDeg,
+    currGrid,
+    prevGrid,
+    olderGrid
+  });
+
+  const steerRad = (steerFromDeg * Math.PI) / 180;
+  const steerVxPxPerMin = ((-steerSpeedKmh * 1000) / 60 * Math.sin(steerRad)) / safeMpp;
+  const steerVyPxPerMin = ((steerSpeedKmh * 1000) / 60 * Math.cos(steerRad)) / safeMpp;
+
+  const wOpt = optSample.confidence >= 0.25 ? clamp(optSample.confidence, 0.25, 0.9) : 0;
+  const vxPxPerMin = wOpt * optSample.vxPxPerMin + (1 - wOpt) * steerVxPxPerMin;
+  const vyPxPerMin = wOpt * optSample.vyPxPerMin + (1 - wOpt) * steerVyPxPerMin;
+
+  const localSpeedKmH = (Math.hypot(vxPxPerMin, vyPxPerMin) * safeMpp * 60) / 1000;
+  const localFromDeg =
+    localSpeedKmH > 0.5
+      ? ((Math.atan2(-vxPxPerMin, vyPxPerMin) * 180) / Math.PI + 360) % 360
+      : steerFromDeg;
+
+  let ptGrowth = 0;
+  if (prevGrid && prevGrid.length === width * height && (wOpt >= 0.25 || localSpeedKmH >= 2)) {
+    const currLocal = sampleSmoothedDbz3x3(currGrid, width, height, px, py);
+    if (currLocal >= 14) {
+      const stats = sampleLocalFootprintDbzStats(currGrid, width, height, px, py, 6);
+      if (stats.peak >= 14) {
+        const lagTrack = trackObjectLagrangianTendency({
+          currGrid,
+          prevGrid,
+          olderGrid,
+          width,
+          height,
+          metersPerPixel: safeMpp,
+          intervalMin: safeInterval,
+          centroidPx: px,
+          centroidPy: py,
+          minorAxisPx: 8,
+          peakDbz: stats.peak,
+          meanDbz: stats.mean,
+          p85Dbz: stats.p85,
+          flowField,
+          steerSpeedKmh: fallbackSpeedKmH > 0.5 ? fallbackSpeedKmH : steerSpeedKmh,
+          steerFromDeg: fallbackSpeedKmH > 0.5 ? fallbackFromDeg : steerFromDeg
+        });
+        ptGrowth = clamp(lagTrack.growthDbzPerMin, -0.25, 0.25);
+      }
+      if (ptGrowth === 0) {
+        const prevUpwind = sampleSmoothedDbz3x3(
+          prevGrid,
+          width,
+          height,
+          px - vxPxPerMin * safeInterval,
+          py - vyPxPerMin * safeInterval
+        );
+        if (prevUpwind >= 10) {
+          ptGrowth = clamp(((currLocal - prevUpwind) / safeInterval) * 0.45, -0.24, 0.24);
+        }
+      }
+    } else {
+      // Dry point: scan upstream along trajectory for approaching cell core and track its Lagrangian growth
+      let firstHitMin: number | null = null;
+      let bestUpwindX = px;
+      let bestUpwindY = py;
+      let bestUpwindDbz = 0;
+      for (let min = 5; min <= 180; min += 5) {
+        if (firstHitMin !== null && min > firstHitMin + 15) break;
+        const ux = px - vxPxPerMin * min;
+        const uy = py - vyPxPerMin * min;
+        if (ux < 0 || ux >= width || uy < 0 || uy >= height) break;
+        const raw = sampleSmoothedDbz3x3(currGrid, width, height, ux, uy);
+        if (raw >= 14) {
+          if (firstHitMin === null) firstHitMin = min;
+          if (raw > bestUpwindDbz) {
+            bestUpwindDbz = raw;
+            bestUpwindX = ux;
+            bestUpwindY = uy;
+          }
+        }
+      }
+      if (firstHitMin !== null && bestUpwindDbz >= 14) {
+        const stats = sampleLocalFootprintDbzStats(
+          currGrid,
+          width,
+          height,
+          bestUpwindX,
+          bestUpwindY,
+          6
+        );
+        if (stats.peak >= 14) {
+          const lagTrack = trackObjectLagrangianTendency({
+            currGrid,
+            prevGrid,
+            olderGrid,
+            width,
+            height,
+            metersPerPixel: safeMpp,
+            intervalMin: safeInterval,
+            centroidPx: bestUpwindX,
+            centroidPy: bestUpwindY,
+            minorAxisPx: 8,
+            peakDbz: stats.peak,
+            meanDbz: stats.mean,
+            p85Dbz: stats.p85,
+            flowField,
+            steerSpeedKmh: fallbackSpeedKmH > 0.5 ? fallbackSpeedKmH : steerSpeedKmh,
+            steerFromDeg: fallbackSpeedKmH > 0.5 ? fallbackFromDeg : steerFromDeg
+          });
+          ptGrowth = clamp(lagTrack.growthDbzPerMin, -0.25, 0.25);
+        }
+      }
+    }
+  }
+
+  const evolvedProfile = evolveEulerianRadarFieldProfile({
+    currGrid,
+    mesoEnvelope,
+    width,
+    height,
+    targetPx: px,
+    targetPy: py,
     vxPxPerMin,
     vyPxPerMin,
-    dewPointSpreadC,
-    orographicFactor
-  } = params;
+    lagrangianGrowthDbzPerMin: ptGrowth,
+    capeJkg,
+    bulkShear06Kt,
+    rh700_500,
+    omega700Ms,
+    dewPointSpreadC
+  });
 
   const hourSums = [0, 0, 0];
   const hourCounts = [0, 0, 0];
@@ -547,16 +857,9 @@ function extractPointForecastAlongAdvection(params: {
   let nextOnsetMinutes: number | null = null;
   let isRainingNow = false;
 
-  for (let min = 0; min <= 180; min += 5) {
-    const rawDbz = sampleSmoothedDbz3x3(
-      grid,
-      width,
-      height,
-      px - vxPxPerMin * min,
-      py - vyPxPerMin * min
-    );
-    const persistenceDecay = min <= 45 ? 1.0 : Math.exp(-(min - 45) / 165);
-    const effectiveDbz = rawDbz * persistenceDecay;
+  for (const step of evolvedProfile) {
+    const min = step.offsetMinutes;
+    const effectiveDbz = step.evolvedDbz;
     const isVirga = dewPointSpreadC >= 9.0 && effectiveDbz >= 13 && effectiveDbz < 25.0;
     const rawRate = isVirga ? 0 : dbzToRainRateMmHr(effectiveDbz) * orographicFactor;
     const rate = rawRate < 0.06 ? 0 : rawRate;
@@ -588,7 +891,11 @@ function extractPointForecastAlongAdvection(params: {
       hourCounts[2] > 0 ? Number((hourSums[2] / hourCounts[2]).toFixed(2)) : 0
     ],
     peakDbz3h: Number(peakDbz3h.toFixed(1)),
-    nextOnsetMinutes
+    nextOnsetMinutes,
+    growthDbzPerMin: Number(ptGrowth.toFixed(3)),
+    localSpeedKmH: Number(localSpeedKmH.toFixed(1)),
+    localFromDeg: Math.round(localFromDeg),
+    motionConfidence: Number(optSample.confidence.toFixed(3))
   };
 }
 
@@ -625,6 +932,10 @@ export function evaluateBursa2dRadarFieldForTargetAnd22Points(params: {
   baseTimeMs: number;
   steering: NowcastSteeringContext;
   includeAll22Points?: boolean;
+  capeJkg?: number;
+  bulkShear06Kt?: number;
+  rh700_500?: number;
+  omega700Ms?: number | null;
 }): Bursa2dRadarNowcastBundle {
   const {
     targetLat,
@@ -638,7 +949,11 @@ export function evaluateBursa2dRadarFieldForTargetAnd22Points(params: {
     intervalMin,
     baseTimeMs,
     steering,
-    includeAll22Points = true
+    includeAll22Points = true,
+    capeJkg,
+    bulkShear06Kt,
+    rh700_500,
+    omega700Ms
   } = params;
 
   const targetProj = projectPointTo2x2RadarGrid(
@@ -650,11 +965,81 @@ export function evaluateBursa2dRadarFieldForTargetAnd22Points(params: {
     quad.tileSize
   );
 
-  const targetNowcast = targetProj.inBounds
-    ? runSemiLagrangianRadarNowcast({
-        prevGrid,
+  const gridHasEcho = targetProj.inBounds && hasAnyRadarEchoGe(currGrid, 6);
+
+  if (targetProj.inBounds && !gridHasEcho) {
+    const dryNowcast = buildDryBursaNowcastResult(baseTimeMs, steering);
+    const points22 = new Map<string, Bursa2dRadarPointForecast>();
+    if (includeAll22Points) {
+      for (const pt of BURSA_CRYOSPHERE_22_POINTS) {
+        const proj = projectPointTo2x2RadarGrid(
+          pt.lat,
+          pt.lon,
+          quad.originTx,
+          quad.originTy,
+          quad.zoom,
+          quad.tileSize
+        );
+        if (!proj.inBounds || proj.metersPerPixel <= 0) continue;
+        points22.set(pt.districtKey, {
+          pointId: pt.id,
+          districtKey: pt.districtKey,
+          currentDbz: 0,
+          currentRateMmHr: 0,
+          hourlyMeanMmHr: [0, 0, 0],
+          peakDbz3h: 0,
+          nextOnsetMinutes: null,
+          growthDbzPerMin: 0,
+          localSpeedKmH: dryNowcast.advectionSpeedKmH,
+          localFromDeg: dryNowcast.advectionFromDeg,
+          motionConfidence: 0
+        });
+      }
+    }
+    return {
+      targetNowcast: dryNowcast,
+      sector: quad.sector,
+      originTx: quad.originTx,
+      originTy: quad.originTy,
+      stitchedWidth: width,
+      stitchedHeight: height,
+      points22,
+      stitchedCurrGrid: currGrid,
+      stitchedPrevGrid: prevGrid,
+      stitchedOlderGrid: olderGrid,
+      intervalMin,
+      baseTimeMs
+    };
+  }
+
+  const effectivePrevGrid = areRadarGridsIdentical(prevGrid, currGrid) ? null : prevGrid;
+  const effectiveOlderGrid =
+    effectivePrevGrid && !areRadarGridsIdentical(olderGrid, effectivePrevGrid)
+      ? olderGrid
+      : null;
+
+  const flowField = targetProj.inBounds
+    ? estimateMultiScaleOpticalFlowField({
+        prevGrid: effectivePrevGrid,
         currGrid,
-        olderGrid,
+        olderGrid: effectiveOlderGrid,
+        width,
+        height,
+        metersPerPixel: targetProj.metersPerPixel,
+        frameIntervalMin: intervalMin
+      })
+    : undefined;
+
+  const mesoR = Math.max(3, Math.round(14_000 / Math.max(1, targetProj.metersPerPixel)));
+  const mesoEnvelope = targetProj.inBounds
+    ? computeMesoscaleEnvelopeGrid(currGrid, width, height, mesoR)
+    : undefined;
+
+  const targetNowcast = targetProj.inBounds
+    ? runPhysicalMultiScaleNowcast({
+        prevGrid: effectivePrevGrid,
+        currGrid,
+        olderGrid: effectiveOlderGrid,
         width,
         height,
         targetPx: targetProj.px,
@@ -662,15 +1047,18 @@ export function evaluateBursa2dRadarFieldForTargetAnd22Points(params: {
         metersPerPixel: targetProj.metersPerPixel,
         frameIntervalMin: intervalMin,
         baseTimeMs,
-        steering
+        steering,
+        flowField,
+        mesoEnvelope,
+        capeJkg,
+        bulkShear06Kt,
+        rh700_500,
+        omega700Ms
       })
     : unavailableRadarFallback(steering.steeringWindFromDeg);
 
   const points22 = new Map<string, Bursa2dRadarPointForecast>();
-  if (includeAll22Points && targetNowcast.radarAvailable) {
-    // Share the already-solved synoptic optical-flow advection vector across all 22 points (~2 ms total!)
-    const speedMetersPerMin = (targetNowcast.advectionSpeedKmH * 1000) / 60;
-    const fromRad = (targetNowcast.advectionFromDeg * Math.PI) / 180;
+  if (includeAll22Points && targetNowcast.radarAvailable && flowField && mesoEnvelope) {
     const dewPointSpreadC = Math.max(0, steering.surfaceTempC - steering.surfaceDewPointC);
     const orographicFactor = steering.orographicUpslopeActive ? 1.16 : 1.0;
 
@@ -684,21 +1072,30 @@ export function evaluateBursa2dRadarFieldForTargetAnd22Points(params: {
         quad.tileSize
       );
       if (!proj.inBounds || proj.metersPerPixel <= 0) continue;
-      const vxPxPerMin = (-speedMetersPerMin * Math.sin(fromRad)) / proj.metersPerPixel;
-      const vyPxPerMin = (speedMetersPerMin * Math.cos(fromRad)) / proj.metersPerPixel;
       points22.set(
         pt.districtKey,
         extractPointForecastAlongAdvection({
           pt,
-          grid: currGrid,
+          currGrid,
+          prevGrid: effectivePrevGrid,
+          olderGrid: effectiveOlderGrid,
+          mesoEnvelope,
+          flowField,
           width,
           height,
           px: proj.px,
           py: proj.py,
-          vxPxPerMin,
-          vyPxPerMin,
+          metersPerPixel: proj.metersPerPixel,
+          intervalMin,
+          steering,
+          fallbackSpeedKmH: targetNowcast.advectionSpeedKmH,
+          fallbackFromDeg: targetNowcast.advectionFromDeg,
           dewPointSpreadC,
-          orographicFactor
+          orographicFactor,
+          capeJkg,
+          bulkShear06Kt,
+          rh700_500,
+          omega700Ms
         })
       );
     }
@@ -711,7 +1108,13 @@ export function evaluateBursa2dRadarFieldForTargetAnd22Points(params: {
     originTy: quad.originTy,
     stitchedWidth: width,
     stitchedHeight: height,
-    points22
+    points22,
+    stitchedCurrGrid: currGrid,
+    stitchedPrevGrid: prevGrid,
+    stitchedOlderGrid: olderGrid,
+    intervalMin,
+    baseTimeMs,
+    ...(flowField ? { flowField } : {})
   };
 }
 
@@ -725,8 +1128,22 @@ export async function fetchBursa2dRadarNowcast(params: {
   steering: NowcastSteeringContext;
   timeoutMs?: number;
   includeAll22Points?: boolean;
+  capeJkg?: number;
+  bulkShear06Kt?: number;
+  rh700_500?: number;
+  omega700Ms?: number | null;
 }): Promise<Bursa2dRadarNowcastBundle> {
-  const { lat, lon, steering, timeoutMs = 5000, includeAll22Points = true } = params;
+  const {
+    lat,
+    lon,
+    steering,
+    timeoutMs = 5000,
+    includeAll22Points = true,
+    capeJkg,
+    bulkShear06Kt,
+    rh700_500,
+    omega700Ms
+  } = params;
   const quad = selectBursa2x2RadarTileQuad(steering.steeringWindFromDeg);
   const frames = await getOrFetchStitchedBursaRadarFrames(quad, timeoutMs);
 
@@ -754,6 +1171,10 @@ export async function fetchBursa2dRadarNowcast(params: {
     intervalMin: frames.intervalMin,
     baseTimeMs: frames.baseTimeMs,
     steering,
-    includeAll22Points
+    includeAll22Points,
+    capeJkg,
+    bulkShear06Kt,
+    rh700_500,
+    omega700Ms
   });
 }

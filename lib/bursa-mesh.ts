@@ -465,7 +465,7 @@ function cleanMgmNumber(val: unknown): number | null {
 }
 
 const MGM_PRECIP_CODES = new Set([
-  "HY", "Y", "KY", "SY", "KSY", "GSY", "KGY", "HKY", "K", "KKY", "DY", "D", "YKY"
+  "HY", "Y", "KY", "SY", "KSY", "GSY", "KGY", "HHY", "HKY", "K", "KKY", "DY", "D", "YKY"
 ]);
 
 const MGM_SNOW_CODES = new Set(["HKY", "K", "KKY", "YKY"]);
@@ -1623,7 +1623,7 @@ export function mapMeshToMetarObservations(
         heavyPrecip: (s.precip1HrMm ?? 0) >= 4.0 || (s.precip10MinMm ?? 0) >= 1.2,
         isThunderstorm: s.wxCodeRaw === "GSY" || s.wxCodeRaw === "KGY",
         hasHail: s.wxCodeRaw === "D" || s.wxCodeRaw === "DY",
-        hasSnow: s.wxCodeRaw === "K" || s.wxCodeRaw === "HKY" || s.wxCodeRaw === "YKY",
+        hasSnow: MGM_SNOW_CODES.has((s.wxCodeRaw ?? "").trim().toUpperCase()),
         hasSquall: false,
         hasFog: s.wxCodeRaw === "SIS" || (s.visibilityM !== null && s.visibilityM < 1000)
       };

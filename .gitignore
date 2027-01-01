@@ -11,3 +11,6 @@ coverage/
 exports/
 .cache/
 .data/
+
+__pycache__/
+*.pyc

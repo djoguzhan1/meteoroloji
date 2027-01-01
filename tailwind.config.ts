@@ -25,7 +25,7 @@ const config: Config = {
         ink: {
           primary: "#f3f6fb",
           secondary: "#a7b4c8",
-          muted: "#6d7d96"
+          muted: "#8a9bb5"
         },
         signal: {
           sky: "#38bdf8",

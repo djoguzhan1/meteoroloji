@@ -104,6 +104,7 @@ const MGM_PRECIP_CODES = new Set([
   "KSY",
   "GSY",
   "KGY",
+  "HHY",
   "HKY",
   "K",
   "KKY",

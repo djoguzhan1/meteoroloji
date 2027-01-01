@@ -814,8 +814,8 @@ describe("ATMOS v5.0 — Hava Sekmesi 10/10 Değişmezlik & Hibrit Ekran Kalkan�
       expect(formatPressure(1013.25, "imperial")).toBe("29.92 inHg");
       expect(formatPressure(1013.25, "metric")).toBe("1013 hPa");
 
-      expect(formatPressureDelta(-3.4, "imperial", true)).toBe("-0.10 inHg/3s");
-      expect(formatPressureDelta(2.5, "metric", true)).toBe("+2.5 hPa/3s");
+      expect(formatPressureDelta(-3.4, "imperial", true)).toBe("-0.10 inHg/3 sa");
+      expect(formatPressureDelta(2.5, "metric", true)).toBe("+2.5 hPa/3 sa");
 
       expect(formatLapseRate(6.5, "imperial")).toBe("3.6°F/kft");
       expect(formatLapseRate(6.5, "metric")).toBe("6.5°C/km");
@@ -834,7 +834,7 @@ describe("ATMOS v5.0 — Hava Sekmesi 10/10 Değişmezlik & Hibrit Ekran Kalkan�
         unit: "imperial"
       });
       const serializedSignals = JSON.stringify(signalsImp);
-      expect(serializedSignals).toContain("inHg/3s");
+      expect(serializedSignals).toContain("inHg/3 sa");
       expect(serializedSignals).toContain("mph");
       expect(serializedSignals).toContain("23.0°F");
       expect(serializedSignals).toContain("32°F: 3281 ft");

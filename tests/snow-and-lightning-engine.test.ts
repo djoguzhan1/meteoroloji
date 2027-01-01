@@ -1,5 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { BURSA_REFERENCE_STATIONS, mapMeshToMetarObservations, runBursaObservationQC } from "../lib/bursa-mesh";
+import { describe, expect, it, vi } from "vitest";
+import {
+  BURSA_REFERENCE_STATIONS,
+  fetchMgmBursaStations,
+  mapMeshToMetarObservations,
+  runBursaObservationQC
+} from "../lib/bursa-mesh";
+import { evaluateProvinceWaterBodyRegime } from "../lib/provinces/engine/province-vertical-profile";
+import { loadProvinceSpec } from "../lib/provinces/registry";
 import { scanPolarConvectiveCells } from "../lib/radar-nowcast";
 import { BURSA_WMO_17116_ELEVATION_M, BURSA_WMO_17116_LAT, BURSA_WMO_17116_LON, DEFAULT_LOCATION, normalizeCanonicalBursaLocation } from "../lib/weather-client";
 import {
@@ -490,5 +497,226 @@ describe("Hava Sekmesi — Keskin Kar Mikrofiziği (Havada vs Zeminde) & 3-Halka
 
     const forActualYildirim = mapMeshToMetarObservations(meshSnap, 40.1919, 29.1086);
     expect(forActualYildirim[0].icaoId).toBe("YILDIRIM");
+  });
+
+  it("8. Şimşek & DEK Sürekliliği (M2): zayıf DEK CAPE=40 vs 44 sıçrama yapmaz, rüzgâr 4.9→13 km/sa kademeli geçer ve HHY/KKY paritesi korunur", async () => {
+    // 1) Zayıf kararsızlıklı DEK: CAPE=40 vs CAPE=44 (rawLpi=0, lapse=6.3 °C/km, heavy_dek, deltaT=17.5, precip=1.2)
+    const weakDekSounding: SoundingLevel[] = [
+      { pressure: 850, altitudeM: 1450, temperature: -7.5, dewPoint: -8.2, humidity: 92, windSpeedKt: 22, windDirection: 25 },
+      { pressure: 700, altitudeM: 2960, temperature: -16.8, dewPoint: -17.8, humidity: 88, windSpeedKt: 26, windDirection: 20 },
+      { pressure: 500, altitudeM: 5450, temperature: -32.7, dewPoint: -36.0, humidity: 78, windSpeedKt: 38, windDirection: 15 }
+    ];
+    const baseWeakDek = {
+      temp2mC: 0.4,
+      wetBulbC: -0.2,
+      precipMmHr: 1.2,
+      precipProbPct: 85,
+      precipPhase: "snow" as const,
+      liftedIndex: 1.5,
+      lpiJkg: 0,
+      stormLightningProbPct: 0,
+      wmoCode: 73,
+      temp850hPa: -7.5,
+      dekStatus: "heavy_dek" as const,
+      dekDeltaTC: 17.5,
+      windGustsKmh: 38,
+      soundingLevels: weakDekSounding
+    };
+    const ltg40 = evaluateHourLightningPhysics({ ...baseWeakDek, capeJkg: 40 });
+    const ltg44 = evaluateHourLightningPhysics({ ...baseWeakDek, capeJkg: 44 });
+
+    expect(Math.abs(ltg44.lightningProbPct - ltg40.lightningProbPct)).toBeLessThanOrEqual(3);
+    expect(ltg40.lightningProbPct).toBeLessThan(15);
+    expect(ltg44.lightningProbPct).toBeLessThan(15);
+    expect(ltg40.lpiEffectiveJkg).toBeLessThan(0.5);
+    expect(ltg44.lpiEffectiveJkg).toBeLessThan(0.5);
+    expect(ltg40.isThundersnow).toBe(false);
+    expect(ltg44.isThundersnow).toBe(false);
+
+    // 2) DEK rüzgâr hızı 3-bant sürekliliği [5, 9, 13] km/sa: 4.9 -> 5.0 -> 8.9 -> 9.0 -> 12.9 -> 13.0
+    const windSweepExpectations: Array<[number, "none" | "watch" | "moderate_dek" | "heavy_dek"]> = [
+      [4.9, "none"],
+      [5.0, "watch"],
+      [8.9, "watch"],
+      [9.0, "moderate_dek"],
+      [12.9, "moderate_dek"],
+      [13.0, "heavy_dek"]
+    ];
+
+    const tr67Spec = await loadProvinceSpec("TR-67");
+    expect(tr67Spec).not.toBeNull();
+    const tr67Bodies = tr67Spec!.waterBodies;
+    for (const [windSpeedKmh, expectedStatus] of windSweepExpectations) {
+      // TR-16 lowland (Bursa Merkez)
+      const tr16Low = evaluateSeaEffectSnow({
+        lat: 40.2308,
+        lon: 29.0133,
+        elevationM: 100,
+        provinceCode: "TR-16",
+        seaSurfaceTempC: 12.5,
+        temp850hPa: -5.5,
+        surfaceTempC: 1.0,
+        windSpeedKmh,
+        windDirDeg: 25,
+        precipMmHr: 1.5
+      });
+      expect(tr16Low.status).toBe(expectedStatus);
+
+      // TR-16 alpine (Uludağ 1850m)
+      const tr16High = evaluateSeaEffectSnow({
+        lat: 40.1069,
+        lon: 29.1292,
+        elevationM: 1850,
+        provinceCode: "TR-16",
+        locationId: "bursa-uludag-tr",
+        seaSurfaceTempC: 12.7,
+        temp850hPa: -9.0,
+        temp700hPa: -13.5,
+        surfaceTempC: -4.5,
+        windSpeedKmh,
+        windDirDeg: 15,
+        precipMmHr: 1.8
+      });
+      expect(tr16High.status).toBe(expectedStatus);
+
+      // 80-il / TR-67 Zonguldak
+      const tr67 = evaluateSeaEffectSnow({
+        lat: 41.4564,
+        lon: 31.7987,
+        elevationM: 40,
+        provinceCode: "TR-67",
+        seaSurfaceTempC: 11.5,
+        temp850hPa: -6.5,
+        surfaceTempC: 0.8,
+        windSpeedKmh,
+        windDirDeg: 15,
+        precipMmHr: 1.8
+      });
+      expect(tr67.status).toBe(expectedStatus);
+
+      // evaluateProvinceWaterBodyRegime (TR-67)
+      const wbRegime = evaluateProvinceWaterBodyRegime({
+        waterBodies: tr67Bodies,
+        month: 1,
+        surfaceTempC: 0.8,
+        relHumidityPct: 88,
+        temp850C: -6.5,
+        temp700C: -15.5,
+        windSpeedKmh,
+        windDirDeg: 15,
+        precipMmHr: 1.8,
+        liveWaterTempC: 11.5
+      });
+      expect(wbRegime.dekStatus).toBe(expectedStatus);
+    }
+
+    // windSpeedKmh === null davranışı korunur (aşağı çekilmez)
+    const wbNullWind = evaluateProvinceWaterBodyRegime({
+      waterBodies: tr67Bodies,
+      month: 1,
+      surfaceTempC: 0.8,
+      relHumidityPct: 88,
+      temp850C: -6.5,
+      temp700C: -15.5,
+      windSpeedKmh: null,
+      windDirDeg: 15,
+      precipMmHr: 1.8,
+      liveWaterTempC: 11.5
+    });
+    expect(wbNullWind.dekStatus).toBe("heavy_dek");
+
+    // 3) MGM "HHY" isPrecipitating: true ve "KKY" hasSnow: true paritesi
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("merkezler/ililcesi")) {
+          return new Response(
+            JSON.stringify([
+              {
+                merkezId: 91601,
+                sondurumIstNo: 17116,
+                gunlukTahminIstNo: 91601,
+                saatlikTahminIstNo: 17116,
+                ilce: "Osmangazi",
+                enlem: 40.2308,
+                boylam: 29.0133,
+                yukseklik: 100
+              }
+            ]),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              istNo: 17116,
+              veriZamani: "2026-12-10T12:00:00Z",
+              sicaklik: 3.4,
+              nem: 88,
+              ruzgarHiz: 12,
+              ruzgarYon: 30,
+              yagis10Dk: 0,
+              yagis1Saat: 0,
+              hadiseKodu: "HHY"
+            }
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      })
+    );
+    try {
+      const mgmObs = await fetchMgmBursaStations(2000);
+      expect(mgmObs.length).toBeGreaterThanOrEqual(1);
+      expect(mgmObs[0].wxCodeRaw).toBe("HHY");
+      expect(mgmObs[0].isPrecipitating).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const nowIso = "2026-12-10T12:00:00Z";
+    const kkyQc = runBursaObservationQC(
+      [
+        {
+          station: BURSA_REFERENCE_STATIONS.WMO_17116,
+          observedAtIso: nowIso,
+          tempC: 1.2,
+          dewPointC: 0.4,
+          relHumidityPct: 94,
+          pressureMslHpa: 1014,
+          pressureStationHpa: 1002,
+          windSpeedKt: 8,
+          windGustKt: 14,
+          windDirDeg: 25,
+          precip10MinMm: 0.2,
+          precip1HrMm: 0.8,
+          precip24HrMm: 4.0,
+          snowDepthCm: null,
+          isPrecipitating: true,
+          wxCodeRaw: "KKY",
+          hasTenthDegreePrecision: true,
+          source: "MGM_10MIN" as const,
+          visibilityM: 3500
+        }
+      ],
+      { nowMs: Date.parse(nowIso), isNight: false }
+    );
+    const metarKky = mapMeshToMetarObservations(
+      {
+        fetchedAtIso: nowIso,
+        isBursaRegion: true,
+        stations: kkyQc.stations,
+        acceptedCount: 1,
+        rejectedCount: 0,
+        tier1OnlineCount: 1,
+        verticalProfile: kkyQc.verticalProfile
+      },
+      40.2308,
+      29.0133
+    );
+    expect(metarKky.length).toBe(1);
+    expect(metarKky[0]!.wxString).toBe("KKY");
+    expect(metarKky[0]!.wxFlags?.hasPrecip).toBe(true);
+    expect(metarKky[0]!.wxFlags?.hasSnow).toBe(true);
   });
 });

@@ -2,6 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveSkewTMarkerCollisions } from "../components/SkewTCanvas";
+import { formatCompactBursaWarningPillTr } from "../lib/bursa-radar-warning-ui";
+import {
+  RadarLabelCollider,
+  formatCompactHotspotPillTr,
+  getRadarHudReservedRects
+} from "../lib/radar-intel-ui";
 
 describe("Site Geneli Sekme Bazlı Çakışma Önleme & Rasathane Tasarım Doğrulaması", () => {
   it("1. Skew-T sağ eksen LCL / LFC / EL etiket çarpışma çözücüsü birbirine yakın seviyeleri üst üste bindirmez", () => {
@@ -152,5 +158,54 @@ describe("Site Geneli Sekme Bazlı Çakışma Önleme & Rasathane Tasarım Doğr
     expect(globalsCss).toContain("#saatlik");
     expect(globalsCss).toContain("#haftalik");
     expect(globalsCss).toContain("#hava-kalitesi");
+  });
+
+  it("4. Radar Haritası Birleşik AABB Etiket Çakışma Önleyici & Sadeleştirilmiş HUD Kuralları", () => {
+    // A) RadarLabelCollider: HUD güvenli bölgelerine, harita dışına veya dolu etikete asla taşmaz
+    const reserved = getRadarHudReservedRects(616, 578, {
+      showIntelPill: true,
+      showBursaPill: true
+    });
+    const collider = new RadarLabelCollider({
+      viewportWidth: 616,
+      viewportHeight: 578,
+      reservedRects: reserved
+    });
+
+    // Üst-sol HUD içine veya sol kenar dışına denk gelen uzun etiket reddedilir
+    expect(collider.tryPlaceCentered(120, 32, 160, 22, 6)).toBe(false);
+    expect(collider.tryPlaceCentered(20, 320, 140, 22, 6)).toBe(false);
+    expect(collider.tryPlaceCentered(600, 320, 140, 22, 6)).toBe(false);
+
+    // Açık alanda ilk etiket yerleşir; aynı kutuyu kesen ikinci etiket kesin reddedilir
+    expect(collider.tryPlaceCentered(320, 280, 120, 22, 6)).toBe(true);
+    expect(collider.tryPlaceCentered(340, 284, 110, 22, 6)).toBe(false);
+    // Dikeyde güvenli boşluk varsa ikinci etiket kabul edilir
+    expect(collider.tryPlaceCentered(320, 312, 120, 22, 6)).toBe(true);
+
+    // B) Kısa kapsül metin biçimlendiriciler
+    expect(
+      formatCompactBursaWarningPillTr(
+        { nameTr: "Uludağ (Oteller / Zirve)", status: "active", etaMinutes: 0 },
+        "KAR"
+      )
+    ).toBe("Uludağ · KAR");
+    expect(
+      formatCompactHotspotPillTr({
+        nameTr: "Marmara Açıkları (Batı)",
+        initiationConfidencePct: 57,
+        expectedOnsetMin: 105
+      })
+    ).toBe("Marmara Batı %57 +105d");
+
+    // C) LiveRadarMap.tsx sadeleştirilmiş HUD & alt-sağ zoom dok kilidi
+    const radarSrc = fs.readFileSync(
+      path.join(path.resolve(__dirname, ".."), "components/LiveRadarMap.tsx"),
+      "utf-8"
+    );
+    expect(radarSrc).toContain("bottom-14 right-3 z-20");
+    expect(radarSrc).toContain("radarVisualPlan");
+    expect(radarSrc).toContain("whitespace-nowrap");
+    expect(radarSrc).not.toContain("Tıkla: Nokta & DEM Rakım Ölç");
   });
 });

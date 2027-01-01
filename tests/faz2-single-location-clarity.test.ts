@@ -570,7 +570,7 @@ describe("ATMOS v5 — FAZ 2: '/' Ana Ekran Karmaşa Temizliği ve Tek-Konum İz
     expect(wetHtml).toContain("Kuvvetli Sağanak");
     expect(wetHtml).toContain("9.2 mm/sa · %90");
     expect(wetHtml).toContain("Gök Gürültüsü Riski · %42");
-    expect(wetHtml).toContain("Kuvvetli Rüzgar · 58 km/s");
+    expect(wetHtml).toContain("Kuvvetli Rüzgar · 58 km/sa");
 
     const stratiformRainBundle = makePhase2Bundle({
       tempC: 11.6,

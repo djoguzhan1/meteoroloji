@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import zlib from "node:zlib";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   readReverseGeocodeCache,
   writeReverseGeocodeCache
@@ -13,6 +14,12 @@ import {
   RADAR_TILE_REQUEST_SIZE
 } from "../components/LiveRadarMap";
 import {
+  fetchBursa2dRadarNowcast,
+  fetchStitchedQuadFrame,
+  resetBursa2dRadarCacheForTests,
+  selectBursa2x2RadarTileQuad
+} from "../lib/bursa-radar-2d";
+import {
   computeWindParticleSpeedPxPerSec,
   latToMercatorY,
   mercatorYToLat,
@@ -20,16 +27,104 @@ import {
   type WindParticleState
 } from "../lib/perf-budgets";
 import {
+  decodePngBufferToRgba,
+  fetchDecodedFrameGrid,
   isGrayscaleErrorTile,
   latLonToSlippyTilePixel,
   RAINVIEWER_HD_TILE_SIZE,
   RAINVIEWER_NATIVE_MAX_ZOOM,
-  rgbaPixelToDbz
+  rgbaPixelToDbz,
+  scanPolarConvectiveCells,
+  tileToDbzGrid
 } from "../lib/radar-nowcast";
+import {
+  projectRgbToScheme2Dbz,
+  rgbaPixelToScheme2DbzFast
+} from "../lib/radar-palette";
 import { snapWindGridBounds } from "../lib/weather";
 import type { WindGridBundle } from "../lib/weather-types";
 
+function crc32(buf: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) {
+      c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(12 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length, false);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  const crc = crc32(out.subarray(4, 8 + data.length));
+  view.setUint32(8 + data.length, crc, false);
+  return out;
+}
+
+function encodeSyntheticRgbaPng(
+  width: number,
+  height: number,
+  fillPixel: (x: number, y: number) => [number, number, number, number],
+  bitDepth = 8,
+  colorType = 6
+): Uint8Array {
+  const ihdr = new Uint8Array(13);
+  const ihdrView = new DataView(ihdr.buffer);
+  ihdrView.setUint32(0, width, false);
+  ihdrView.setUint32(4, height, false);
+  ihdr[8] = bitDepth;
+  ihdr[9] = colorType;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const bytesPerPixel = colorType === 6 ? 4 : 1;
+  const raw = new Uint8Array(height * (1 + width * bytesPerPixel));
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (1 + width * bytesPerPixel);
+    raw[rowStart] = 0;
+    for (let x = 0; x < width; x++) {
+      if (colorType === 6) {
+        const [r, g, b, a] = fillPixel(x, y);
+        const idx = rowStart + 1 + x * 4;
+        raw[idx] = r;
+        raw[idx + 1] = g;
+        raw[idx + 2] = b;
+        raw[idx + 3] = a;
+      } else {
+        raw[rowStart + 1 + x] = 0;
+      }
+    }
+  }
+
+  const idat = zlib.deflateSync(raw);
+  const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdrChunk = makePngChunk("IHDR", ihdr);
+  const idatChunk = makePngChunk("IDAT", idat);
+  const iendChunk = makePngChunk("IEND", new Uint8Array(0));
+
+  const out = new Uint8Array(
+    sig.length + ihdrChunk.length + idatChunk.length + iendChunk.length
+  );
+  let pos = 0;
+  for (const part of [sig, ihdrChunk, idatChunk, iendChunk]) {
+    out.set(part, pos);
+    pos += part.length;
+  }
+  return out;
+}
+
 describe("Radar Sekmesi A-Z Kökten İyileştirme Doğrulama Paketi (5 Adım)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetBursa2dRadarCacheForTests();
+  });
+
   it("Adım 1: Overzoom mimarisi Z8-Z10 yakınlaştırmada RainViewer Z7 512px karolarını dikişsiz ölçekler ve gri hata görsellerini 0 dBZ olarak reddeder", () => {
     expect(NATIVE_RADAR_MAX_ZOOM).toBe(7);
     expect(RADAR_TILE_REQUEST_SIZE).toBe(512);
@@ -209,5 +304,208 @@ describe("Radar Sekmesi A-Z Kökten İyileştirme Doğrulama Paketi (5 Adım)", 
       "utf-8"
     );
     expect(globeSrc).toContain("wasDraggedBeyondThreshold");
+  });
+
+  it("Adım 6 (M1): Gri/anti-aliased hata karosu, 4-bit z=8 PNG, soluk gri-pembe (255,220,235) ve 1-piksel 65 dBZ paraziti kesin reddedilir", () => {
+    // 1. Soluk gri-pembe ve yıkanmış pikseller 65 dBZ veya 10 dBZ değil 0 dBZ döner
+    for (const [r, g, b, a] of [
+      [255, 220, 235, 255],
+      [210, 195, 215, 255],
+      [205, 230, 240, 255],
+      [255, 220, 235, 180]
+    ] as const) {
+      expect(projectRgbToScheme2Dbz(r, g, b, a)).toBe(0);
+      expect(rgbaPixelToDbz(r, g, b, a)).toBe(0);
+      expect(rgbaPixelToScheme2DbzFast(r, g, b, a)).toBe(0);
+    }
+
+    // 2. Anti-aliased kenarlıklı gri hata karosu (%99 gri + %1 renkli anti-alias piksel) isGrayscaleErrorTile ile yakalanır
+    const w = 32;
+    const h = 32;
+    const aaGrayRgba = new Uint8Array(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      if (i < 5) {
+        // %0.5 anti-aliased kenar pikseli (chroma = 35)
+        aaGrayRgba[i * 4] = 255;
+        aaGrayRgba[i * 4 + 1] = 220;
+        aaGrayRgba[i * 4 + 2] = 235;
+        aaGrayRgba[i * 4 + 3] = 200;
+      } else {
+        aaGrayRgba[i * 4] = 118;
+        aaGrayRgba[i * 4 + 1] = 118;
+        aaGrayRgba[i * 4 + 2] = 122;
+        aaGrayRgba[i * 4 + 3] = 180;
+      }
+    }
+    expect(isGrayscaleErrorTile({ width: w, height: h, rgba: aaGrayRgba })).toBe(true);
+
+    // 3. Tamamı opak (%90+) düşük-kroma (%80+) banner karosu da yakalanır
+    const bannerRgba = new Uint8Array(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      if (i < Math.floor(w * h * 0.2)) {
+        bannerRgba[i * 4] = 255;
+        bannerRgba[i * 4 + 1] = 220;
+        bannerRgba[i * 4 + 2] = 235;
+        bannerRgba[i * 4 + 3] = 255;
+      } else {
+        bannerRgba[i * 4] = 135;
+        bannerRgba[i * 4 + 1] = 140;
+        bannerRgba[i * 4 + 2] = 152;
+        bannerRgba[i * 4 + 3] = 255;
+      }
+    }
+    expect(isGrayscaleErrorTile({ width: w, height: h, rgba: bannerRgba })).toBe(true);
+
+    // 4. Sıfır boyut veya gerçek seyrek renkli yağış karosu reddedilmez
+    expect(isGrayscaleErrorTile({ width: 0, height: 0, rgba: new Uint8Array(0) })).toBe(false);
+    const validStormRgba = new Uint8Array(w * h * 4);
+    for (let i = 0; i < 150; i++) {
+      validStormRgba[i * 4] = 239;
+      validStormRgba[i * 4 + 1] = 68;
+      validStormRgba[i * 4 + 2] = 68;
+      validStormRgba[i * 4 + 3] = 255;
+    }
+    expect(isGrayscaleErrorTile({ width: w, height: h, rgba: validStormRgba })).toBe(false);
+
+    // 5. 4-bit indexed PNG (z=8 RainViewer hata formatı) decodePngBufferToRgba tarafından null olarak reddedilir
+    const fourBitPng = encodeSyntheticRgbaPng(16, 16, () => [120, 120, 120, 255], 4, 3);
+    expect(decodePngBufferToRgba(fourBitPng)).toBeNull();
+
+    // 6. 1-piksel izole 65 dBZ (245, 140, 250) paraziti tileToDbzGrid'de sıfırlanır ve 0 konvektif hücre üretir;
+    //    gerçek çok-pikselli konvektif çekirdek ise korunur
+    const speckleRgba = new Uint8Array(64 * 64 * 4);
+    const spIdx = (20 * 64 + 20) * 4;
+    speckleRgba[spIdx] = 245;
+    speckleRgba[spIdx + 1] = 140;
+    speckleRgba[spIdx + 2] = 250;
+    speckleRgba[spIdx + 3] = 255;
+    const speckleGrid = tileToDbzGrid({ width: 64, height: 64, rgba: speckleRgba });
+    expect(speckleGrid[20 * 64 + 20]).toBe(0);
+    expect(
+      scanPolarConvectiveCells({
+        grid: speckleGrid,
+        width: 64,
+        height: 64,
+        targetPx: 32,
+        targetPy: 32,
+        metersPerPixel: 466,
+        vxPxPerMin: 0,
+        vyPxPerMin: 0
+      })
+    ).toEqual([]);
+
+    const clusterRgba = new Uint8Array(64 * 64 * 4);
+    for (const [cx, cy] of [
+      [20, 20],
+      [21, 20]
+    ]) {
+      const idx = (cy * 64 + cx) * 4;
+      clusterRgba[idx] = 245;
+      clusterRgba[idx + 1] = 140;
+      clusterRgba[idx + 2] = 250;
+      clusterRgba[idx + 3] = 255;
+    }
+    const clusterGrid = tileToDbzGrid({ width: 64, height: 64, rgba: clusterRgba });
+    expect(clusterGrid[20 * 64 + 20]).toBeGreaterThan(60);
+    expect(
+      scanPolarConvectiveCells({
+        grid: clusterGrid,
+        width: 64,
+        height: 64,
+        targetPx: 32,
+        targetPy: 32,
+        metersPerPixel: 466,
+        vxPxPerMin: 0,
+        vyPxPerMin: 0
+      }).length
+    ).toBeGreaterThanOrEqual(1);
+  });
+
+  it("Adım 7 (M1): 2x2 dikişte hedef karo veya Bursa (74,48) çekirdek karosu başarısız/gri ise 0 dBZ ile doldurulmaz, null döner", async () => {
+    const validPng = encodeSyntheticRgbaPng(512, 512, (x, y) =>
+      x >= 100 && x <= 115 && y >= 100 && y <= 115 ? [239, 68, 68, 255] : [0, 0, 0, 0]
+    );
+    const grayBannerPng = encodeSyntheticRgbaPng(512, 512, () => [120, 120, 120, 210]);
+
+    // 1. fetchDecodedFrameGrid: hedef (74, 48) hata/gri iken komşular geçerli olsa bile null dönmeli
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/7/74/48/")) {
+        return new Response(new Uint8Array(grayBannerPng), { status: 200 });
+      }
+      return new Response(new Uint8Array(validPng), { status: 200 });
+    });
+
+    const stitchedMissingTarget = await fetchDecodedFrameGrid(
+      "https://tilecache.rainviewer.com",
+      "/v2/radar/1764244800",
+      7,
+      512,
+      74,
+      48,
+      -1,
+      -1,
+      3000
+    );
+    expect(stitchedMissingTarget).toBeNull();
+
+    // 2. fetchStitchedQuadFrame & fetchBursa2dRadarNowcast:
+    //    NORTHERLY_DEK için br=(74,48) gri/başarısız ve SOUTHERLY_LODOS için tr=(74,48) gri/başarısız ise null / radarAvailable=false döner
+    for (const windDeg of [30, 210]) {
+      resetBursa2dRadarCacheForTests();
+      const quad = selectBursa2x2RadarTileQuad(windDeg);
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("weather-maps.json")) {
+          return new Response(
+            JSON.stringify({
+              host: "https://tilecache.rainviewer.com",
+              radar: {
+                past: [
+                  { time: 1764244200, path: "/v2/radar/1764244200" },
+                  { time: 1764244800, path: "/v2/radar/1764244800" }
+                ]
+              }
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.includes("/7/74/48/")) {
+          return new Response(new Uint8Array(grayBannerPng), { status: 200 });
+        }
+        return new Response(new Uint8Array(validPng), { status: 200 });
+      });
+
+      const directQuad = await fetchStitchedQuadFrame(
+        "https://tilecache.rainviewer.com",
+        "/v2/radar/1764244800",
+        quad,
+        3000
+      );
+      expect(directQuad).toBeNull();
+
+      const bundle = await fetchBursa2dRadarNowcast({
+        lat: 40.1885,
+        lon: 29.061,
+        steering: {
+          steeringWindFromDeg: windDeg,
+          steeringWindSpeedKt: 20,
+          surfaceTempC: 8,
+          surfaceDewPointC: 5
+        },
+        timeoutMs: 3000
+      });
+      expect(bundle.targetNowcast.radarAvailable).toBe(false);
+      expect(bundle.points22.size).toBe(0);
+    }
+
+    // 3. LiveRadarMap.tsx: kare-kapsamlı başarısız karo takibi ve yüklenen karo sayısı > 0 önbellek kapısı korunur
+    const liveRadarSrc = fs.readFileSync(
+      path.join(path.resolve(__dirname, ".."), "components/LiveRadarMap.tsx"),
+      "utf-8"
+    );
+    expect(liveRadarSrc).toContain("failedRadarTileKeys");
+    expect(liveRadarSrc).toContain("loadedCount > 0");
+    expect(liveRadarSrc).toContain("`${displayRadarFrame.path}:${t.key}`");
   });
 });

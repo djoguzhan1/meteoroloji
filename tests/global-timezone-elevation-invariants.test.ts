@@ -480,7 +480,7 @@ describe("ATMOS v5.0 — Küresel Saat Dilimi, DST, 4-Rakım Monotonluğu & Pake
       });
 
       expect(arcTemporal.dayDurationMin).toBe(1269);
-      expect(arcTemporal.dayDurationLabelTr).toBe("21s 9dk");
+      expect(arcTemporal.dayDurationLabelTr).toBe("21 sa 9 dk");
       expect(arcTemporal.dayDurationLabelTr).not.toBe("0s 0dk");
       expect(arcTemporal.solarArcProgress).toBeGreaterThanOrEqual(0);
       expect(arcTemporal.solarArcProgress).toBeLessThanOrEqual(1);
@@ -505,7 +505,7 @@ describe("ATMOS v5.0 — Küresel Saat Dilimi, DST, 4-Rakım Monotonluğu & Pake
         solarElevationDeg: 18
       });
       expect(arcClient.daylightMinutes).toBe(1269);
-      expect(arcClient.durationLabelTr).toBe("21s 9dk");
+      expect(arcClient.durationLabelTr).toBe("21 sa 9 dk");
       expect(arcClient.wrapsMidnight).toBe(true);
       expect(arcClient.progress).toBeGreaterThanOrEqual(0);
       expect(arcClient.progress).toBeLessThanOrEqual(1);

@@ -348,7 +348,7 @@ export function computeModularSolarArc(params: {
     rawSpan === 0 ? (solarElevationDeg > -0.833 ? 1440 : 0) : rawSpan;
   const durH = Math.floor(dayDurationMin / 60);
   const durM = Math.round(dayDurationMin % 60);
-  const dayDurationLabelTr = `${durH}s ${durM}dk`;
+  const dayDurationLabelTr = `${durH} sa ${durM} dk`;
 
   let activeMin = ref.minutes ?? sr.minutes;
   if (

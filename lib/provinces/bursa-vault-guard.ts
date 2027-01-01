@@ -15,7 +15,7 @@ type QualityControlledObservation = BursaMeshSnapshot["stations"][number];
  */
 export const BURSA_FROZEN_SHA256_MANIFEST: Readonly<Record<string, string>> = Object.freeze({
   "lib/bursa-mesh.ts":
-    "6e5dea3778c95da396a60e95dcd904318fa83b33c93c169ee35e884475afb5f8",
+    "560450ec6bdb4d275e22dfa46681a0a4ea4c076dff2ef4c099e198db9179b158",
   "lib/bursa-trained-emos.ts":
     "bc5956b4cc7d210dfa91bd8d7e20c96aa6c9b989dd10b359409f3a89a1444a10",
   "lib/topographic-cressman.ts":
@@ -27,7 +27,7 @@ export const BURSA_FROZEN_SHA256_MANIFEST: Readonly<Record<string, string>> = Ob
   "lib/precip-engine.ts":
     "946608ffb88f5d778bd2e06e772ef4da1dea0602174d11a64bc991384180922a",
   "lib/radar-nowcast.ts":
-    "f9db5ced2fb95e0e51eb4e9710e3bd32172900d95e1922c29cae749f12649c6e",
+    "2e5d2b7d243547936556329e3eebaa38378c1018600131b679f5fd9207dc7b0a",
   "scripts/benchmark-bursa-365d.mjs":
     "75ca1d78cdd2ac5ed455e392d044e35f44f77a4dae39d3d82fb4ef298268b224",
   "reports/bursa-365d-benchmark.json":

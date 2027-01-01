@@ -937,7 +937,7 @@ describe("ATMOS v5 — FAZ 4: Günlük Tahmin, 15dk Yağış Takibi ve 360px–1
     );
     expect(stormHeroHtml).toContain("Yağış Durumu");
     expect(stormHeroHtml).toContain("Aşırı Şiddetli Sağanak");
-    expect(stormHeroHtml).toContain("38 km/s");
+    expect(stormHeroHtml).toContain("38 km/sa");
     expect(stormHeroHtml).toContain("1004 hPa");
 
     // globals.css: ölü #hibrit kaldırılmış, 4 aktif bölüm ankrajı korunmuş

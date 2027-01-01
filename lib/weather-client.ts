@@ -203,12 +203,16 @@ export const BURSA_CURATED_LOCATIONS: GeoLocation[] = [
   }
 ];
 
-function normalizeTrAscii(str: string): string {
+export function normalizeTrAscii(str: string): string {
+  // İ/I must be mapped BEFORE lowercasing: "İ".toLowerCase() yields "i" + U+0307,
+  // which no later /İ/ replace can match (verified with node).
   return str
+    .normalize("NFC")
     .trim()
+    .replace(/İ/g, "i")
+    .replace(/I/g, "ı")
     .toLowerCase()
     .replace(/ı/g, "i")
-    .replace(/İ/g, "i")
     .replace(/ş/g, "s")
     .replace(/ğ/g, "g")
     .replace(/ü/g, "u")
@@ -1150,7 +1154,7 @@ export function formatWindSpeed(
     if (unit === "imperial") {
       return `${Math.round(kmh * 0.621371)} mph`;
     }
-    return `${Math.round(kmh)} km/s`;
+    return `${Math.round(kmh)} km/sa`;
   }
 
   const val = convertWindSpeed(kmh, unit);
@@ -1162,7 +1166,7 @@ export function formatWindSpeed(
   const numStr = decimals > 0 ? clean.toFixed(decimals) : String(Math.round(clean));
   const prefix = opts.signed && clean > 0 ? "+" : "";
   if (!showUnit) return `${prefix}${numStr}`;
-  return `${prefix}${numStr} ${unit === "imperial" ? "mph" : "km/s"}`;
+  return `${prefix}${numStr} ${unit === "imperial" ? "mph" : "km/sa"}`;
 }
 
 export function convertPrecipMm(mm: number, unit: UnitSystem): number {
@@ -1304,7 +1308,7 @@ export function formatPressureDelta(
   unit: UnitSystem,
   per3h = true
 ): string {
-  const rateSuffix = per3h ? "/3s" : "";
+  const rateSuffix = per3h ? "/3 sa" : "";
   if (unit === "imperial") {
     const rawInHg = deltaHpa * 0.029529983;
     const rounded = Math.round(rawInHg * 100) / 100;
@@ -1898,7 +1902,7 @@ export function computeModularSolarArc(
   const daylightMinutes = (ss.minutes - sr.minutes + 1440) % 1440;
   const durationHours = Math.floor(daylightMinutes / 60);
   const durationMinutes = daylightMinutes % 60;
-  const durationLabelTr = `${durationHours}s ${durationMinutes}dk`;
+  const durationLabelTr = `${durationHours} sa ${durationMinutes} dk`;
   const wrapsMidnight = ss.minutes < sr.minutes;
 
   const modElapsed = (normNow - sr.minutes + 1440) % 1440;

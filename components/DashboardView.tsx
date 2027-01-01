@@ -1,5 +1,6 @@
 "use client";
 
+import { calibrationTierLabelTr, microclimateTagLabelTr } from "@/lib/labels-tr";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -1998,7 +1999,7 @@ export default function DashboardView() {
                   >
                     <ShieldCheck className="h-3 w-3" />
                     <span>
-                      {activeProvinceOverview.tierBadge.code} ·{" "}
+                      {calibrationTierLabelTr(activeProvinceOverview.tierBadge.code)} ·{" "}
                       {activeProvinceOverview.tierBadge.detail}
                     </span>
                   </span>
@@ -2204,7 +2205,7 @@ export default function DashboardView() {
                   key={tag}
                   className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[11px] text-ink-secondary"
                 >
-                  {tag}
+                  {microclimateTagLabelTr(tag)}
                 </span>
               ))}
             </div>

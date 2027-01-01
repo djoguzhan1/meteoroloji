@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -1131,6 +1131,14 @@ export default function HeroSceneView() {
     [temporalView, unit]
   );
 
+  // Paylaşım zamanlayıcısı (hook'lar erken dönüşlerden önce tanımlanmalı)
+  const shareTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
+    };
+  }, []);
+
   if (!bundle || !temporalView || !provinceIdentity) {
     if (loading && !error) {
       return (
@@ -1202,14 +1210,21 @@ export default function HeroSceneView() {
   };
 
   const handleShareStation = async () => {
+    const shareHref = buildLocationHref("/", bundle.location);
+    const url = `${window.location.origin}${shareHref}`;
     try {
-      const shareHref = buildLocationHref("/", bundle.location);
-      const url = `${window.location.origin}${shareHref}`;
+      if (typeof navigator.share === "function") {
+        await navigator.share({ title: bundle.location.name, url });
+        return;
+      }
       await navigator.clipboard.writeText(url);
       setCopiedLink(true);
-      window.setTimeout(() => setCopiedLink(false), 2000);
-    } catch {
-      // clipboard restrictions
+      if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
+      shareTimerRef.current = window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch (err) {
+      // Paylaşımı kullanıcı iptal ettiyse sessiz geç; diğer hatalarda bildir.
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      window.alert("Bağlantı kopyalanamadı. Adresi tarayıcı çubuğundan kopyalayabilirsiniz.");
     }
   };
 
@@ -1291,6 +1306,8 @@ export default function HeroSceneView() {
                     atmosUiSfx.playNavTick();
                     void refreshWeather();
                   }}
+                  disabled={loading || isRevalidating}
+                  aria-busy={loading || isRevalidating}
                   title="Verileri güncelle"
                   aria-label="Verileri güncelle"
                   className="atmos-btn flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-[#080d18]/86 text-ink-secondary hover:text-ink-primary"
@@ -1440,7 +1457,7 @@ export default function HeroSceneView() {
                     </p>
                     <p className="flex items-center gap-1 text-[11px] text-ink-muted">
                       <Compass className="h-3 w-3 shrink-0 text-[var(--atmos-accent)]" />
-                      <span className="truncate">
+                      <span className="min-w-0 break-words">
                         {windDirectionToCompass(telemetry.windDirection)} · Hamle{" "}
                         {formatWindSpeed(telemetry.windGusts, unit)}
                       </span>
@@ -1491,7 +1508,7 @@ export default function HeroSceneView() {
                       ) : (
                         <ArrowRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                       )}
-                      <span className="truncate">{formatPressureDelta(telemetry.pressureDelta3h, unit)}</span>
+                      <span className="min-w-0 break-words">{formatPressureDelta(telemetry.pressureDelta3h, unit)}</span>
                     </p>
                   </div>
                   <div className="hidden xl:block shrink-0">

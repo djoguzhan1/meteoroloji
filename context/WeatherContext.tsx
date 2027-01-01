@@ -1049,7 +1049,7 @@ export function WeatherProvider({
           currentTargetImpaired;
 
         const res = await fetch(buildWeatherApiUrlWithProvince(loc), {
-          signal: controller.signal,
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
           cache: bypassHttpCache ? "no-store" : "default"
         });
         if (!res.ok) {
@@ -1262,7 +1262,7 @@ export function WeatherProvider({
 
       try {
         const res = await fetch(buildModelsApiUrlWithProvince(targetLoc), {
-          signal: modelsController.signal,
+          signal: AbortSignal.any([modelsController.signal, AbortSignal.timeout(12_000)]),
           cache: "no-store"
         });
         if (!res.ok) return null;
