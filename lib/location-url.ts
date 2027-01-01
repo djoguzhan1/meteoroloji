@@ -298,8 +298,9 @@ export function serializeLocationCookieValue(loc: GeoLocation): string {
     ...(resolvedPc ? { provinceCode: resolvedPc } : {}),
     country: c.country ?? "",
     ...(c.countryCode ? { countryCode: c.countryCode } : {}),
-    lat: Number(c.lat.toFixed(4)),
-    lon: Number(c.lon.toFixed(4)),
+    // 3 ondalık (≈111 m): çerez konumun hassas değil yaklaşık yerini saklar (gizlilik).
+    lat: Number(c.lat.toFixed(3)),
+    lon: Number(c.lon.toFixed(3)),
     ...(resolvedElev !== undefined ? { elevation: resolvedElev } : {}),
     ...(c.timezone ? { timezone: c.timezone } : {})
   };

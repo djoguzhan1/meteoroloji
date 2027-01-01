@@ -68,7 +68,7 @@ function ForecastFreshnessBannerBase() {
       >
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-signal-emerald/40 bg-[#061814]/[0.94] px-4 py-2.5 text-xs text-ink-primary shadow-[0_10px_30px_rgba(0,0,0,0.35)]">
           <div className="flex items-center gap-2.5">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-signal-emerald" />
+            <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0 text-signal-emerald" />
             <span className="font-medium text-emerald-200">
               Bağlantı yeniden sağlandı
             </span>
@@ -111,9 +111,9 @@ function ForecastFreshnessBannerBase() {
               className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border sm:mt-0 ${hardBadgeCls}`}
             >
               {isOffline ? (
-                <WifiOff className="h-4 w-4" />
+                <WifiOff aria-hidden="true" className="h-4 w-4" />
               ) : (
-                <AlertTriangle className="h-4 w-4" />
+                <AlertTriangle aria-hidden="true" className="h-4 w-4" />
               )}
             </div>
 
@@ -153,7 +153,7 @@ function ForecastFreshnessBannerBase() {
               }}
               className="atmos-btn inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.08] px-3 py-1.5 font-medium text-ink-primary hover:bg-white/[0.14] disabled:opacity-60"
             >
-              <RefreshCw
+              <RefreshCw aria-hidden="true"
                 className={`h-3.5 w-3.5 ${
                   loading || isRevalidating
                     ? "animate-spin text-[var(--atmos-accent)]"
@@ -190,9 +190,9 @@ function ForecastFreshnessBannerBase() {
         <div className="flex min-w-[14rem] flex-1 items-start gap-3 sm:items-center">
           <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-signal-amber/35 bg-signal-amber/15 text-amber-200 sm:mt-0">
             {isOffline ? (
-              <WifiOff className="h-4 w-4" />
+              <WifiOff aria-hidden="true" className="h-4 w-4" />
             ) : (
-              <Radio className="h-4 w-4" />
+              <Radio aria-hidden="true" className="h-4 w-4" />
             )}
           </div>
 
@@ -202,7 +202,7 @@ function ForecastFreshnessBannerBase() {
                 {headlineText}
               </span>
               <span className="inline-flex items-center gap-1 font-mono text-[11px] text-ink-secondary tabular">
-                <Clock className="h-3 w-3 opacity-75" />
+                <Clock aria-hidden="true" className="h-3 w-3 opacity-75" />
                 Son güncelleme: {clockText} ({ageText})
               </span>
             </div>
@@ -231,7 +231,7 @@ function ForecastFreshnessBannerBase() {
             }}
             className="atmos-btn inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.08] px-3 py-1.5 font-medium text-ink-primary hover:bg-white/[0.14] disabled:opacity-60"
           >
-            <RefreshCw
+            <RefreshCw aria-hidden="true"
               className={`h-3.5 w-3.5 ${
                 loading || isRevalidating
                   ? "animate-spin text-[var(--atmos-accent)]"

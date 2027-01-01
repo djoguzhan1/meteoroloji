@@ -670,3 +670,14 @@ input[type="range"].meteo-range::-moz-range-thumb:hover {
     scroll-behavior: auto !important;
   }
 }
+
+/* Touch target minimum (WCAG 2.5.5 / 2.5.8): interactive controls are at least 44x44 px on small screens. */
+@media (max-width: 767px) {
+  button,
+  [role="button"],
+  [role="tab"],
+  a.atmos-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

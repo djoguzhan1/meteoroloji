@@ -1030,7 +1030,7 @@ const SunAndUvCard = memo(function SunAndUvCard({
       <div className="space-y-2.5">
         <div className="flex items-center justify-between gap-2 text-xs tabular">
           <span className="flex items-center gap-1.5 text-ink-secondary">
-            <Sunrise className="h-3.5 w-3.5 text-signal-amber" />
+            <Sunrise aria-hidden="true" className="h-3.5 w-3.5 text-signal-amber" />
             <span className="font-mono text-ink-primary">{dayContext.sunriseClock}</span>
           </span>
           <span className="font-mono text-[11px] text-ink-secondary text-center">
@@ -1039,7 +1039,7 @@ const SunAndUvCard = memo(function SunAndUvCard({
             {classifyUvIndex(dayContext.uvDayMax)})
           </span>
           <span className="flex items-center gap-1.5 text-ink-secondary">
-            <Sunset className="h-3.5 w-3.5 text-signal-amber" />
+            <Sunset aria-hidden="true" className="h-3.5 w-3.5 text-signal-amber" />
             <span className="font-mono text-ink-primary">{dayContext.sunsetClock}</span>
           </span>
         </div>
@@ -1144,7 +1144,7 @@ export default function HeroSceneView() {
       return (
         <div className="mx-auto max-w-xl px-4 py-24 text-center space-y-4">
           <div className="surface-panel p-8 space-y-3">
-            <RefreshCw className="mx-auto h-6 w-6 animate-spin text-[var(--atmos-accent)]" />
+            <RefreshCw aria-hidden="true" className="mx-auto h-6 w-6 animate-spin text-[var(--atmos-accent)]" />
             <h1 className="font-display text-xl font-semibold text-ink-primary">
               {activeLocation.name} Verileri Hazırlanıyor
             </h1>
@@ -1171,7 +1171,7 @@ export default function HeroSceneView() {
             onClick={() => void refreshWeather()}
             className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-4 py-2 text-sm font-medium text-ink-primary hover:bg-white/15"
           >
-            <RefreshCw className={`h-4 w-4 ${loading || isRevalidating ? "animate-spin" : ""}`} />
+            <RefreshCw aria-hidden="true" className={`h-4 w-4 ${loading || isRevalidating ? "animate-spin" : ""}`} />
             Yeniden Dene
           </button>
         </div>
@@ -1298,7 +1298,7 @@ export default function HeroSceneView() {
                       : "border-white/10 bg-[#080d18]/[0.86] text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
-                  <Star className={`h-3.5 w-3.5 transition-transform ${fav ? "fill-amber-300 text-amber-300 scale-110" : ""}`} />
+                  <Star aria-hidden="true" className={`h-3.5 w-3.5 transition-transform ${fav ? "fill-amber-300 text-amber-300 scale-110" : ""}`} />
                 </button>
                 <button
                   type="button"
@@ -1312,7 +1312,7 @@ export default function HeroSceneView() {
                   aria-label="Verileri güncelle"
                   className="atmos-btn flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-[#080d18]/[0.86] text-ink-secondary hover:text-ink-primary"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${loading || isRevalidating ? "animate-spin" : ""}`} />
+                  <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${loading || isRevalidating ? "animate-spin" : ""}`} />
                 </button>
                 <button
                   type="button"
@@ -1328,7 +1328,7 @@ export default function HeroSceneView() {
                       : "border-white/10 bg-[#080d18]/[0.86] text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
-                  {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Share2 className="h-3.5 w-3.5" />}
+                  {copiedLink ? <Check aria-hidden="true" className="h-3.5 w-3.5" /> : <Share2 aria-hidden="true" className="h-3.5 w-3.5" />}
                 </button>
               </div>
             </div>
@@ -1389,7 +1389,7 @@ export default function HeroSceneView() {
                     title={waterBodyBadge.tooltipTr}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/25 bg-[#08121f]/[0.88] px-3 py-1.5 font-mono text-cyan-100"
                   >
-                    <Waves className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                    <Waves aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
                     <span>
                       {waterBodyBadge.shortLabelTr} ·{" "}
                       <strong className="text-white">
@@ -1415,15 +1415,15 @@ export default function HeroSceneView() {
                       className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-medium ${chipToneCls}`}
                     >
                       {chip.kind === "snow" || chip.kind === "frost" ? (
-                        <Snowflake className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                        <Snowflake aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sky-300" />
                       ) : chip.kind === "lightning" ? (
-                        <Zap className="h-3.5 w-3.5 shrink-0 text-signal-amber" />
+                        <Zap aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-signal-amber" />
                       ) : chip.kind === "wind" ? (
-                        <Wind className="h-3.5 w-3.5 shrink-0 text-signal-amber" />
+                        <Wind aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-signal-amber" />
                       ) : chip.kind === "precip" ? (
-                        <Droplets className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
+                        <Droplets aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
                       ) : (
-                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-signal-amber" />
+                        <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-signal-amber" />
                       )}
                       <span>{chip.label}</span>
                     </span>
@@ -1448,7 +1448,7 @@ export default function HeroSceneView() {
               <div className="surface-tile min-w-0 p-2.5 sm:p-3 space-y-1">
                 <div className="flex items-center justify-between gap-1 text-xs text-ink-muted">
                   <span className="truncate">Rüzgar</span>
-                  <Wind className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
+                  <Wind aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
                 </div>
                 <div className="flex items-center justify-between gap-1.5 sm:gap-2">
                   <div className="min-w-0 flex-1">
@@ -1456,7 +1456,7 @@ export default function HeroSceneView() {
                       <AnimatedNumber value={formatWindSpeed(telemetry.windSpeed, unit)} />
                     </p>
                     <p className="flex items-center gap-1 text-[11px] text-ink-muted">
-                      <Compass className="h-3 w-3 shrink-0 text-[var(--atmos-accent)]" />
+                      <Compass aria-hidden="true" className="h-3 w-3 shrink-0 text-[var(--atmos-accent)]" />
                       <span className="min-w-0 break-words">
                         {windDirectionToCompass(telemetry.windDirection)} · Hamle{" "}
                         {formatWindSpeed(telemetry.windGusts, unit)}
@@ -1475,7 +1475,7 @@ export default function HeroSceneView() {
               <div className="surface-tile min-w-0 p-2.5 sm:p-3 space-y-1">
                 <div className="flex items-center justify-between gap-1 text-xs text-ink-muted">
                   <span className="truncate">Nem & Çiy</span>
-                  <Droplets className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
+                  <Droplets aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
                 </div>
                 <div className="min-w-0">
                   <p className="font-mono text-base sm:text-lg font-semibold tracking-tight sm:tracking-normal text-ink-primary">
@@ -1489,8 +1489,8 @@ export default function HeroSceneView() {
 
               <div className="surface-tile min-w-0 p-2.5 sm:p-3 space-y-1">
                 <div className="flex items-center justify-between gap-1 text-xs text-ink-muted">
-                  <span className="truncate">Basınç</span>
-                  <Gauge className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
+                  <span className="min-w-0 break-words" title="Basınç, bölgedeki en yakın istasyonun deniz seviyesine indirgenmiş değeridir">Basınç (deniz seviyesi)</span>
+                  <Gauge aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
                 </div>
                 <div className="flex items-center justify-between gap-1">
                   <div className="min-w-0 flex-1">
@@ -1502,11 +1502,11 @@ export default function HeroSceneView() {
                       title={telemetry.pressureTrendDetail}
                     >
                       {telemetry.pressureTrend.includes("yükseliyor") ? (
-                        <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-signal-emerald" />
+                        <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-signal-emerald" />
                       ) : telemetry.pressureTrend.includes("düşüyor") ? (
-                        <ArrowDownRight className="h-3.5 w-3.5 shrink-0 text-signal-amber" />
+                        <ArrowDownRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-signal-amber" />
                       ) : (
-                        <ArrowRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                        <ArrowRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                       )}
                       <span className="min-w-0 break-words">{formatPressureDelta(telemetry.pressureDelta3h, unit)}</span>
                     </p>
@@ -1523,7 +1523,7 @@ export default function HeroSceneView() {
               <div className="surface-tile min-w-0 p-2.5 sm:p-3 space-y-1">
                 <div className="flex items-center justify-between gap-1 text-xs text-ink-muted">
                   <span className="truncate">Bulut & UV</span>
-                  <Cloud className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
+                  <Cloud aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
                 </div>
                 <div className="min-w-0">
                   <p className="font-mono text-base sm:text-lg font-semibold tracking-tight sm:tracking-normal text-ink-primary">
@@ -1538,7 +1538,7 @@ export default function HeroSceneView() {
               <div className="surface-tile min-w-0 p-2.5 sm:p-3 space-y-1">
                 <div className="flex items-center justify-between gap-1 text-xs text-ink-muted">
                   <span className="truncate">Görüş</span>
-                  <Eye className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
+                  <Eye aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
                 </div>
                 <div className="min-w-0">
                   <p className="font-mono text-base sm:text-lg font-semibold tracking-tight sm:tracking-normal text-ink-primary truncate">
@@ -1558,9 +1558,9 @@ export default function HeroSceneView() {
                 <div className="flex items-center justify-between gap-1 text-xs text-ink-muted">
                   <span className="truncate">Yağış Durumu</span>
                   {telemetry.precipPhase === "snow" || telemetry.airSnowCm > 0 ? (
-                    <Snowflake className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                    <Snowflake aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sky-300" />
                   ) : (
-                    <Droplets className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
+                    <Droplets aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
                   )}
                 </div>
                 <div className="min-w-0">

@@ -739,8 +739,8 @@ export default function AppShell({ children }: { children?: ReactNode }) {
             )}
           </div>
 
-          <div className="hidden sm:flex shrink-0 items-center gap-1.5">
-            <div className="w-52 xl:w-64">
+          <div className="flex shrink-0 items-center gap-1.5">
+            <div className="hidden w-52 sm:block xl:w-64">
               <CitySearch
                 onSelect={setActiveLocation}
                 onOpenChange={handleDesktopSearchOpenChange}
@@ -753,7 +753,7 @@ export default function AppShell({ children }: { children?: ReactNode }) {
               aria-label="Komut Merkezini Aç"
               className="atmos-btn flex h-9 items-center gap-1 rounded-xl border border-white/12 bg-[#070d19]/75 px-2.5 font-mono text-[11px] text-slate-300 hover:text-white"
             >
-              <Command className="h-3 w-3" />
+              <Command aria-hidden="true" className="h-3 w-3" />
               <span>K</span>
             </button>
           </div>
@@ -774,7 +774,7 @@ export default function AppShell({ children }: { children?: ReactNode }) {
                   : "border-white/12 bg-[#070d19]/75 text-slate-300 hover:text-white"
               }`}
             >
-              {audioEnabled ? <LiveAudioEq /> : <VolumeX className="h-4 w-4" />}
+              {audioEnabled ? <LiveAudioEq /> : <VolumeX aria-hidden="true" className="h-4 w-4" />}
             </button>
 
             <button

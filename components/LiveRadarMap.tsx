@@ -4247,9 +4247,9 @@ function LiveRadarMapBase({
               >
                 <span>Lejant</span>
                 {mobileHudOpen ? (
-                  <ChevronUp className="h-2.5 w-2.5 text-signal-sky" />
+                  <ChevronUp aria-hidden="true" className="h-2.5 w-2.5 text-signal-sky" />
                 ) : (
-                  <ChevronDown className="h-2.5 w-2.5 text-ink-muted" />
+                  <ChevronDown aria-hidden="true" className="h-2.5 w-2.5 text-ink-muted" />
                 )}
               </button>
             </div>
@@ -4261,7 +4261,7 @@ function LiveRadarMapBase({
                 className="atmos-hud-glass inline-flex items-center gap-1 rounded-lg border border-sky-400/30 bg-obsidian-950/90 px-2 py-1 font-mono text-[10px] text-sky-100 tabular whitespace-nowrap"
                 title={formatSystemRegimeLabelTr(activeSystemIntel.systemRegime)}
               >
-                <Activity className="h-3 w-3 text-sky-300 shrink-0" />
+                <Activity aria-hidden="true" className="h-3 w-3 text-sky-300 shrink-0" />
                 <span className="font-semibold text-white">Kütle Beyni</span>
                 <span className="text-ink-muted">·</span>
                 <span>{activeSystemIntel.extractedMasses.length}k</span>
@@ -4284,9 +4284,9 @@ function LiveRadarMapBase({
                       className="inline-flex items-center gap-0.5 rounded border border-white/15 bg-white/5 px-1 py-0.2 text-[9.5px] text-ink-primary hover:bg-white/15"
                     >
                       {showIntelOverlay ? (
-                        <Eye className="h-2.5 w-2.5 text-sky-300" />
+                        <Eye aria-hidden="true" className="h-2.5 w-2.5 text-sky-300" />
                       ) : (
-                        <EyeOff className="h-2.5 w-2.5 text-ink-muted" />
+                        <EyeOff aria-hidden="true" className="h-2.5 w-2.5 text-ink-muted" />
                       )}
                       <span>Rota</span>
                     </button>
@@ -4302,7 +4302,7 @@ function LiveRadarMapBase({
                         }}
                         className="inline-flex items-center gap-0.5 rounded border border-white/15 bg-white/5 px-1 py-0.2 text-[9.5px] text-ink-primary hover:bg-white/15 disabled:opacity-45"
                       >
-                        <Sparkles className="h-2.5 w-2.5 text-amber-300" />
+                        <Sparkles aria-hidden="true" className="h-2.5 w-2.5 text-amber-300" />
                         <span>{intelAnimating && !prefersReducedMotion ? "Akış" : "Durak"}</span>
                       </button>
                     )}
@@ -4346,9 +4346,9 @@ function LiveRadarMapBase({
                     </span>
                   )}
                   {bursaBrainLegendOpen ? (
-                    <ChevronUp className="h-2.5 w-2.5 text-sky-300" />
+                    <ChevronUp aria-hidden="true" className="h-2.5 w-2.5 text-sky-300" />
                   ) : (
-                    <ChevronDown className="h-2.5 w-2.5 text-ink-muted" />
+                    <ChevronDown aria-hidden="true" className="h-2.5 w-2.5 text-ink-muted" />
                   )}
                 </button>
               )}
@@ -4367,7 +4367,7 @@ function LiveRadarMapBase({
                   </span>
                   {safeActiveWaterBody && (
                     <span className="inline-flex items-center gap-1 rounded border border-cyan-400/30 bg-cyan-400/10 px-1.5 py-0.2 text-cyan-200">
-                      <Waves className="h-2.5 w-2.5 text-cyan-300" />
+                      <Waves aria-hidden="true" className="h-2.5 w-2.5 text-cyan-300" />
                       <span>
                         {safeActiveWaterBody.labelTr} {formatTemperature(safeActiveWaterBody.tempC, unit)}
                       </span>
@@ -4426,7 +4426,7 @@ function LiveRadarMapBase({
                         : "text-ink-muted hover:text-ink-primary"
                     }`}
                   >
-                    <CloudRain className="h-3 w-3" />
+                    <CloudRain aria-hidden="true" className="h-3 w-3" />
                     <span>Yağış</span>
                   </button>
                   <button
@@ -4438,7 +4438,7 @@ function LiveRadarMapBase({
                         : "text-ink-muted hover:text-ink-primary"
                     }`}
                   >
-                    <Wind className="h-3 w-3" />
+                    <Wind aria-hidden="true" className="h-3 w-3" />
                     <span>Rüzgar</span>
                   </button>
                 </div>
@@ -4453,7 +4453,7 @@ function LiveRadarMapBase({
                         : "text-ink-muted hover:text-ink-primary"
                     }`}
                   >
-                    <Layers className="h-3 w-3" />
+                    <Layers aria-hidden="true" className="h-3 w-3" />
                     <span>Koyu</span>
                   </button>
                   <button
@@ -4465,7 +4465,7 @@ function LiveRadarMapBase({
                         : "text-ink-muted hover:text-ink-primary"
                     }`}
                   >
-                    <Satellite className="h-3 w-3" />
+                    <Satellite aria-hidden="true" className="h-3 w-3" />
                     <span>Uydu</span>
                   </button>
                 </div>
@@ -4480,7 +4480,7 @@ function LiveRadarMapBase({
                       : "border-white/10 bg-obsidian-950/90 text-ink-muted hover:text-ink-primary"
                   }`}
                 >
-                  <MapIcon className="h-3 w-3" />
+                  <MapIcon aria-hidden="true" className="h-3 w-3" />
                   <span>81 İl Sınırı</span>
                 </button>
               </div>
@@ -4545,7 +4545,7 @@ function LiveRadarMapBase({
                           }}
                           className="rounded p-0.5 text-ink-muted hover:bg-white/10 hover:text-white"
                         >
-                          <X className="h-3.5 w-3.5" />
+                          <X aria-hidden="true" className="h-3.5 w-3.5" />
                         </button>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] tabular">
@@ -4630,7 +4630,7 @@ function LiveRadarMapBase({
                 onClick={() => void loadRadar(false)}
                 className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-xs hover:bg-white/10"
               >
-                <RefreshCw className="h-3.5 w-3.5" /> Tekrar
+                <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" /> Tekrar
               </button>
             </div>
           )}
@@ -4649,7 +4649,7 @@ function LiveRadarMapBase({
                 : "border-white/10 bg-obsidian-950/85 text-ink-muted hover:text-ink-primary"
             }`}
           >
-            <MapIcon className="h-3 w-3 text-sky-300" />
+            <MapIcon aria-hidden="true" className="h-3 w-3 text-sky-300" />
             <span>81 İl</span>
           </button>
 
@@ -4674,7 +4674,7 @@ function LiveRadarMapBase({
                   : "text-ink-muted hover:text-ink-primary"
               }`}
             >
-              <CloudRain className="h-3 w-3" />
+              <CloudRain aria-hidden="true" className="h-3 w-3" />
               <span>Yağış</span>
             </button>
             <button
@@ -4686,7 +4686,7 @@ function LiveRadarMapBase({
                   : "text-ink-muted hover:text-ink-primary"
               }`}
             >
-              <Wind className="h-3 w-3" />
+              <Wind aria-hidden="true" className="h-3 w-3" />
               <span>Rüzgar</span>
             </button>
           </div>
@@ -4701,7 +4701,7 @@ function LiveRadarMapBase({
                   : "text-ink-muted hover:text-ink-primary"
               }`}
             >
-              <Layers className="h-3 w-3" />
+              <Layers aria-hidden="true" className="h-3 w-3" />
               <span>Koyu</span>
             </button>
             <button
@@ -4713,7 +4713,7 @@ function LiveRadarMapBase({
                   : "text-ink-muted hover:text-ink-primary"
               }`}
             >
-              <Satellite className="h-3 w-3" />
+              <Satellite aria-hidden="true" className="h-3 w-3" />
               <span>Uydu</span>
             </button>
           </div>
@@ -4735,9 +4735,9 @@ function LiveRadarMapBase({
           }`}
         >
           {mobileDragLock ? (
-            <Lock className="h-3 w-3 text-sky-300" />
+            <Lock aria-hidden="true" className="h-3 w-3 text-sky-300" />
           ) : (
-            <Unlock className="h-3 w-3" />
+            <Unlock aria-hidden="true" className="h-3 w-3" />
           )}
           <span>Sürükle</span>
         </button>
@@ -4753,7 +4753,7 @@ function LiveRadarMapBase({
           aria-label="Haritayı yakınlaştır"
           className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-obsidian-950/90 text-ink-primary hover:bg-obsidian-800 disabled:opacity-40 transition-colors"
         >
-          <Plus className="h-3.5 w-3.5" />
+          <Plus aria-hidden="true" className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
@@ -4767,7 +4767,7 @@ function LiveRadarMapBase({
           aria-label="Haritayı uzaklaştır"
           className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-obsidian-950/90 text-ink-primary hover:bg-obsidian-800 disabled:opacity-40 transition-colors"
         >
-          <Minus className="h-3.5 w-3.5" />
+          <Minus aria-hidden="true" className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
@@ -4781,7 +4781,7 @@ function LiveRadarMapBase({
           title="Seçili konuma odaklan"
           className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-obsidian-950/90 text-ink-secondary hover:text-ink-primary hover:bg-obsidian-800 transition-colors"
         >
-          <Crosshair className="h-3.5 w-3.5" />
+          <Crosshair aria-hidden="true" className="h-3.5 w-3.5" />
         </button>
       </div>
 
@@ -4811,9 +4811,9 @@ function LiveRadarMapBase({
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-ink-primary text-obsidian-950 hover:bg-white disabled:opacity-40 transition-colors"
             >
               {playing && !prefersReducedMotion ? (
-                <Pause className="h-3.5 w-3.5" />
+                <Pause aria-hidden="true" className="h-3.5 w-3.5" />
               ) : (
-                <Play className="h-3.5 w-3.5" />
+                <Play aria-hidden="true" className="h-3.5 w-3.5" />
               )}
             </button>
 
@@ -4844,7 +4844,7 @@ function LiveRadarMapBase({
           </div>
         ) : (
           <div className="flex flex-1 items-center gap-2 rounded-xl border border-white/10 bg-obsidian-950/85 px-3 py-1.5 font-mono text-[11px] text-ink-secondary">
-            <Wind className="h-3.5 w-3.5 text-signal-sky" />
+            <Wind aria-hidden="true" className="h-3.5 w-3.5 text-signal-sky" />
             <span>10m Rüzgar Akış Alanı · Open-Meteo</span>
           </div>
         )}

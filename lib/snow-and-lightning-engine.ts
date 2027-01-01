@@ -819,11 +819,8 @@ export function computeDynamicSnowLiquidRatio(
   ) {
     return { slr: 0, dgzBoostActive: false, snowQualityTr: "Yok" };
   }
-  if (
-    input.precipPhase !== "snow" &&
-    input.precipPhase !== "sleet" &&
-    input.surfaceWetBulbC > 2.0
-  ) {
+  // Kar kalitesi yalnızca kar/sulu kar fazında anlamlıdır; yağmur bandında kar üretilmez.
+  if (input.precipPhase !== "snow" && input.precipPhase !== "sleet") {
     return {
       slr: 0,
       dgzBoostActive: false,

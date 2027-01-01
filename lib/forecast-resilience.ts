@@ -1678,8 +1678,13 @@ export function reanchorMultiModelBundleToNow(
   ) as Record<CoreModelKey, number>;
 
   const precip360h = Object.fromEntries(
-    CORE_MODEL_KEYS.map((k) => [k, sumSlice(precip, k)])
-  ) as Record<CoreModelKey, number>;
+    CORE_MODEL_KEYS.map((k) => [
+      k,
+      precip.slice(168).some((pt) => pt[k] !== null && pt[k] !== undefined)
+        ? sumSlice(precip, k)
+        : null
+    ])
+  ) as Record<CoreModelKey, number | null>;
 
   const min850hPa = Object.fromEntries(
     CORE_MODEL_KEYS.map((k) => [k, minSlice(temp850, k)])

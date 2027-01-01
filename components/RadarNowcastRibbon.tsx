@@ -495,7 +495,7 @@ function RadarNowcastRibbonBase({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <span className="inline-flex items-center gap-1.5 font-display text-xs sm:text-sm font-semibold tracking-tight text-ink-primary">
-            <Radar className="h-3.5 w-3.5 shrink-0 text-signal-sky" />
+            <Radar aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-signal-sky" />
             <span>15 Dakikalık Yağış Takibi</span>
           </span>
 
@@ -507,11 +507,11 @@ function RadarNowcastRibbonBase({
               )}`}
             >
               {model.dominantPhase === "snow" ? (
-                <Snowflake className="h-3 w-3 shrink-0 text-sky-200" />
+                <Snowflake aria-hidden="true" className="h-3 w-3 shrink-0 text-sky-200" />
               ) : model.peakIntensity.isConvective ? (
-                <Zap className="h-3 w-3 shrink-0 text-amber-300" />
+                <Zap aria-hidden="true" className="h-3 w-3 shrink-0 text-amber-300" />
               ) : (
-                <CloudRain className="h-3 w-3 shrink-0 text-sky-300" />
+                <CloudRain aria-hidden="true" className="h-3 w-3 shrink-0 text-sky-300" />
               )}
               <span>{model.peakIntensityBadgeTr}</span>
             </span>
@@ -519,7 +519,7 @@ function RadarNowcastRibbonBase({
 
           {hasOnset && (
             <span className="inline-flex items-center gap-1 rounded-md border border-sky-400/35 bg-sky-400/12 px-2 py-0.5 font-mono text-[11px] font-medium text-sky-100 tabular">
-              <CloudRain className="h-3 w-3 shrink-0 text-sky-300" />
+              <CloudRain aria-hidden="true" className="h-3 w-3 shrink-0 text-sky-300" />
               <span>
                 Yağış Başlangıcı: ~{Math.round(engineMeta!.nextRainOnsetMin!)} dk
               </span>
@@ -528,7 +528,7 @@ function RadarNowcastRibbonBase({
 
           {hasCessation && hasActiveWindowPrecip && (
             <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/35 bg-emerald-400/12 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-100 tabular">
-              <Clock className="h-3 w-3 shrink-0 text-emerald-300" />
+              <Clock aria-hidden="true" className="h-3 w-3 shrink-0 text-emerald-300" />
               <span>
                 Yağış Bitişi: ~{Math.round(engineMeta!.rainCessationMin!)} dk
               </span>
@@ -537,7 +537,7 @@ function RadarNowcastRibbonBase({
 
           {isVirgaAloft && (
             <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-400/14 px-2 py-0.5 font-mono text-[11px] font-medium text-amber-100">
-              <CloudOff className="h-3 w-3 shrink-0 text-signal-amber" />
+              <CloudOff aria-hidden="true" className="h-3 w-3 shrink-0 text-signal-amber" />
               <span>Yüksekte Yağış · Yere Ulaşmıyor</span>
             </span>
           )}

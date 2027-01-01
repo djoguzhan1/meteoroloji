@@ -667,7 +667,7 @@ export default function CitySearch({
             aria-label="Temizle"
             className="text-ink-muted hover:text-ink-primary"
           >
-            <X className="h-3.5 w-3.5" />
+            <X aria-hidden="true" className="h-3.5 w-3.5" />
           </button>
         )}
         <button
@@ -684,7 +684,7 @@ export default function CitySearch({
           aria-label="Konumumu kullan"
           className="atmos-btn flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/[0.04] text-ink-secondary hover:text-ink-primary disabled:opacity-50"
         >
-          <LocateFixed className={`h-3.5 w-3.5 ${gpsLoading ? "animate-spin" : ""}`} />
+          <LocateFixed aria-hidden="true" className={`h-3.5 w-3.5 ${gpsLoading ? "animate-spin" : ""}`} />
         </button>
       </div>
 

@@ -1285,7 +1285,7 @@ function ModelComparisonChartBase({
               <span
                 className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium ${tierBadge.className}`}
               >
-                <ShieldCheck className="h-3 w-3" />
+                <ShieldCheck aria-hidden="true" className="h-3 w-3" />
                 <span>
                   {calibrationTierLabelTr(tierBadge.code)} · {tierBadge.detail}
                 </span>
@@ -1293,13 +1293,13 @@ function ModelComparisonChartBase({
             )}
             {targetElevationM !== undefined && Number.isFinite(targetElevationM) && (
               <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-obsidian-950/70 px-2 py-0.5 font-mono text-[11px] text-ink-secondary tabular">
-                <Mountain className="h-3 w-3 text-signal-sky" />
+                <Mountain aria-hidden="true" className="h-3 w-3 text-signal-sky" />
                 <span>Hedef {formatElevation(targetElevationM, unit)}</span>
               </span>
             )}
             {showArchiveBadge && activeModels && (
               <span className="inline-flex items-center gap-1.5 rounded-lg border border-signal-amber/35 bg-signal-amber/12 px-2.5 py-0.5 font-mono text-[11px] text-amber-200 tabular">
-                <Clock className="h-3 w-3 text-signal-amber" />
+                <Clock aria-hidden="true" className="h-3 w-3 text-signal-amber" />
                 <span>
                   Arşiv · {formatFreshnessAgeTr(activeModels.fetchedAt)} (
                   {formatClockTr(activeModels.fetchedAt, location.timezone)})
@@ -1320,7 +1320,7 @@ function ModelComparisonChartBase({
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
               {safeEngineMeta?.activeRegimeLabel && (
                 <span className="inline-flex items-center gap-1 rounded-md border border-signal-sky/25 bg-signal-sky/10 px-2 py-0.5 font-mono text-[10px] text-sky-200">
-                  <Compass className="h-2.5 w-2.5 text-signal-sky" />
+                  <Compass aria-hidden="true" className="h-2.5 w-2.5 text-signal-sky" />
                   <span>{safeEngineMeta.activeRegimeLabel}</span>
                 </span>
               )}
@@ -1347,7 +1347,7 @@ function ModelComparisonChartBase({
             aria-label="8-Model serisini yenile"
             className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/10 bg-obsidian-950/75 text-ink-secondary hover:text-ink-primary disabled:opacity-50"
           >
-            <RefreshCw
+            <RefreshCw aria-hidden="true"
               className={`h-3.5 w-3.5 ${loading || revalidating ? "animate-spin" : ""}`}
             />
           </button>
@@ -1408,7 +1408,7 @@ function ModelComparisonChartBase({
             onClick={() => void loadModels({ forceNoStore: true })}
             className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-white/15 px-3 py-1.5 hover:bg-white/10"
           >
-            <RefreshCw className="h-3.5 w-3.5" /> Tekrar Dene
+            <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" /> Tekrar Dene
           </button>
         </div>
       )}

@@ -204,8 +204,9 @@ describe("Kabuk, Rota-Yalıtımlı Zaman, Kanonik URL/Çerez, Proxy ve Akustik D
       expect(directParsed).not.toBeNull();
       expect(directParsed!.id).toBe(sample.id);
       expect(directParsed!.name).toBe(sample.name);
-      expect(directParsed!.lat).toBeCloseTo(sample.lat, 4);
-      expect(directParsed!.lon).toBeCloseTo(sample.lon, 4);
+      // Çerez 3 ondalık saklar (≈111 m gizlilik hassasiyeti); tolerans buna göre.
+      expect(directParsed!.lat).toBeCloseTo(sample.lat, 3);
+      expect(directParsed!.lon).toBeCloseTo(sample.lon, 3);
       expect(directParsed!.elevation).toBe(sample.elevation);
       expect(directParsed!.countryCode).toBe(sample.countryCode);
       expect(directParsed!.timezone).toBe(sample.timezone);
