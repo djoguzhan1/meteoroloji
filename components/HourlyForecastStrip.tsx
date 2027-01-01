@@ -1218,9 +1218,9 @@ function HourlyForecastStripBase({
             }`}
           >
             {playing ? (
-              <Pause className="h-3.5 w-3.5 text-[var(--atmos-accent)]" />
+              <Pause aria-hidden="true" className="h-3.5 w-3.5 text-[var(--atmos-accent)]" />
             ) : (
-              <Play className="h-3.5 w-3.5 text-[var(--atmos-accent)]" />
+              <Play aria-hidden="true" className="h-3.5 w-3.5 text-[var(--atmos-accent)]" />
             )}
             <span>{playing ? "Duraklat" : "Oynat"}</span>
           </button>
@@ -1230,9 +1230,9 @@ function HourlyForecastStripBase({
             <button
               type="button"
               onClick={handleResetToNow}
-              className="atmos-btn inline-flex items-center gap-1.5 rounded-xl border border-[var(--atmos-accent)]/35 bg-[var(--atmos-accent)]/12 px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:bg-[var(--atmos-accent)]/20"
+              className="atmos-btn inline-flex items-center gap-1.5 rounded-xl border border-[var(--atmos-accent)]/35 bg-[var(--atmos-accent)]/[0.12] px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:bg-[var(--atmos-accent)]/20"
             >
-              <RotateCcw className="h-3.5 w-3.5 text-[var(--atmos-accent)]" />
+              <RotateCcw aria-hidden="true" className="h-3.5 w-3.5 text-[var(--atmos-accent)]" />
               <span>Şimdi&apos;ye dön</span>
             </button>
           )}
@@ -1246,7 +1246,7 @@ function HourlyForecastStripBase({
               aria-label="Önceki saatlere kaydır"
               className="atmos-btn flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-ink-secondary hover:text-ink-primary disabled:opacity-35 disabled:pointer-events-none"
             >
-              <ChevronLeft className="h-4 w-4" />
+              <ChevronLeft aria-hidden="true" className="h-4 w-4" />
             </button>
             <button
               type="button"
@@ -1255,7 +1255,7 @@ function HourlyForecastStripBase({
               aria-label="Sonraki saatlere kaydır"
               className="atmos-btn flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-ink-secondary hover:text-ink-primary disabled:opacity-35 disabled:pointer-events-none"
             >
-              <ChevronRight className="h-4 w-4" />
+              <ChevronRight aria-hidden="true" className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -1443,7 +1443,7 @@ function HourlyForecastStripBase({
                       <span
                         className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold leading-none tracking-tight ${
                           idx === 0
-                            ? "bg-[var(--atmos-accent)]/18 text-[var(--atmos-accent)]"
+                            ? "bg-[var(--atmos-accent)]/[0.18] text-[var(--atmos-accent)]"
                             : "bg-white/[0.08] text-ink-primary"
                         }`}
                       >
@@ -1460,9 +1460,9 @@ function HourlyForecastStripBase({
                         className="inline-flex items-center gap-0.5 font-mono text-[10px] leading-none text-amber-200/90"
                       >
                         {solarMarker.kind === "sunrise" ? (
-                          <Sunrise className="h-3 w-3 shrink-0 text-amber-300" />
+                          <Sunrise aria-hidden="true" className="h-3 w-3 shrink-0 text-amber-300" />
                         ) : (
-                          <Sunset className="h-3 w-3 shrink-0 text-orange-300" />
+                          <Sunset aria-hidden="true" className="h-3 w-3 shrink-0 text-orange-300" />
                         )}
                         <span>{solarMarker.timeLabel}</span>
                       </span>
@@ -1541,9 +1541,9 @@ function HourlyForecastStripBase({
                     ) : popRounded >= 20 ? (
                       <span className="inline-flex items-center gap-0.5 font-mono text-[11px] font-medium text-sky-300/85">
                         {sem.potentialPhase === "snow" ? (
-                          <Snowflake className="h-2.5 w-2.5 shrink-0 text-sky-200/80" />
+                          <Snowflake aria-hidden="true" className="h-2.5 w-2.5 shrink-0 text-sky-200/80" />
                         ) : (
-                          <Droplets className="h-2.5 w-2.5 shrink-0 text-sky-300/80" />
+                          <Droplets aria-hidden="true" className="h-2.5 w-2.5 shrink-0 text-sky-300/80" />
                         )}
                         <span>%{popRounded}</span>
                       </span>
@@ -1612,7 +1612,7 @@ function HourlyForecastStripBase({
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-ink-secondary">
           <span className="inline-flex items-center gap-1">
-            <Thermometer className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
+            <Thermometer aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
             <span>
               Hissedilen{" "}
               <strong className="font-mono text-ink-primary">
@@ -1624,7 +1624,7 @@ function HourlyForecastStripBase({
           </span>
 
           <span className="inline-flex items-center gap-1">
-            <Droplets className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
+            <Droplets aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
             <span>
               Nem{" "}
               <strong className="font-mono text-ink-primary">
@@ -1635,15 +1635,15 @@ function HourlyForecastStripBase({
 
           <span className="inline-flex items-center gap-1">
             {activeSem.iconPhase === "snow" ? (
-              <Snowflake className="h-3.5 w-3.5 shrink-0 text-sky-200" />
+              <Snowflake aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sky-200" />
             ) : (
-              <Droplets className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+              <Droplets aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sky-300" />
             )}
             <strong className="font-mono text-ink-primary">{activePrecipSummary}</strong>
           </span>
 
           <span className="inline-flex items-center gap-1">
-            <Wind className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
+            <Wind aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
             <span className="font-mono text-ink-primary">
               {windDirectionToCompass(activePt.windDirection)}{" "}
               {formatWindSpeed(activePt.windSpeed, unit)} · Hamle{" "}
@@ -1653,7 +1653,7 @@ function HourlyForecastStripBase({
 
           {activeGroundSnowActive && (
             <span className="inline-flex items-center gap-1 rounded-md border border-sky-300/30 bg-sky-400/12 px-2 py-0.5 font-mono text-[11px] text-sky-100">
-              <Snowflake className="h-3 w-3 shrink-0 text-sky-200" />
+              <Snowflake aria-hidden="true" className="h-3 w-3 shrink-0 text-sky-200" />
               <span>
                 Kar Tutma {formatSnowDepth(activeSplit.groundSnowCm, unit, { per: "hour" })}
               </span>
@@ -1662,7 +1662,7 @@ function HourlyForecastStripBase({
 
           {showActiveLightningBadge && (
             <span className="inline-flex items-center gap-1 rounded-md border border-signal-amber/35 bg-signal-amber/12 px-2 py-0.5 font-mono text-[11px] text-amber-100">
-              <Zap className="h-3 w-3 shrink-0 text-signal-amber" />
+              <Zap aria-hidden="true" className="h-3 w-3 shrink-0 text-signal-amber" />
               <span>Şimşek Riski %{activeLightningRiskPct}</span>
             </span>
           )}

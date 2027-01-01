@@ -932,7 +932,7 @@ export default function CapeLabView({
             <span
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-0.5 font-mono text-xs font-medium ${tierBadge.className}`}
             >
-              <ShieldCheck className="h-3.5 w-3.5" />
+              <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />
               <span>
                 {calibrationTierLabelTr(tierBadge.code)} · {tierBadge.detail}
               </span>
@@ -940,13 +940,13 @@ export default function CapeLabView({
           )}
           {targetElevationM !== undefined && Number.isFinite(targetElevationM) && (
             <span className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-obsidian-950/75 px-2.5 py-0.5 font-mono text-xs text-ink-secondary tabular">
-              <Mountain className="h-3.5 w-3.5 text-signal-sky" />
+              <Mountain aria-hidden="true" className="h-3.5 w-3.5 text-signal-sky" />
               <span>Hedef Rakım: {formatElevation(targetElevationM, unit)}</span>
             </span>
           )}
           {waterTelemetry && (
             <span className="inline-flex items-center gap-1 rounded-lg border border-signal-sky/30 bg-signal-sky/10 px-2.5 py-0.5 font-mono text-xs text-sky-200 tabular">
-              <Droplets className="h-3.5 w-3.5 text-signal-sky" />
+              <Droplets aria-hidden="true" className="h-3.5 w-3.5 text-signal-sky" />
               <span>
                 {waterTelemetry.label}:{" "}
                 {formatTemperature(waterTelemetry.tempC, unit, {
@@ -980,7 +980,7 @@ export default function CapeLabView({
                 resolvedProvinceCode
               ) && (
                 <span className="inline-flex items-center gap-1 rounded-md border border-signal-sky/30 bg-signal-sky/10 px-2 py-0.5 font-mono text-[11px] text-sky-200">
-                  <Compass className="h-3 w-3 text-signal-sky" />
+                  <Compass aria-hidden="true" className="h-3 w-3 text-signal-sky" />
                   <span>Rejim: {bundle.hybrid.engineMeta.activeRegimeLabel}</span>
                 </span>
               )}
@@ -1001,7 +1001,7 @@ export default function CapeLabView({
             className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-signal-sky/35 bg-signal-sky/10 px-3.5 py-2 font-mono text-xs text-sky-100"
           >
             <div className="flex flex-wrap items-center gap-2">
-              <Radio className="h-3.5 w-3.5 shrink-0 text-signal-sky" />
+              <Radio aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-signal-sky" />
               <span>
                 Radar Kütle Bağlantısı · {radarBannerLocationLabel} ·{" "}
                 {radarBannerHourLabel}
@@ -1015,7 +1015,7 @@ export default function CapeLabView({
               href={backToRadarHref}
               className="inline-flex items-center gap-1.5 rounded-lg border border-signal-sky/40 bg-obsidian-950/75 px-2.5 py-1 text-[11px] font-medium text-sky-200 transition-colors hover:border-signal-sky/70 hover:text-white"
             >
-              <ArrowLeft className="h-3 w-3" />
+              <ArrowLeft aria-hidden="true" className="h-3 w-3" />
               <span>Radara Dön (/world)</span>
             </Link>
           </div>
@@ -1047,7 +1047,7 @@ export default function CapeLabView({
             onClick={() => void refreshWeather()}
             className="inline-flex items-center gap-2 rounded-xl bg-ink-primary px-4 py-2 text-xs font-medium text-obsidian-950 hover:bg-white"
           >
-            <RefreshCw className="h-3.5 w-3.5" /> Tekrar Dene
+            <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" /> Tekrar Dene
           </button>
         </div>
       ) : (
@@ -1056,7 +1056,7 @@ export default function CapeLabView({
           <div className="surface-panel p-4 sm:p-5 space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
-                <Clock className="h-4 w-4 text-signal-sky" />
+                <Clock aria-hidden="true" className="h-4 w-4 text-signal-sky" />
                 <span className="font-display text-sm font-semibold text-ink-primary">
                   {availableSoundingHours} Saatlik Gerçek Radyosonda Profili (
                   {formatPressure(analysis.surfacePressureHpa, unit)} →{" "}
@@ -1476,7 +1476,7 @@ export default function CapeLabView({
               className="flex w-full items-center justify-between gap-2 text-left"
             >
               <span className="flex items-center gap-2 font-display text-sm font-semibold text-ink-primary">
-                <Layers className="h-4 w-4 text-signal-sky" />
+                <Layers aria-hidden="true" className="h-4 w-4 text-signal-sky" />
                 {analysis.levels.length} Seviyeli Dikey Radyosonda Tablosu (
                 {formatPressure(analysis.surfacePressureHpa, unit)} →{" "}
                 {formatPressure(300, unit)})
@@ -1484,9 +1484,9 @@ export default function CapeLabView({
               <span className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[11px] text-ink-secondary">
                 <span>{showRawTable ? "Gizle" : "Göster"}</span>
                 {showRawTable ? (
-                  <ChevronUp className="h-3.5 w-3.5" />
+                  <ChevronUp aria-hidden="true" className="h-3.5 w-3.5" />
                 ) : (
-                  <ChevronDown className="h-3.5 w-3.5" />
+                  <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
                 )}
               </span>
             </button>

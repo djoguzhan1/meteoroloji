@@ -784,7 +784,7 @@ function ExtendedDailyForecastPanelBase({
             </span>
             {locMeta.fullLabel && (
               <span className="inline-flex items-center gap-1 rounded-md border border-sky-400/25 bg-sky-400/10 px-2 py-0.5 font-mono text-[10px] text-sky-200 tabular">
-                <MapPin className="h-2.5 w-2.5 text-sky-300" />
+                <MapPin aria-hidden="true" className="h-2.5 w-2.5 text-sky-300" />
                 <span>{locMeta.fullLabel}</span>
               </span>
             )}
@@ -1000,7 +1000,7 @@ function ExtendedDailyForecastPanelBase({
                 {dIdx === 7 && (
                   <div className="my-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-signal-sky/25 bg-signal-sky/[0.07] px-3 py-2 font-mono text-[11px] text-sky-200">
                     <span className="flex items-center gap-1.5 font-medium">
-                      <Layers className="h-3.5 w-3.5 text-signal-sky" />
+                      <Layers aria-hidden="true" className="h-3.5 w-3.5 text-signal-sky" />
                       <span>
                         8–15. Gün · Orta Vadeli Tahmin
                         {locMeta.fullLabel ? ` · ${locMeta.fullLabel}` : ""}
@@ -1035,7 +1035,7 @@ function ExtendedDailyForecastPanelBase({
                           title="İki ayrı hava senaryosu olasılığı bulunuyor"
                           className="shrink-0 text-signal-amber"
                         >
-                          <GitBranch className="h-3 w-3" />
+                          <GitBranch aria-hidden="true" className="h-3 w-3" />
                         </span>
                       )}
                     </div>
@@ -1111,12 +1111,12 @@ function ExtendedDailyForecastPanelBase({
                         )}`}
                       >
                         {isSnowDominantDay ? (
-                          <Snowflake className="h-2.5 w-2.5 shrink-0 text-sky-200" />
+                          <Snowflake aria-hidden="true" className="h-2.5 w-2.5 shrink-0 text-sky-200" />
                         ) : dailyIntensity.isConvective &&
                           (d.lightningProbMaxPct ?? 0) >= 35 ? (
-                          <Zap className="h-2.5 w-2.5 shrink-0 text-amber-300" />
+                          <Zap aria-hidden="true" className="h-2.5 w-2.5 shrink-0 text-amber-300" />
                         ) : (
-                          <CloudRain className="h-2.5 w-2.5 shrink-0 text-sky-300" />
+                          <CloudRain aria-hidden="true" className="h-2.5 w-2.5 shrink-0 text-sky-300" />
                         )}
                         <span className="truncate xl:hidden">
                           {rowCompactBadgeLabelTr} · {rowTotalAmountStr}
@@ -1145,9 +1145,9 @@ function ExtendedDailyForecastPanelBase({
                       </span>
                     )}
                     {isExpanded ? (
-                      <ChevronUp className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                      <ChevronUp aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                     ) : (
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                      <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                     )}
                   </div>
                 </button>
@@ -1168,7 +1168,7 @@ function ExtendedDailyForecastPanelBase({
                               : "border-signal-emerald/35 bg-signal-emerald/12 text-signal-emerald"
                           }`}
                         >
-                          <ShieldCheck className="mr-1 inline h-3 w-3" />
+                          <ShieldCheck aria-hidden="true" className="mr-1 inline h-3 w-3" />
                           {isMidRangeTier ? "Orta Vadeli Tahmin" : "Yüksek Güvenilirlik"} · Güven %
                           {d.confidencePct ?? (isMidRangeTier ? 64 : 90)}
                         </span>
@@ -1185,9 +1185,9 @@ function ExtendedDailyForecastPanelBase({
                       >
                         <span className="inline-flex items-center gap-1.5 font-semibold">
                           {isSnowDominantDay ? (
-                            <Snowflake className="h-3.5 w-3.5 shrink-0 text-sky-200" />
+                            <Snowflake aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sky-200" />
                           ) : (
-                            <CloudRain className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                            <CloudRain aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sky-300" />
                           )}
                           <span>
                             {dailyIntensity.fullLabelTr}
@@ -1242,7 +1242,7 @@ function ExtendedDailyForecastPanelBase({
                           d.precipP90 > snowDiag.precipSweMm
                             ? ` (Üst sınır ${formatPrecip(d.precipP90, unit)})`
                             : ""}{" "}
-                          · <Wind className="inline h-3 w-3 text-signal-sky" />{" "}
+                          · <Wind aria-hidden="true" className="inline h-3 w-3 text-signal-sky" />{" "}
                           {d.dominantWindCompass ? `${d.dominantWindCompass} ` : ""}
                           {formatWindSpeed(d.windSpeedMax, unit)}
                         </p>
@@ -1309,7 +1309,7 @@ function ExtendedDailyForecastPanelBase({
                     {d.bimodalSplit && (
                       <div className="flex items-center justify-between gap-2 rounded-lg border border-signal-amber/35 bg-signal-amber/10 px-3 py-2 font-mono text-[11px] text-amber-100">
                         <span className="flex items-center gap-1.5">
-                          <GitBranch className="h-3.5 w-3.5 shrink-0 text-signal-amber" />
+                          <GitBranch aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-signal-amber" />
                           <span>
                             İki Olası Hava Senaryosu: Baskın görünüm %{d.bimodalSplit.winningWeightPct} (
                             {formatTemperature(
@@ -1345,7 +1345,7 @@ function ExtendedDailyForecastPanelBase({
                           className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1 font-mono text-[11px] text-ink-primary hover:bg-white/[0.12]"
                         >
                           <span>Saatlik Tahminde İncele</span>
-                          <ArrowUpRight className="h-3 w-3" />
+                          <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
                         </button>
                       </div>
                     )}
@@ -1368,7 +1368,7 @@ function ExtendedDailyForecastPanelBase({
                 }}
                 className="atmos-btn inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.05] px-3 py-1.5 font-mono text-[11px] font-medium text-ink-primary hover:bg-white/[0.1]"
               >
-                <Sparkles className="h-3 w-3 text-[var(--atmos-accent)]" />
+                <Sparkles aria-hidden="true" className="h-3 w-3 text-[var(--atmos-accent)]" />
                 <span>15 Güne Genişlet →</span>
               </button>
             </div>
@@ -1430,7 +1430,7 @@ function ExtendedDailyForecastPanelBase({
                       : "text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
-                  <Snowflake className="h-3 w-3 text-sky-300" />
+                  <Snowflake aria-hidden="true" className="h-3 w-3 text-sky-300" />
                   <span>❄ Kar & Sınır Koridoru</span>
                 </button>
               </div>
@@ -1438,7 +1438,7 @@ function ExtendedDailyForecastPanelBase({
 
             {subView === "snow" && (
               <p className="rounded-xl border border-sky-400/20 bg-sky-400/[0.06] px-3.5 py-2.5 font-mono text-[11px] leading-relaxed text-sky-100">
-                <Sparkles className="mr-1.5 inline h-3.5 w-3.5 text-sky-300" />
+                <Sparkles aria-hidden="true" className="mr-1.5 inline h-3.5 w-3.5 text-sky-300" />
                 {locMeta.fullLabel ? `${locMeta.fullLabel} · ` : ""}16–30. Gün Kar & Sınır
                 Koridoru: Soğuk hava dalgası olasılıkları ile yağış eğilimi birleştirilerek her
                 tarih için beklenen havada/zeminde kar aralığı ve tahmini kar sınırı hesaplanır.
@@ -1587,7 +1587,7 @@ function ExtendedDailyForecastPanelBase({
                                 : "bg-white/[0.05] text-ink-muted"
                           }`}
                         >
-                          <Snowflake className="h-2.5 w-2.5 text-sky-300" />
+                          <Snowflake aria-hidden="true" className="h-2.5 w-2.5 text-sky-300" />
                           <span>
                             ❄ %{snowProb}
                             {showSubSnowLine
@@ -1668,7 +1668,7 @@ function ExtendedDailyForecastPanelBase({
                           </strong>
                         </span>
                         <span className="inline-flex items-center gap-1">
-                          <Mountain className="h-3 w-3 text-sky-300" />
+                          <Mountain aria-hidden="true" className="h-3 w-3 text-sky-300" />
                           <span>
                             Kar Sınırı:{" "}
                             <strong className="text-sky-200">

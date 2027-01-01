@@ -1788,8 +1788,8 @@ export default function CumulusIntro3D({
         >
           <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tracking-[0.12em] text-slate-200/90 drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]">
             {cityName && (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/18 bg-[#050912]/68 px-2.5 py-1 text-[11px] font-medium tracking-wider text-white">
-                <MapPin className="h-3 w-3 text-sky-300" />
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/18 bg-[#050912]/[0.68] px-2.5 py-1 text-[11px] font-medium tracking-wider text-white">
+                <MapPin aria-hidden="true" className="h-3 w-3 text-sky-300" />
                 <span>{cityName}</span>
                 {provinceBadge && (
                   <span className="rounded bg-sky-400/20 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200">
@@ -1837,9 +1837,9 @@ export default function CumulusIntro3D({
             className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/15 bg-[#050912]/65 px-3.5 py-1.5 font-mono text-[11px] text-slate-100 transition-colors hover:border-white/35 hover:bg-[#050912]/85"
           >
             {sfxEnabled ? (
-              <Volume2 className="h-3.5 w-3.5 text-slate-100" />
+              <Volume2 aria-hidden="true" className="h-3.5 w-3.5 text-slate-100" />
             ) : (
-              <VolumeX className="h-3.5 w-3.5 text-slate-400" />
+              <VolumeX aria-hidden="true" className="h-3.5 w-3.5 text-slate-400" />
             )}
             <span>
               {!sfxEnabled
@@ -1872,17 +1872,17 @@ export default function CumulusIntro3D({
           {(formattedCapeText || cloudBaseText || freezingLevelText) && (
             <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 font-mono text-[10px] tracking-wider text-slate-100/90">
               {formattedCapeText && (
-                <span className="rounded-full border border-white/15 bg-[#050912]/62 px-2.5 py-1 backdrop-blur-md">
+                <span className="rounded-full border border-white/15 bg-[#050912]/[0.62] px-2.5 py-1 backdrop-blur-md">
                   CAPE <strong className="text-amber-200">{formattedCapeText}</strong>
                 </span>
               )}
               {cloudBaseText && (
-                <span className="rounded-full border border-white/15 bg-[#050912]/62 px-2.5 py-1 backdrop-blur-md">
+                <span className="rounded-full border border-white/15 bg-[#050912]/[0.62] px-2.5 py-1 backdrop-blur-md">
                   Bulut Tabanı <strong className="text-sky-200">{cloudBaseText}</strong>
                 </span>
               )}
               {freezingLevelText && (
-                <span className="rounded-full border border-white/15 bg-[#050912]/62 px-2.5 py-1 backdrop-blur-md">
+                <span className="rounded-full border border-white/15 bg-[#050912]/[0.62] px-2.5 py-1 backdrop-blur-md">
                   {freezingLevelLabel}{" "}
                   <strong className="text-cyan-200">{freezingLevelText}</strong>
                 </span>
@@ -1894,10 +1894,10 @@ export default function CumulusIntro3D({
             <button
               type="button"
               onClick={triggerDive}
-              className="group relative flex items-center gap-3 overflow-hidden rounded-full border border-white/35 bg-[#070d19]/72 px-8 py-3.5 text-xs font-semibold tracking-[0.22em] text-white shadow-[0_18px_50px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.28)] backdrop-blur-xl transition-all duration-300 hover:scale-[1.03] hover:border-white/70 hover:bg-[#0b1324]/86 active:scale-[0.98]"
+              className="group relative flex items-center gap-3 overflow-hidden rounded-full border border-white/35 bg-[#070d19]/[0.72] px-8 py-3.5 text-xs font-semibold tracking-[0.22em] text-white shadow-[0_18px_50px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.28)] backdrop-blur-xl transition-all duration-300 hover:scale-[1.03] hover:border-white/70 hover:bg-[#0b1324]/[0.86] active:scale-[0.98]"
             >
               <span className="pointer-events-none absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/20 to-transparent transition-transform duration-700 group-hover:translate-x-full" />
-              <Play className="h-3.5 w-3.5 fill-white transition-transform duration-200 group-hover:translate-x-0.5" />
+              <Play aria-hidden="true" className="h-3.5 w-3.5 fill-white transition-transform duration-200 group-hover:translate-x-0.5" />
               <span>SAVAŞA BAŞLA</span>
             </button>
 
@@ -1928,7 +1928,7 @@ export default function CumulusIntro3D({
               title="Sahne kilidini kaldır ve seçili şehrin otomatik cephesine dön"
               className="flex items-center gap-1 rounded-full border border-emerald-300/40 bg-emerald-500/18 px-3 py-1.5 font-mono text-[11px] font-medium text-emerald-100 transition-colors hover:border-emerald-300/70 hover:bg-emerald-500/28"
             >
-              <Sparkles className="h-3 w-3 text-emerald-300" />
+              <Sparkles aria-hidden="true" className="h-3 w-3 text-emerald-300" />
               <span>Oto Sahne</span>
             </button>
           )}
@@ -1944,7 +1944,7 @@ export default function CumulusIntro3D({
                 className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
                   active
                     ? "border-white/55 bg-white/16 text-white shadow-[0_6px_24px_rgba(0,0,0,0.55)]"
-                    : "border-white/12 bg-[#050912]/58 text-slate-200/85 hover:border-white/32 hover:bg-[#050912]/82 hover:text-white"
+                    : "border-white/12 bg-[#050912]/[0.58] text-slate-200/85 hover:border-white/32 hover:bg-[#050912]/[0.82] hover:text-white"
                 }`}
               >
                 <span className="font-mono text-[10px] opacity-65">0{st.index}</span>
@@ -1975,7 +1975,7 @@ export default function CumulusIntro3D({
       {/* Supersonik Bulut Dalışı esnasında sade sinematik odak şeridi */}
       {diving && !fadeOut && (
         <div className="pointer-events-none absolute inset-x-0 bottom-8 flex flex-col items-center gap-2">
-          <div className="rounded-full border border-white/25 bg-[#050912]/72 px-5 py-1.5 font-mono text-[11px] font-medium tracking-[0.26em] text-slate-100">
+          <div className="rounded-full border border-white/25 bg-[#050912]/[0.72] px-5 py-1.5 font-mono text-[11px] font-medium tracking-[0.26em] text-slate-100">
             {divePhaseText}
           </div>
           <div className="font-mono text-[10px] tracking-[0.32em] text-slate-300/80">

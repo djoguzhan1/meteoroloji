@@ -544,7 +544,7 @@ describe("ATMOS v5 — FAZ 2: '/' Ana Ekran Karmaşa Temizliği ve Tek-Konum İz
     expect(dryHtml).toContain("-12.4°");
     expect(dryHtml).toContain("Anlık Durum");
     expect(dryHtml).toContain(">Rüzgar<");
-    expect(dryHtml).toContain(">Basınç<");
+    expect(dryHtml).toContain(">Basınç (deniz seviyesi)<");
     expect(dryHtml).toContain(">Yağış Durumu<");
     expect(dryHtml).toContain("Yağış Yok");
     expect(dryHtml).toContain("Don / Buzlanma Riski");

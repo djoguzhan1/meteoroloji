@@ -1978,7 +1978,7 @@ export default function DashboardView() {
             aria-label="Tüm istasyonları yenile"
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-obsidian-900/90 text-ink-secondary hover:text-ink-primary disabled:opacity-50 transition-colors"
           >
-            <RefreshCw className={`h-4 w-4 ${loadingMap ? "animate-spin" : ""}`} />
+            <RefreshCw aria-hidden="true" className={`h-4 w-4 ${loadingMap ? "animate-spin" : ""}`} />
           </button>
         </div>
       </div>
@@ -1989,7 +1989,7 @@ export default function DashboardView() {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <Radio className="h-4 w-4 text-signal-sky" />
+                <Radio aria-hidden="true" className="h-4 w-4 text-signal-sky" />
                 <h2 className="font-display text-base font-semibold text-ink-primary">
                   {activeProvinceOverview.panelTitle}
                 </h2>
@@ -1997,7 +1997,7 @@ export default function DashboardView() {
                   <span
                     className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium ${activeProvinceOverview.tierBadge.className}`}
                   >
-                    <ShieldCheck className="h-3 w-3" />
+                    <ShieldCheck aria-hidden="true" className="h-3 w-3" />
                     <span>
                       {calibrationTierLabelTr(activeProvinceOverview.tierBadge.code)} ·{" "}
                       {activeProvinceOverview.tierBadge.detail}
@@ -2007,7 +2007,7 @@ export default function DashboardView() {
                 {activeProvinceOverview.elevationM !== undefined &&
                   Number.isFinite(activeProvinceOverview.elevationM) && (
                     <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-obsidian-950/75 px-2 py-0.5 font-mono text-[11px] text-ink-secondary tabular">
-                      <Mountain className="h-3 w-3 text-signal-sky" />
+                      <Mountain aria-hidden="true" className="h-3 w-3 text-signal-sky" />
                       <span>
                         Hedef {formatElevation(activeProvinceOverview.elevationM, unit)}
                       </span>
@@ -2015,7 +2015,7 @@ export default function DashboardView() {
                   )}
                 {activeProvinceOverview.water && (
                   <span className="inline-flex items-center gap-1 rounded-md border border-signal-sky/30 bg-signal-sky/10 px-2 py-0.5 font-mono text-[11px] text-sky-200 tabular">
-                    <Droplets className="h-3 w-3 text-signal-sky" />
+                    <Droplets aria-hidden="true" className="h-3 w-3 text-signal-sky" />
                     <span>
                       {activeProvinceOverview.water.label}:{" "}
                       {formatTemperature(activeProvinceOverview.water.tempC, unit, {
@@ -2059,7 +2059,7 @@ export default function DashboardView() {
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 font-mono text-xs tabular">
             <div className="surface-tile px-3 py-2">
               <span className="flex items-center gap-1 font-sans text-[11px] text-ink-muted">
-                <Thermometer className="h-3 w-3 text-signal-sky" />
+                <Thermometer aria-hidden="true" className="h-3 w-3 text-signal-sky" />
                 <span>{activeProvinceOverview.temporalSummary.temporalView.telemetry.timeLabel}</span>
               </span>
               <p className="mt-0.5 font-semibold text-ink-primary">
@@ -2083,7 +2083,7 @@ export default function DashboardView() {
 
             <div className="surface-tile px-3 py-2">
               <span className="flex items-center gap-1 font-sans text-[11px] text-ink-muted">
-                <Droplets className="h-3 w-3 text-signal-sky" />
+                <Droplets aria-hidden="true" className="h-3 w-3 text-signal-sky" />
                 <span>Anlık Yağış</span>
               </span>
               <p className="mt-0.5 font-semibold text-ink-primary">
@@ -2096,7 +2096,7 @@ export default function DashboardView() {
 
             <div className="surface-tile px-3 py-2">
               <span className="flex items-center gap-1 font-sans text-[11px] text-ink-muted">
-                <Gauge className="h-3 w-3 text-signal-emerald" />
+                <Gauge aria-hidden="true" className="h-3 w-3 text-signal-emerald" />
                 <span>Yağış Olasılığı (PoP)</span>
               </span>
               <p className="mt-0.5 font-semibold text-signal-emerald">
@@ -2106,7 +2106,7 @@ export default function DashboardView() {
 
             <div className="surface-tile px-3 py-2">
               <span className="flex items-center gap-1 font-sans text-[11px] text-ink-muted">
-                <Snowflake className="h-3 w-3 text-sky-300" />
+                <Snowflake aria-hidden="true" className="h-3 w-3 text-sky-300" />
                 <span>Kar Sınırı</span>
               </span>
               <p className="mt-0.5 font-semibold text-sky-200">
@@ -2121,7 +2121,7 @@ export default function DashboardView() {
 
             <div className="surface-tile px-3 py-2">
               <span className="flex items-center gap-1 font-sans text-[11px] text-ink-muted">
-                <Mountain className="h-3 w-3 text-signal-amber" />
+                <Mountain aria-hidden="true" className="h-3 w-3 text-signal-amber" />
                 <span>
                   Donma Sınırı ({unit === "imperial" ? "32°F" : "0°C"})
                 </span>
@@ -2191,7 +2191,7 @@ export default function DashboardView() {
             <div className="flex flex-wrap items-center gap-1.5">
               {activeProvinceOverview.safeRegimeLabel && (
                 <span className="inline-flex items-center gap-1 rounded-md border border-signal-sky/25 bg-signal-sky/10 px-2 py-0.5 font-mono text-[11px] text-sky-200">
-                  <Compass className="h-3 w-3 text-signal-sky" />
+                  <Compass aria-hidden="true" className="h-3 w-3 text-signal-sky" />
                   <span>{activeProvinceOverview.safeRegimeLabel}</span>
                 </span>
               )}
@@ -2249,11 +2249,11 @@ export default function DashboardView() {
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-ink-muted">
                     <span className="inline-flex items-center gap-1">
-                      <Mountain className="h-2.5 w-2.5 text-signal-sky" />
+                      <Mountain aria-hidden="true" className="h-2.5 w-2.5 text-signal-sky" />
                       <span>{formatElevation(st.elevationM, unit)}</span>
                     </span>
                     <span className="inline-flex items-center gap-1">
-                      <MapPin className="h-2.5 w-2.5 text-signal-emerald" />
+                      <MapPin aria-hidden="true" className="h-2.5 w-2.5 text-signal-emerald" />
                       <span>{formatDistance(st.distanceKm, unit)}</span>
                     </span>
                     {st.qnhHpa !== null && (
@@ -2358,9 +2358,16 @@ export default function DashboardView() {
                           }`}
                         >
                           {row.precipBrier !== null &&
-                          row.precipBrier !== undefined
-                            ? row.precipBrier.toFixed(3)
-                            : "—"}
+                          row.precipBrier !== undefined ? (
+                            row.precipBrier.toFixed(3)
+                          ) : (
+                            <span
+                              className="text-[10px] text-ink-muted"
+                              title="Brier skoru için en az 10 doğrulanmış örnek gerekir"
+                            >
+                              yetersiz veri
+                            </span>
+                          )}
                         </td>
                         <td className="px-3 py-2 text-right text-ink-secondary">
                           %{row.weightsPct.temperature} / %
@@ -2380,7 +2387,7 @@ export default function DashboardView() {
       {activeTriggered.length > 0 && (
         <div className="rounded-2xl border border-signal-amber/40 bg-signal-amber/10 p-4 space-y-2">
           <p className="flex items-center gap-2 font-display text-sm font-semibold text-signal-amber">
-            <AlertTriangle className="h-4 w-4" />
+            <AlertTriangle aria-hidden="true" className="h-4 w-4" />
             Eşik Aşımı Tespit Edildi ({activeTriggered.length})
           </p>
           <div className="flex flex-wrap gap-2">
@@ -2496,7 +2503,7 @@ export default function DashboardView() {
                       aria-label={`${city.name} istasyonunu kaldır`}
                       className="rounded-lg border border-white/10 p-1.5 text-ink-muted hover:border-signal-rose/40 hover:text-signal-rose transition-colors"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 aria-hidden="true" className="h-4 w-4" />
                     </button>
                   )}
                 </div>
@@ -2509,7 +2516,7 @@ export default function DashboardView() {
                   onClick={() => void fetchCityList([city], true)}
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] py-2 text-xs font-medium text-ink-primary hover:bg-white/[0.08] disabled:opacity-50"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${isCityLoading ? "animate-spin" : ""}`} />
+                  <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${isCityLoading ? "animate-spin" : ""}`} />
                   <span>Tekrar Dene</span>
                 </button>
               </div>
@@ -2581,12 +2588,12 @@ export default function DashboardView() {
                       <span
                         className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${cardTierBadge.className}`}
                       >
-                        {cardTierBadge.code}
+                        {calibrationTierLabelTr(cardTierBadge.code)}
                       </span>
                     )}
                     {isStaleCard && (
                       <span className="inline-flex items-center gap-1 rounded-md border border-signal-amber/35 bg-signal-amber/12 px-1.5 py-0.5 font-mono text-[10px] text-amber-200 tabular">
-                        <Clock className="h-2.5 w-2.5 text-signal-amber" />
+                        <Clock aria-hidden="true" className="h-2.5 w-2.5 text-signal-amber" />
                         <span>Arşiv · {formatFreshnessAgeTr(b.fetchedAt)}</span>
                       </span>
                     )}
@@ -2600,11 +2607,11 @@ export default function DashboardView() {
                     {formatStationLocalClock(b.timezone, b.utcOffsetSeconds, clockNowMs)} ·{" "}
                     {formatPressure(tv.telemetry.pressure, unit)}{" "}
                     {tv.telemetry.pressureTrend.includes("yükseliyor") ? (
-                      <ArrowUpRight className="inline h-3 w-3 text-signal-emerald" />
+                      <ArrowUpRight aria-hidden="true" className="inline h-3 w-3 text-signal-emerald" />
                     ) : tv.telemetry.pressureTrend.includes("düşüyor") ? (
-                      <ArrowDownRight className="inline h-3 w-3 text-signal-amber" />
+                      <ArrowDownRight aria-hidden="true" className="inline h-3 w-3 text-signal-amber" />
                     ) : (
-                      <ArrowRight className="inline h-3 w-3 text-ink-muted" />
+                      <ArrowRight aria-hidden="true" className="inline h-3 w-3 text-ink-muted" />
                     )}
                   </p>
                 </div>
@@ -2618,7 +2625,7 @@ export default function DashboardView() {
                     title="İstasyonu yenile"
                     className="atmos-btn rounded-lg border border-white/[0.08] p-1.5 text-ink-muted hover:border-white/25 hover:text-ink-primary disabled:opacity-50"
                   >
-                    <RefreshCw className={`h-3.5 w-3.5 ${isCityLoading ? "animate-spin" : ""}`} />
+                    <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${isCityLoading ? "animate-spin" : ""}`} />
                   </button>
                   {isRemovableFavorite && (
                     <button
@@ -2630,7 +2637,7 @@ export default function DashboardView() {
                       aria-label={`${city.name} istasyonunu kaldır`}
                       className="atmos-btn rounded-lg border border-white/[0.08] p-1.5 text-ink-muted hover:border-signal-rose/40 hover:text-signal-rose"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
                     </button>
                   )}
                 </div>
@@ -2704,7 +2711,7 @@ export default function DashboardView() {
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px]">
                 <div className="surface-tile px-2 py-2">
                   <span className="flex items-center gap-1 text-ink-muted">
-                    <Wind className="h-3 w-3 text-signal-sky" /> Rüzgar
+                    <Wind aria-hidden="true" className="h-3 w-3 text-signal-sky" /> Rüzgar
                   </span>
                   <p className="mt-0.5 font-mono font-semibold text-ink-primary tabular">
                     {formatWindSpeed(tv.telemetry.windSpeed, unit)}
@@ -2712,7 +2719,7 @@ export default function DashboardView() {
                 </div>
                 <div className="surface-tile px-2 py-2">
                   <span className="flex items-center gap-1 text-ink-muted">
-                    <Droplets className="h-3 w-3 text-signal-sky" /> Yağış · PoP
+                    <Droplets aria-hidden="true" className="h-3 w-3 text-signal-sky" /> Yağış · PoP
                   </span>
                   <p className="mt-0.5 font-mono font-semibold text-ink-primary tabular">
                     {formatPrecip(cardSummary.precipitationMm, unit)} · %
@@ -2721,7 +2728,7 @@ export default function DashboardView() {
                 </div>
                 <div className="surface-tile px-2 py-2">
                   <span className="flex items-center gap-1 text-ink-muted">
-                    <Snowflake className="h-3 w-3 text-sky-300" /> Kar / 0°C
+                    <Snowflake aria-hidden="true" className="h-3 w-3 text-sky-300" /> Kar / 0°C
                   </span>
                   <p className="mt-0.5 font-mono font-semibold text-sky-200 tabular">
                     {cardSummary.effectiveSnowLineM !== null
@@ -2762,14 +2769,14 @@ export default function DashboardView() {
                   className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] py-2 text-xs font-medium text-ink-primary hover:bg-white/[0.12] transition-colors"
                 >
                   <span>Hava Durumu</span>
-                  <ArrowUpRight className="h-3.5 w-3.5" />
+                  <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => openCityOnRoute(city, "/lab")}
                   className="flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs font-medium text-ink-secondary hover:text-ink-primary hover:bg-white/[0.08] transition-colors"
                 >
-                  <Activity className="h-3.5 w-3.5 text-signal-sky" />
+                  <Activity aria-hidden="true" className="h-3.5 w-3.5 text-signal-sky" />
                   <span>Sondaj</span>
                 </button>
               </div>
@@ -2782,7 +2789,7 @@ export default function DashboardView() {
       <section className="surface-panel p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="flex items-center gap-2 font-display text-base font-semibold text-ink-primary">
-            <Bell className="h-4 w-4 text-signal-amber" />
+            <Bell aria-hidden="true" className="h-4 w-4 text-signal-amber" />
             <span>İzleme Eşikleri ({visibleAlerts.length})</span>
           </h2>
           <button
@@ -2793,7 +2800,7 @@ export default function DashboardView() {
             }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-ink-primary hover:bg-white/[0.1] transition-colors"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus aria-hidden="true" className="h-3.5 w-3.5" />
             <span>{showAlertForm ? "Kapat" : "Yeni Kural"}</span>
           </button>
         </div>
@@ -2888,7 +2895,7 @@ export default function DashboardView() {
                 type="submit"
                 className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-ink-primary px-4 text-sm font-medium text-obsidian-950 hover:bg-white transition-colors"
               >
-                <Plus className="h-4 w-4" />
+                <Plus aria-hidden="true" className="h-4 w-4" />
                 <span>Ekle</span>
               </button>
             </form>
@@ -2963,11 +2970,11 @@ export default function DashboardView() {
                   >
                     {rule.enabled ? (
                       <span className="flex items-center gap-1">
-                        <Bell className="h-3.5 w-3.5 text-signal-emerald" /> Aktif
+                        <Bell aria-hidden="true" className="h-3.5 w-3.5 text-signal-emerald" /> Aktif
                       </span>
                     ) : (
                       <span className="flex items-center gap-1">
-                        <BellOff className="h-3.5 w-3.5 text-ink-muted" /> Pasif
+                        <BellOff aria-hidden="true" className="h-3.5 w-3.5 text-ink-muted" /> Pasif
                       </span>
                     )}
                   </button>
@@ -2977,7 +2984,7 @@ export default function DashboardView() {
                     aria-label="Kuralı sil"
                     className="rounded-lg border border-white/[0.08] p-1.5 text-ink-muted hover:border-signal-rose/40 hover:text-signal-rose transition-colors"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>

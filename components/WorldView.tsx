@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDecimalTr } from "@/lib/tr-format";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
@@ -411,7 +412,7 @@ export function mergeWorldReverseGeocodeLocation(params: {
   fallbackProvince?: { code: TrProvinceCode; nameTr: string } | null;
 }): GeoLocation {
   const { lat, lon, payload, fallbackProvince } = params;
-  const fallbackCoordLabel = `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
+  const fallbackCoordLabel = `${formatDecimalTr(lat, 2)}°, ${formatDecimalTr(lon, 2)}°`;
 
   const rawId =
     typeof payload?.id === "string" && payload.id.trim().length > 0
@@ -602,7 +603,7 @@ export function createWorldPointSelectionCoordinator(options: {
       options.trTopo && options.findProvinceAt
         ? options.findProvinceAt(options.trTopo, lat, lon)
         : null;
-    const fallbackCoordLabel = `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
+    const fallbackCoordLabel = `${formatDecimalTr(lat, 2)}°, ${formatDecimalTr(lon, 2)}°`;
 
     selectedLoc = {
       id: `coord_${lat.toFixed(4)}_${lon.toFixed(4)}`,
@@ -1299,7 +1300,7 @@ export default function WorldView() {
         ? radarGeo.findProvinceAt(radarGeo.trTopo, lat, lon)
         : null;
 
-      const fallbackCoordLabel = `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
+      const fallbackCoordLabel = `${formatDecimalTr(lat, 2)}°, ${formatDecimalTr(lon, 2)}°`;
       // Immediate optimistic update: clears stale markers/water-body and highlights clicked province in 0ms
       setManualPick({
         baseId,
@@ -1669,8 +1670,8 @@ export default function WorldView() {
         ? hsNameTrimmed
           ? `${cleanBasePlace} (${hsNameTrimmed})`
           : cleanBasePlace
-        : hsNameTrimmed || `${hs.lat.toFixed(2)}°, ${hs.lon.toFixed(2)}°`
-      : hsNameTrimmed || cleanBasePlace || `${hs.lat.toFixed(2)}°, ${hs.lon.toFixed(2)}°`;
+        : hsNameTrimmed || `${formatDecimalTr(hs.lat, 2)}°, ${formatDecimalTr(hs.lon, 2)}°`
+      : hsNameTrimmed || cleanBasePlace || `${formatDecimalTr(hs.lat, 2)}°, ${formatDecimalTr(hs.lon, 2)}°`;
     return canonicalizeWorldPointLocation({
       id: hs.pointId || `coord_${hs.lat.toFixed(4)}_${hs.lon.toFixed(4)}`,
       name: resolvedHotspotName,
@@ -1802,7 +1803,7 @@ export default function WorldView() {
                 : "border border-transparent text-ink-secondary hover:text-ink-primary"
             }`}
           >
-            <Radio className="h-3.5 w-3.5 text-[var(--atmos-accent)]" />
+            <Radio aria-hidden="true" className="h-3.5 w-3.5 text-[var(--atmos-accent)]" />
             <span>Yağış Radarı</span>
           </button>
           <button
@@ -1821,7 +1822,7 @@ export default function WorldView() {
                 : "border border-transparent text-ink-secondary hover:text-ink-primary"
             }`}
           >
-            <Globe className="h-3.5 w-3.5 text-[var(--atmos-accent)]" />
+            <Globe aria-hidden="true" className="h-3.5 w-3.5 text-[var(--atmos-accent)]" />
             <span>3D Küre</span>
           </button>
         </div>
@@ -1837,7 +1838,7 @@ export default function WorldView() {
           }}
           className="atmos-btn inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-sky-400/30 bg-obsidian-900/95 px-2.5 py-1.5 font-mono text-xs font-medium text-sky-200 hover:border-sky-400"
         >
-          <Search className="h-3.5 w-3.5 text-sky-300" />
+          <Search aria-hidden="true" className="h-3.5 w-3.5 text-sky-300" />
           <span>81 İl & İlçe Seç</span>
         </button>
 
@@ -1929,7 +1930,7 @@ export default function WorldView() {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-ink-muted tabular">
-                  <MapPin className="h-3.5 w-3.5 text-signal-sky" />
+                  <MapPin aria-hidden="true" className="h-3.5 w-3.5 text-signal-sky" />
                   <span>{formatLatLon(selectedLoc.lat, selectedLoc.lon, 3)}</span>
                   {resolvedElevationM !== undefined && Number.isFinite(resolvedElevationM) && (
                     <>
@@ -1953,7 +1954,7 @@ export default function WorldView() {
                   </h2>
                   {isPointArchive && pointBundle && (
                     <span className="inline-flex items-center gap-1 rounded-md border border-signal-amber/35 bg-signal-amber/12 px-2 py-0.5 font-mono text-[10px] text-amber-200 tabular">
-                      <Clock className="h-2.5 w-2.5 text-signal-amber" />
+                      <Clock aria-hidden="true" className="h-2.5 w-2.5 text-signal-amber" />
                       <span>Arşiv · {formatFreshnessAgeTr(pointBundle.fetchedAt)}</span>
                     </span>
                   )}
@@ -2021,7 +2022,7 @@ export default function WorldView() {
                   onClick={() => void fetchPoint(selectedLoc, { forceRefresh: true })}
                   className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/15 px-2 py-1 text-[11px] hover:bg-white/10"
                 >
-                  <RefreshCw className="h-3 w-3" /> Tekrar
+                  <RefreshCw aria-hidden="true" className="h-3 w-3" /> Tekrar
                 </button>
               </div>
             )}
@@ -2094,7 +2095,7 @@ export default function WorldView() {
 
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
                     <span className="inline-flex items-center gap-1 text-ink-secondary">
-                      <Thermometer className="h-3 w-3 text-signal-sky" />
+                      <Thermometer aria-hidden="true" className="h-3 w-3 text-signal-sky" />
                       <span>
                         {pointTelemetry.freezingLevelTitleTr}:{" "}
                         {formatElevation(temporal.telemetry.freezingLevelM, unit)}
@@ -2104,7 +2105,7 @@ export default function WorldView() {
                     {(pointTelemetry.airSnowProbLabel !== null ||
                       pointTelemetry.snowLineLabel !== null) && (
                       <span className="inline-flex items-center gap-1 text-sky-200">
-                        <Snowflake className="h-3 w-3 text-sky-300" />
+                        <Snowflake aria-hidden="true" className="h-3 w-3 text-sky-300" />
                         <span>
                           {pointTelemetry.airSnowProbLabel ?? ""}
                           {pointTelemetry.airSnowProbLabel !== null &&
@@ -2124,7 +2125,7 @@ export default function WorldView() {
                 {activeWaterBody && (
                   <div className="flex items-center justify-between gap-2 rounded-xl border border-cyan-400/25 bg-cyan-400/[0.07] px-3 py-2 text-xs">
                     <span className="flex items-center gap-1.5 font-medium text-cyan-100">
-                      <Waves className="h-3.5 w-3.5 text-cyan-300" />
+                      <Waves aria-hidden="true" className="h-3.5 w-3.5 text-cyan-300" />
                       <span>{activeWaterBody.labelTr}</span>
                     </span>
                     <span className="font-mono font-semibold text-cyan-200 tabular">
@@ -2137,7 +2138,7 @@ export default function WorldView() {
                 <div className="surface-tile p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="flex items-center gap-1.5 font-medium text-ink-secondary">
-                      <CloudRain className="h-3.5 w-3.5 text-signal-sky" />
+                      <CloudRain aria-hidden="true" className="h-3.5 w-3.5 text-signal-sky" />
                       <span>Doppler Eko & Nowcast</span>
                     </span>
                     <span
@@ -2187,7 +2188,7 @@ export default function WorldView() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="flex items-center gap-1.5 font-medium text-sky-100">
-                      <Clock className="h-3.5 w-3.5 text-cyan-300" />
+                      <Clock aria-hidden="true" className="h-3.5 w-3.5 text-cyan-300" />
                       <span>Konuma Kütle Gelişi</span>
                       <span className="rounded border border-white/10 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary">
                         {selectedLoc.name}
@@ -2242,10 +2243,10 @@ export default function WorldView() {
                                 : "text-emerald-300";
                         const routeLabel =
                           item.hitStatus === "overhead"
-                            ? `Üzerinde (${item.distanceKm.toFixed(0)} km)`
+                            ? `Üzerinde (${formatDecimalTr(item.distanceKm, 0)} km)`
                             : item.hitStatus === "direct_hit"
                               ? "Doğrudan Hat"
-                              : `Teğet · ${item.distanceKm.toFixed(0)} km`;
+                              : `Teğet · ${formatDecimalTr(item.distanceKm, 0)} km`;
                         const phaseText = item.projectedPhase
                           ? formatWorldPrecipPhaseTr(item.projectedPhase)
                           : "Konvektif";
@@ -2334,7 +2335,7 @@ export default function WorldView() {
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <span className="flex items-center gap-1.5 font-medium text-sky-100">
-                          <Activity className="h-3.5 w-3.5 text-sky-300" />
+                          <Activity aria-hidden="true" className="h-3.5 w-3.5 text-sky-300" />
                           <span>Beyin Kütle &amp; Oluşum Akışı</span>
                         </span>
                         <span
@@ -2429,7 +2430,7 @@ export default function WorldView() {
                                 onClick={() => setIntelInspectorDismissed(true)}
                                 className="rounded p-1 text-ink-muted hover:bg-white/10 hover:text-white"
                               >
-                                <X className="h-3.5 w-3.5" />
+                                <X aria-hidden="true" className="h-3.5 w-3.5" />
                               </button>
                             </div>
 
@@ -2498,7 +2499,7 @@ export default function WorldView() {
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold text-sky-200">
-                                    <Layers className="h-3 w-3 text-signal-sky" />
+                                    <Layers aria-hidden="true" className="h-3 w-3 text-signal-sky" />
                                     <span>
                                       Anlık Hava Katmanı ({formatPressure(activeCoupledLayer.surfacePressureHpa, unit)} → {formatPressure(300, unit)})
                                     </span>
@@ -2576,7 +2577,7 @@ export default function WorldView() {
                                         : "—"}{" "}
                                       ·{" "}
                                       {activeCoupledLayer.verticalVelocity700Ms !== null
-                                        ? `${activeCoupledLayer.verticalVelocity700Ms.toFixed(2)} m/s`
+                                        ? `${formatDecimalTr(activeCoupledLayer.verticalVelocity700Ms, 2)} m/s`
                                         : "—"}
                                     </p>
                                   </div>
@@ -2656,7 +2657,7 @@ export default function WorldView() {
                                       onClick={() => void fetchPoint(activeIntelTargetLoc)}
                                       className="inline-flex items-center gap-1 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1.5 font-mono text-[11px] font-medium text-amber-100 hover:bg-amber-500/25 transition-colors"
                                     >
-                                      <RefreshCw className="h-3 w-3" />
+                                      <RefreshCw aria-hidden="true" className="h-3 w-3" />
                                       <span>Bu Noktayı Ölç &amp; Güncelle</span>
                                     </button>
                                   )}
@@ -2679,7 +2680,7 @@ export default function WorldView() {
                                     className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-sky-400/45 bg-sky-500/20 px-3 py-1.5 font-mono text-[11px] font-semibold text-sky-100 hover:bg-sky-500/30 transition-colors"
                                   >
                                     <span>Modeller Sekmesinde Aç (/lab)</span>
-                                    <ArrowUpRight className="h-3.5 w-3.5" />
+                                    <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
                                   </button>
                                 </div>
                               </div>
@@ -2703,7 +2704,7 @@ export default function WorldView() {
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                           <span className="flex items-center gap-1.5 font-medium text-amber-100">
-                            <Radio className="h-3.5 w-3.5 text-amber-300" />
+                            <Radio aria-hidden="true" className="h-3.5 w-3.5 text-amber-300" />
                             <span>Bursa 24s Adaptif Beyin Uyarıları</span>
                           </span>
                           <span className="rounded border border-sky-400/35 bg-sky-400/12 px-1.5 py-0.5 font-mono text-[10px] text-sky-200 tabular">
@@ -2796,7 +2797,7 @@ export default function WorldView() {
                 <div className="grid grid-cols-2 gap-2.5 text-xs">
                   <div className="surface-tile p-3 space-y-1">
                     <span className="flex items-center gap-1.5 text-ink-muted">
-                      <Wind className="h-3.5 w-3.5 text-signal-sky" /> Rüzgar
+                      <Wind aria-hidden="true" className="h-3.5 w-3.5 text-signal-sky" /> Rüzgar
                     </span>
                     <p className="font-mono text-base font-semibold text-ink-primary tabular">
                       {formatWindSpeed(temporal.telemetry.windSpeed, unit)}
@@ -2809,7 +2810,7 @@ export default function WorldView() {
 
                   <div className="surface-tile p-3 space-y-1">
                     <span className="flex items-center gap-1.5 text-ink-muted">
-                      <Droplets className="h-3.5 w-3.5 text-signal-sky" /> Nem & Çiy
+                      <Droplets aria-hidden="true" className="h-3.5 w-3.5 text-signal-sky" /> Nem & Çiy
                     </span>
                     <p className="font-mono text-base font-semibold text-ink-primary tabular">
                       %{temporal.telemetry.humidity}
@@ -2822,16 +2823,16 @@ export default function WorldView() {
 
                   <div className="surface-tile p-3 space-y-1">
                     <span className="flex items-center gap-1.5 text-ink-muted">
-                      <Gauge className="h-3.5 w-3.5 text-ink-secondary" /> Basınç
+                      <Gauge aria-hidden="true" className="h-3.5 w-3.5 text-ink-secondary" /> Basınç
                     </span>
                     <p className="flex items-center gap-1 font-mono text-base font-semibold text-ink-primary tabular">
                       <span>{formatPressure(temporal.telemetry.pressure, unit)}</span>
                       {temporal.telemetry.pressureTrend.includes("yükseliyor") ? (
-                        <ArrowUpRight className="h-3.5 w-3.5 text-signal-emerald" />
+                        <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5 text-signal-emerald" />
                       ) : temporal.telemetry.pressureTrend.includes("düşüyor") ? (
-                        <ArrowDownRight className="h-3.5 w-3.5 text-signal-amber" />
+                        <ArrowDownRight aria-hidden="true" className="h-3.5 w-3.5 text-signal-amber" />
                       ) : (
-                        <ArrowRight className="h-3.5 w-3.5 text-ink-muted" />
+                        <ArrowRight aria-hidden="true" className="h-3.5 w-3.5 text-ink-muted" />
                       )}
                     </p>
                     <p className="text-ink-muted tabular">
@@ -2842,7 +2843,7 @@ export default function WorldView() {
 
                   <div className="surface-tile p-3 space-y-1">
                     <span className="flex items-center gap-1.5 text-ink-muted">
-                      <Mountain className="h-3.5 w-3.5 text-ink-secondary" /> Hava Kalitesi
+                      <Mountain aria-hidden="true" className="h-3.5 w-3.5 text-ink-secondary" /> Hava Kalitesi
                     </span>
                     <p className="font-mono text-base font-semibold text-ink-primary tabular">
                       EAQI {temporal.airQualityContext.data.europeanAqi}
@@ -2905,7 +2906,7 @@ export default function WorldView() {
               className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-ink-primary px-4 py-2.5 text-sm font-medium text-obsidian-950 hover:bg-white transition-colors"
             >
               <span>Hava Durumunda Aç</span>
-              <ArrowUpRight className="h-4 w-4" />
+              <ArrowUpRight aria-hidden="true" className="h-4 w-4" />
             </button>
 
             <button
@@ -2914,7 +2915,7 @@ export default function WorldView() {
               disabled={fav}
               className="flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.04] px-4 py-2.5 text-sm font-medium text-ink-primary hover:bg-white/[0.08] disabled:opacity-50 transition-colors"
             >
-              <Star
+              <Star aria-hidden="true"
                 className={`h-4 w-4 ${fav ? "fill-signal-amber text-signal-amber" : "text-ink-secondary"}`}
               />
               <span>{fav ? "İstasyonlarda" : "İstasyonlara Ekle"}</span>

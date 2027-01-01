@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono, Space_Grotesk } from "next/font/google";
 import { cookies, headers } from "next/headers";
 import "./globals.css";
@@ -117,6 +117,11 @@ function buildMetadataForLocation(location: GeoLocation): Metadata {
 }
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "https://atmos-meteoroloji.vercel.app";
+
+export const viewport: Viewport = {
+  themeColor: "#050912",
+  colorScheme: "dark"
+};
 
 export async function generateMetadata(): Promise<Metadata> {
   const { searchStr, cookieVal } = await readActiveRequestContext();

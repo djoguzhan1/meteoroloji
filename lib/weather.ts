@@ -11155,9 +11155,16 @@ export async function fetchMultiModelBundle(
     const precip168h = Object.fromEntries(
       CORE_MODEL_KEYS.map((k) => [k, sumSlice(precip.slice(0, 168), k)])
     ) as Record<CoreModelKey, number>;
+    // 360 saatlik toplam yalnızca model 168 saatten uzun seri veriyorsa anlamlıdır;
+    // aksi halde 168 saatlik toplamın kopyası olur ve null bırakılır.
     const precip360h = Object.fromEntries(
-      CORE_MODEL_KEYS.map((k) => [k, sumSlice(precip, k)])
-    ) as Record<CoreModelKey, number>;
+      CORE_MODEL_KEYS.map((k) => [
+        k,
+        precip.slice(168).some((pt) => pt[k] !== null && pt[k] !== undefined)
+          ? sumSlice(precip, k)
+          : null
+      ])
+    ) as Record<CoreModelKey, number | null>;
     const min850hPa = Object.fromEntries(
       CORE_MODEL_KEYS.map((k) => [k, minSlice(temp850, k)])
     ) as Record<CoreModelKey, number | null>;
@@ -11447,8 +11454,13 @@ export async function fetchMultiModelBundle(
     CORE_MODEL_KEYS.map((k) => [k, sumSlice(precip.slice(0, 168), k)])
   ) as Record<CoreModelKey, number>;
   const precip360h = Object.fromEntries(
-    CORE_MODEL_KEYS.map((k) => [k, sumSlice(precip, k)])
-  ) as Record<CoreModelKey, number>;
+    CORE_MODEL_KEYS.map((k) => [
+      k,
+      precip.slice(168).some((pt) => pt[k] !== null && pt[k] !== undefined)
+        ? sumSlice(precip, k)
+        : null
+    ])
+  ) as Record<CoreModelKey, number | null>;
   const min850hPa = Object.fromEntries(
     CORE_MODEL_KEYS.map((k) => [k, minSlice(temp850, k)])
   ) as Record<CoreModelKey, number | null>;

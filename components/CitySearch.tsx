@@ -422,7 +422,7 @@ export default function CitySearch({
         setSearchError(null);
         const res = await fetch(
           `/api/geocode?q=${encodeURIComponent(remoteApiQuery)}`,
-          { signal: controller.signal }
+          { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]) }
         );
         if (!res.ok) {
           setSearchError(
@@ -667,7 +667,7 @@ export default function CitySearch({
             aria-label="Temizle"
             className="text-ink-muted hover:text-ink-primary"
           >
-            <X className="h-3.5 w-3.5" />
+            <X aria-hidden="true" className="h-3.5 w-3.5" />
           </button>
         )}
         <button
@@ -684,12 +684,12 @@ export default function CitySearch({
           aria-label="Konumumu kullan"
           className="atmos-btn flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/[0.04] text-ink-secondary hover:text-ink-primary disabled:opacity-50"
         >
-          <LocateFixed className={`h-3.5 w-3.5 ${gpsLoading ? "animate-spin" : ""}`} />
+          <LocateFixed aria-hidden="true" className={`h-3.5 w-3.5 ${gpsLoading ? "animate-spin" : ""}`} />
         </button>
       </div>
 
       {open && (
-        <div className="absolute left-0 right-0 sm:left-auto sm:right-0 sm:w-[24rem] top-[calc(100%+6px)] z-[65] overflow-hidden rounded-xl border border-white/18 bg-[#070c18]/98 shadow-[0_24px_64px_rgba(0,0,0,0.78)] backdrop-blur-2xl">
+        <div className="absolute left-0 right-0 sm:left-auto sm:right-0 sm:w-[24rem] top-[calc(100%+6px)] z-[65] overflow-hidden rounded-xl border border-white/18 bg-[#070c18]/[0.98] shadow-[0_24px_64px_rgba(0,0,0,0.78)] backdrop-blur-2xl">
           <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] px-3.5 py-2 text-xs text-ink-muted">
             <span className="flex items-center gap-1.5 truncate">
               {plateQuery ? (

@@ -204,6 +204,10 @@ export const BURSA_CURATED_LOCATIONS: GeoLocation[] = [
 ];
 
 export function normalizeTrAscii(str: string): string {
+  // Fast path: pure ASCII input needs only trim + lowercase (ASCII I -> i, no Turkish letters).
+  if (!/[^\x00-\x7F]/.test(str)) {
+    return str.trim().toLowerCase();
+  }
   // İ/I must be mapped BEFORE lowercasing: "İ".toLowerCase() yields "i" + U+0307,
   // which no later /İ/ replace can match (verified with node).
   return str
@@ -2129,4 +2133,21 @@ export function readMigratedStorageItem(
     }
   }
   return null;
+}
+
+// Wind speed in knots and m/s (knot = 1.852 km/h; m/s = km/h ÷ 3.6). Available for UI or API use.
+export function convertWindSpeedKnots(kmh: number): number {
+  return kmh / 1.852;
+}
+
+export function convertWindSpeedMs(kmh: number): number {
+  return kmh / 3.6;
+}
+
+export function formatWindSpeedKnots(kmh: number, decimals = 0): string {
+  return `${convertWindSpeedKnots(kmh).toFixed(decimals)} kt`;
+}
+
+export function formatWindSpeedMs(kmh: number, decimals = 1): string {
+  return `${convertWindSpeedMs(kmh).toFixed(decimals)} m/s`;
 }

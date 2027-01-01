@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDecimalTr } from "@/lib/tr-format";
 import {
   memo,
   useCallback,
@@ -1813,7 +1814,7 @@ export function BursaCryosphereObservatoryPanel({
         <div>
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1 rounded-md border border-cyan-300/35 bg-cyan-400/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-cyan-100">
-              <Layers className="h-3 w-3" />
+              <Layers aria-hidden="true" className="h-3 w-3" />
               BURSA CRYOSPHERE v{cryosphere.version}
             </span>
             <span className="font-mono text-[10px] text-ink-muted">
@@ -1990,7 +1991,7 @@ export function BursaCryosphereObservatoryPanel({
             Duyarlılık:{" "}
             {unit === "imperial"
               ? `${formatSnowDepth(q.knifeEdge72h.deltaCmPerDegC / 1.8, unit)}/°F`
-              : `${q.knifeEdge72h.deltaCmPerDegC.toFixed(1)} cm/°C`}
+              : `${formatDecimalTr(q.knifeEdge72h.deltaCmPerDegC, 1)} cm/°C`}
           </p>
         </div>
 
@@ -2905,7 +2906,7 @@ function SnowAndLightningObservatoryBase({
         >
           <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 font-mono text-xs">
             <span className="inline-flex items-center gap-1 rounded-md border border-cyan-300/35 bg-cyan-400/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-cyan-100">
-              <Layers className="h-3 w-3" />
+              <Layers aria-hidden="true" className="h-3 w-3" />
               BURSA CRYOSPHERE v{effectiveCryosphere.version}
             </span>
 
@@ -2966,7 +2967,7 @@ function SnowAndLightningObservatoryBase({
         <div className="surface-panel min-h-[64px] px-4 py-3 flex flex-wrap items-center justify-between gap-3 tabular">
           <div className="flex flex-wrap items-center gap-2.5 sm:gap-3.5 font-mono text-xs">
             <span className="inline-flex items-center gap-1.5 text-sky-200">
-              <Snowflake className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+              <Snowflake aria-hidden="true" className="h-3.5 w-3.5 text-sky-300 shrink-0" />
               <span>
                 ❄ 15g Kar:{" "}
                 <strong className="text-ink-primary">
@@ -2980,7 +2981,7 @@ function SnowAndLightningObservatoryBase({
             </span>
 
             <span className="inline-flex items-center gap-1.5 text-emerald-200">
-              <Zap className="h-3.5 w-3.5 text-signal-emerald shrink-0" />
+              <Zap aria-hidden="true" className="h-3.5 w-3.5 text-signal-emerald shrink-0" />
               <span>
                 ⚡ {radarHorizonLabel} Radar:{" "}
                 <strong className="text-ink-primary">{radarShortStatus}</strong>
@@ -3236,7 +3237,7 @@ function SnowAndLightningObservatoryBase({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.16em] text-sky-300">
-                  <Snowflake className="h-3.5 w-3.5" />
+                  <Snowflake aria-hidden="true" className="h-3.5 w-3.5" />
                   KAR & BUZLANMA TAKİBİ
                 </span>
                 <span className="rounded-md border border-sky-400/25 bg-sky-400/10 px-2 py-0.5 font-mono text-[10px] text-sky-200 tabular">
@@ -3371,7 +3372,7 @@ function SnowAndLightningObservatoryBase({
                   {liveSnowpackBadgeText}
                 </span>
               )}
-              {hasAnyRelevantSnowLine15d && summary.lowest15dSnowLineM !== null ? (
+              {hasAnyRelevantSnowLine15d && summary.lowest15dSnowLineM !== null && summary.lowest15dSnowLineM > 0 ? (
                 <span className="rounded border border-sky-400/25 bg-sky-400/10 px-2 py-0.5 text-sky-200">
                   En Düşük Kar Sınırı: {formatElevation(summary.lowest15dSnowLineM, unit)}
                 </span>
@@ -3406,7 +3407,7 @@ function SnowAndLightningObservatoryBase({
                   className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-100 transition-colors"
                 >
                   <span>3D Sahneyi Bu Tarihe Al</span>
-                  <ArrowUpRight className="h-3 w-3" />
+                  <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
                 </button>
               )}
             </div>
@@ -3498,7 +3499,7 @@ function SnowAndLightningObservatoryBase({
                     ? "Saatlik Akış · Havada"
                     : "24s Gün Toplamı · Havada"}
                 </span>
-                <Snowflake className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                <Snowflake aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sky-300" />
               </div>
               <p className="font-mono text-xl font-bold text-white">
                 {formatSnowDepth(airSnowValCm, unit, snowRatePerOpt)}
@@ -3535,7 +3536,7 @@ function SnowAndLightningObservatoryBase({
                     ? "Saatlik Akış · Çim/Toprak"
                     : "24s Gün Toplamı · Çim"}
                 </span>
-                <Layers className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                <Layers aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
               </div>
               <p className="font-mono text-xl font-bold text-cyan-100">
                 {formatSnowDepth(groundSnowValCm, unit, snowRatePerOpt)}
@@ -3564,7 +3565,7 @@ function SnowAndLightningObservatoryBase({
                     ? "Saatlik Akış · Asfalt"
                     : "24s Gün Toplamı · Asfalt"}
                 </span>
-                <ThermometerSnowflake className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                <ThermometerSnowflake aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-amber-300" />
               </div>
               <p className="font-mono text-xl font-bold text-ink-primary">
                 {formatSnowDepth(roadSnowValCm, unit, snowRatePerOpt)}
@@ -3589,7 +3590,7 @@ function SnowAndLightningObservatoryBase({
             <div className="surface-tile p-3 space-y-1">
               <div className="flex items-center justify-between gap-1 text-[11px] text-ink-secondary">
                 <span>Kar Kalitesi & Sınır</span>
-                <Mountain className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
+                <Mountain aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--atmos-accent)]" />
               </div>
               <p className="font-display text-sm font-semibold text-ink-primary leading-snug">
                 {snowQuality !== "Yok"
@@ -3639,7 +3640,7 @@ function SnowAndLightningObservatoryBase({
               </span>
             )}
             <span className="rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-ink-secondary">
-              <Wind className="mr-1 inline h-3 w-3 text-signal-sky" />
+              <Wind aria-hidden="true" className="mr-1 inline h-3 w-3 text-signal-sky" />
               Rüzgar/Tipi:{" "}
               <strong className="text-ink-primary">
                 {describeBlowingTr(blowingRisk)}
@@ -3686,14 +3687,14 @@ function SnowAndLightningObservatoryBase({
           SAĞ MODÜL: 3-HALKALI CANLI / NWP PROJEKSİYONLU ŞİMŞEK & KONVEKTİF RADAR
           ===================================================================== */}
       {showLightningFull ? (
-        <div className="surface-panel p-4 sm:p-6 flex flex-col justify-between space-y-4">
+        <div className="surface-panel p-4 sm:p-6 flex flex-col justify-start space-y-4 xl:self-start">
           <div className="space-y-4">
             {/* Başlık */}
             <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/[0.08] pb-3.5">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.16em] text-signal-amber">
-                    <Zap className="h-3.5 w-3.5" />
+                    <Zap aria-hidden="true" className="h-3.5 w-3.5" />
                     ŞİMŞEK & FIRTINA TAKİBİ
                   </span>
                   {activeRadar.metarConfirmedTs && (
@@ -3720,7 +3721,7 @@ function SnowAndLightningObservatoryBase({
                       : "border-white/10 bg-obsidian-950/75 text-ink-secondary"
                   }`}
                 >
-                  <Radio
+                  <Radio aria-hidden="true"
                     className={`h-3 w-3 ${
                       activeRadar.sourceMode === "NWP_ADVECTIVE_PROJECTION"
                         ? "text-signal-amber"
@@ -3746,11 +3747,11 @@ function SnowAndLightningObservatoryBase({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-xs font-semibold">
                   {activeRadar.safetyLevel === "safe" ? (
-                    <ShieldCheck className="h-4 w-4 shrink-0 text-signal-emerald" />
+                    <ShieldCheck aria-hidden="true" className="h-4 w-4 shrink-0 text-signal-emerald" />
                   ) : activeRadar.safetyLevel === "shelter_now" ? (
-                    <ShieldAlert className="h-4 w-4 shrink-0 text-rose-300" />
+                    <ShieldAlert aria-hidden="true" className="h-4 w-4 shrink-0 text-rose-300" />
                   ) : (
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-signal-amber" />
+                    <AlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0 text-signal-amber" />
                   )}
                   <span>{localizeDistanceText(activeRadar.safetyTitleTr, unit)}</span>
                 </span>
@@ -3810,7 +3811,7 @@ function SnowAndLightningObservatoryBase({
                 {activeRadar.approachingEtaMin !== null && (
                   <div className="flex items-center justify-between rounded-lg border border-signal-amber/35 bg-signal-amber/10 px-2.5 py-1.5 text-[11px] text-amber-100">
                     <span className="flex items-center gap-1">
-                      <Compass className="h-3.5 w-3.5 text-signal-amber" />
+                      <Compass aria-hidden="true" className="h-3.5 w-3.5 text-signal-amber" />
                       <span>Yaklaşan Hücre Vektörü</span>
                     </span>
                     <strong>~{activeRadar.approachingEtaMin} dk ETA</strong>
@@ -3940,7 +3941,7 @@ function SnowAndLightningObservatoryBase({
         /* Mod 2 (Kış / Zirve Karı Aktif, Şimşek Sakin): Tek Tıkta Açılabilir 100 km Şimşek Radarı Başlığı */
         <div className="surface-panel px-4 py-3 flex flex-wrap items-center justify-between gap-3 tabular">
           <div className="flex flex-wrap items-center gap-2.5 font-mono text-xs">
-            <Zap className="h-4 w-4 text-signal-emerald shrink-0" />
+            <Zap aria-hidden="true" className="h-4 w-4 text-signal-emerald shrink-0" />
             <span className="text-ink-primary font-semibold">
               ⚡ {formatDistance(100, unit)} Şimşek & Fırtına Takibi: Temiz
             </span>
@@ -3957,7 +3958,7 @@ function SnowAndLightningObservatoryBase({
             className="atmos-btn inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 font-mono text-xs font-medium text-ink-primary hover:bg-white/[0.12] transition-colors"
           >
             <span>3-Halkalı Şimşek Radarını Aç</span>
-            <ChevronUp className="h-3.5 w-3.5 rotate-180" />
+            <ChevronUp aria-hidden="true" className="h-3.5 w-3.5 rotate-180" />
           </button>
         </div>
       )}

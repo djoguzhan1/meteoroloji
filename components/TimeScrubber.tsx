@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDecimalTr } from "@/lib/tr-format";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { CloudRain, Pause, Play, RotateCcw, Snowflake } from "lucide-react";
 import {
@@ -664,9 +665,9 @@ function TimeScrubberBase({
               />
             )}
             {playing ? (
-              <Pause className="h-3.5 w-3.5" />
+              <Pause aria-hidden="true" className="h-3.5 w-3.5" />
             ) : (
-              <Play className="h-3.5 w-3.5 ml-0.5" />
+              <Play aria-hidden="true" className="h-3.5 w-3.5 ml-0.5" />
             )}
           </button>
 
@@ -747,7 +748,7 @@ function TimeScrubberBase({
               title="Anlık gözleme dön"
               className="atmos-btn inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/[0.05] px-2 py-1 text-[11px] text-ink-secondary hover:text-ink-primary"
             >
-              <RotateCcw className="h-3 w-3" />
+              <RotateCcw aria-hidden="true" className="h-3 w-3" />
               <span>Şimdi</span>
             </button>
           )}
@@ -756,7 +757,7 @@ function TimeScrubberBase({
               title={`${horizonLabel} penceresi toplam sıvı yağış`}
               className="flex items-center gap-1 rounded-lg border border-[rgba(var(--atmos-accent-rgb),0.32)] bg-[rgba(var(--atmos-accent-rgb),0.12)] px-2.5 py-1 text-[11px] sm:text-xs text-[var(--atmos-accent)]"
             >
-              <CloudRain className="h-3.5 w-3.5 shrink-0" />
+              <CloudRain aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
               <span>
                 {horizonLabel} Toplam: {formatPrecip(windowTotals.rainMm, unit)}
               </span>
@@ -767,7 +768,7 @@ function TimeScrubberBase({
               title={`${horizonLabel} penceresi toplam havada yağan / zeminde tutan kar`}
               className="flex items-center gap-1 rounded-lg border border-sky-300/30 bg-sky-400/12 px-2.5 py-1 text-[11px] sm:text-xs text-sky-100"
             >
-              <Snowflake className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+              <Snowflake aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sky-300" />
               <span>
                 {horizonLabel} Toplam:{" "}
                 {formatWindowSnowPair(
@@ -789,7 +790,7 @@ function TimeScrubberBase({
           <div
             className="atmos-hud-glass pointer-events-none absolute top-0 z-20 -translate-x-1/2 max-w-[calc(100%-1rem)] flex items-center gap-1.5 whitespace-normal sm:whitespace-nowrap rounded-lg px-2 sm:px-2.5 py-0.5 font-mono text-[10px] sm:text-[11px] leading-tight text-ink-primary tabular"
             style={{
-              left: `clamp(calc(50% - max(0px, 50% - 9.5rem)), ${hoverPctX.toFixed(2)}%, calc(50% + max(0px, 50% - 9.5rem)))`
+              left: `clamp(calc(50% - max(0px, 50% - 9.5rem)), ${formatDecimalTr(hoverPctX, 2)}%, calc(50% + max(0px, 50% - 9.5rem)))`
             }}
           >
             <AnimatedWeatherIcon

@@ -297,11 +297,11 @@ function prioritizePlateMatches(
 }
 
 function RouteIcon({ href }: { href: string }) {
-  if (href === "/world") return <Radar className="h-4 w-4 text-[var(--atmos-accent)]" />;
-  if (href === "/dashboard") return <LayoutList className="h-4 w-4 text-[var(--atmos-accent)]" />;
-  if (href === "/lab") return <Activity className="h-4 w-4 text-[var(--atmos-accent)]" />;
-  if (href === "/play") return <CloudLightning className="h-4 w-4 text-signal-amber" />;
-  return <Cloud className="h-4 w-4 text-[var(--atmos-accent)]" />;
+  if (href === "/world") return <Radar aria-hidden="true" className="h-4 w-4 text-[var(--atmos-accent)]" />;
+  if (href === "/dashboard") return <LayoutList aria-hidden="true" className="h-4 w-4 text-[var(--atmos-accent)]" />;
+  if (href === "/lab") return <Activity aria-hidden="true" className="h-4 w-4 text-[var(--atmos-accent)]" />;
+  if (href === "/play") return <CloudLightning aria-hidden="true" className="h-4 w-4 text-signal-amber" />;
+  return <Cloud aria-hidden="true" className="h-4 w-4 text-[var(--atmos-accent)]" />;
 }
 
 export default function CommandPalette({
@@ -448,7 +448,7 @@ export default function CommandPalette({
       setSearching(true);
       try {
         const res = await fetch(`/api/geocode?q=${encodeURIComponent(remoteApiQuery)}`, {
-          signal: controller.signal
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)])
         });
         if (!res.ok) {
           setSearchError(
@@ -651,7 +651,7 @@ export default function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex items-start justify-center bg-[#03060d]/76 px-4 pt-[10vh] sm:pt-[13vh] backdrop-blur-md"
+      className="fixed inset-0 z-[80] flex items-start justify-center bg-[#03060d]/[0.76] px-4 pt-[10vh] sm:pt-[13vh] backdrop-blur-md"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           handleClosePalette();
@@ -715,7 +715,7 @@ export default function CommandPalette({
             aria-label="Komut merkezini kapat"
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-ink-muted hover:text-ink-primary"
           >
-            <X className="h-3.5 w-3.5" />
+            <X aria-hidden="true" className="h-3.5 w-3.5" />
           </button>
         </div>
 
@@ -773,24 +773,24 @@ export default function CommandPalette({
                             <RouteIcon href={item.href} />
                           ) : item.kind === "city" ? (
                             item.terrainBadge?.kind === "ski" ? (
-                              <Snowflake className="h-4 w-4 text-cyan-300" />
+                              <Snowflake aria-hidden="true" className="h-4 w-4 text-cyan-300" />
                             ) : item.terrainBadge ? (
-                              <Mountain className="h-4 w-4 text-sky-300" />
+                              <Mountain aria-hidden="true" className="h-4 w-4 text-sky-300" />
                             ) : (
-                              <MapPin className="h-4 w-4 text-[var(--atmos-accent)]" />
+                              <MapPin aria-hidden="true" className="h-4 w-4 text-[var(--atmos-accent)]" />
                             )
                           ) : item.action === "gps" ? (
-                            <LocateFixed
+                            <LocateFixed aria-hidden="true"
                               className={`h-4 w-4 text-signal-emerald ${
                                 gpsLoading ? "animate-spin" : ""
                               }`}
                             />
                           ) : item.action === "unit" ? (
-                            <Thermometer className="h-4 w-4 text-signal-amber" />
+                            <Thermometer aria-hidden="true" className="h-4 w-4 text-signal-amber" />
                           ) : audioEnabled ? (
-                            <Volume2 className="h-4 w-4 text-[var(--atmos-accent)]" />
+                            <Volume2 aria-hidden="true" className="h-4 w-4 text-[var(--atmos-accent)]" />
                           ) : (
-                            <VolumeX className="h-4 w-4 text-ink-muted" />
+                            <VolumeX aria-hidden="true" className="h-4 w-4 text-ink-muted" />
                           )}
                         </span>
                         <span className="min-w-0">
@@ -839,7 +839,7 @@ export default function CommandPalette({
                               : "Komut"}
                         </span>
                         {active && (
-                          <CornerDownLeft className="h-3 w-3 text-[var(--atmos-accent)]" />
+                          <CornerDownLeft aria-hidden="true" className="h-3 w-3 text-[var(--atmos-accent)]" />
                         )}
                       </span>
                     </button>
@@ -853,7 +853,7 @@ export default function CommandPalette({
         {/* Alt Kısayol Çubuğu */}
         <div className="flex items-center justify-between border-t border-white/[0.08] bg-obsidian-950/60 px-4 py-2 font-mono text-[10px] text-ink-muted">
           <span className="flex items-center gap-2">
-            <Command className="h-3 w-3 text-[var(--atmos-accent)]" />
+            <Command aria-hidden="true" className="h-3 w-3 text-[var(--atmos-accent)]" />
             <span>ATMOS Komut Merkezi</span>
           </span>
           <span>↑↓ Seç · ↵ Uygula · Tab Odak · ESC Kapat</span>

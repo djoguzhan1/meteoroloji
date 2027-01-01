@@ -1044,7 +1044,7 @@ export function stepCumulusGame(
         state,
         ARENA_WIDTH / 2,
         66,
-        `CEPHE DÖNDÜ · ${state.windKmh} km/s`,
+        `CEPHE DÖNDÜ · ${state.windKmh} km/sa`,
         "#7dd3fc"
       );
     }

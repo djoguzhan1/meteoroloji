@@ -892,7 +892,7 @@ export type MultiModelBundle = {
   summary: {
     precip72h: Record<CoreModelKey, number>;
     precip168h: Record<CoreModelKey, number>;
-    precip360h?: Record<CoreModelKey, number>;
+    precip360h?: Record<CoreModelKey, number | null>;
     maxSpreadTemp2m: number;
     min850hPa: Record<CoreModelKey, number | null>;
   };

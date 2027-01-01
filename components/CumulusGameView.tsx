@@ -1554,7 +1554,7 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-sky-400/35 bg-sky-400/15 text-sky-300">
-                  <CloudLightning className="h-4 w-4" />
+                  <CloudLightning aria-hidden="true" className="h-4 w-4" />
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <h1 className="font-display text-sm font-bold tracking-wider text-ink-primary sm:text-base">
@@ -1564,7 +1564,7 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                     data-testid="cumulus-location-badge"
                     className="inline-flex items-center gap-1 rounded-md border border-emerald-400/25 bg-emerald-400/10 px-2 py-0.5 font-mono text-[11px] text-emerald-100"
                   >
-                    <MapPin className="h-3 w-3 text-emerald-300" />
+                    <MapPin aria-hidden="true" className="h-3 w-3 text-emerald-300" />
                     <span>{briefing.locationLabel}</span>
                     {briefing.provinceBadge && (
                       <span className="rounded bg-emerald-400/20 px-1 text-[10px] font-semibold text-emerald-200">
@@ -1598,7 +1598,7 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                       title={`${briefing.locationLabel} için otomatik cepheye (${autoStageHudLabel}) dön`}
                       className="inline-flex items-center gap-1 rounded-md border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25"
                     >
-                      <Sparkles className="h-2.5 w-2.5" />
+                      <Sparkles aria-hidden="true" className="h-2.5 w-2.5" />
                       <span>Oto: {autoStageHudLabel}</span>
                     </button>
                   )}
@@ -1610,14 +1610,14 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                   data-testid="cumulus-wind-badge"
                   className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[11px] text-ink-primary"
                 >
-                  <Wind className="h-3.5 w-3.5 text-sky-400" />
+                  <Wind aria-hidden="true" className="h-3.5 w-3.5 text-sky-400" />
                   <span>{windBadgeText}</span>
                 </div>
                 <div className="rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[11px] text-ink-primary">
                   {formatClock(hud.elapsedSec)}
                 </div>
                 <div className="hidden sm:flex items-center gap-1 rounded-lg border border-amber-400/25 bg-amber-400/10 px-2.5 py-1 font-mono text-[11px] text-amber-200">
-                  <Trophy className="h-3 w-3 text-amber-400" />
+                  <Trophy aria-hidden="true" className="h-3 w-3 text-amber-400" />
                   <span>{career.totalWins} Zafer</span>
                 </div>
               </div>
@@ -1631,13 +1631,13 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
               {briefing.hasLiveTelemetry ? (
                 <>
                   <span className="inline-flex items-center gap-1 text-ink-primary">
-                    <Thermometer className="h-3 w-3 text-sky-300" />
+                    <Thermometer aria-hidden="true" className="h-3 w-3 text-sky-300" />
                     <span>Sıcaklık:</span>
                     <strong className="text-sky-200">{briefing.tempText}</strong>
                   </span>
                   {briefing.dewPointText && (
                     <span className="inline-flex items-center gap-1">
-                      <Droplets className="h-3 w-3 text-cyan-300" />
+                      <Droplets aria-hidden="true" className="h-3 w-3 text-cyan-300" />
                       <span>Çiy Noktası:</span>
                       <strong className="text-cyan-200">
                         {briefing.dewPointText}
@@ -1664,7 +1664,7 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                   )}
                   {briefing.snowLineText && (
                     <span className="inline-flex items-center gap-1">
-                      <MountainSnow className="h-3 w-3 text-indigo-300" />
+                      <MountainSnow aria-hidden="true" className="h-3 w-3 text-indigo-300" />
                       <span>{briefing.snowLineLabel}:</span>
                       <strong className="text-indigo-200">
                         {briefing.snowLineText}
@@ -1783,7 +1783,7 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                 className="pointer-events-none absolute inset-x-4 top-4 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#050912]/75 px-3 py-1.5 font-mono text-[11px] text-slate-100"
               >
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <MapPin className="h-3 w-3 text-emerald-300" />
+                  <MapPin aria-hidden="true" className="h-3 w-3 text-emerald-300" />
                   <span>{briefing.locationLabel}</span>
                   {briefing.provinceBadge && (
                     <span className="rounded bg-emerald-400/20 px-1 text-[10px] font-semibold text-emerald-200">
@@ -1878,7 +1878,7 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                   onClick={() => setPaused(false)}
                   className="mt-4 flex items-center gap-2 rounded-xl border border-sky-400/40 bg-sky-500/20 px-5 py-2 text-sm font-medium text-sky-100 hover:bg-sky-500/30"
                 >
-                  <Play className="h-4 w-4" />
+                  <Play aria-hidden="true" className="h-4 w-4" />
                   <span>Devam Et</span>
                 </button>
               </div>
@@ -1890,9 +1890,9 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                 <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#081020]/95 p-6 text-center shadow-2xl">
                   <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-sky-400/35 bg-sky-500/15 text-sky-300">
                     {hud.status === "victory" ? (
-                      <Trophy className="h-6 w-6 text-amber-300" />
+                      <Trophy aria-hidden="true" className="h-6 w-6 text-amber-300" />
                     ) : (
-                      <CloudLightning className="h-6 w-6 text-rose-400" />
+                      <CloudLightning aria-hidden="true" className="h-6 w-6 text-rose-400" />
                     )}
                   </div>
 
@@ -1948,7 +1948,7 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                       onClick={() => resetGame()}
                       className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-sm font-medium text-ink-primary hover:bg-white/10"
                     >
-                      <RotateCcw className="h-4 w-4" />
+                      <RotateCcw aria-hidden="true" className="h-4 w-4" />
                       <span>Tekrar Oyna</span>
                     </button>
                     {hud.status === "victory" && (
@@ -1957,7 +1957,7 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                         onClick={() => handleManualStageSelect(nextStage.id)}
                         className="flex items-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/25 px-4 py-2 text-sm font-semibold text-sky-100 hover:bg-sky-500/35"
                       >
-                        <Sparkles className="h-4 w-4" />
+                        <Sparkles aria-hidden="true" className="h-4 w-4" />
                         <span>Sonraki: {nextStage.name}</span>
                       </button>
                     )}
@@ -2005,7 +2005,7 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                       : "text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
-                  <Send className="h-3.5 w-3.5" />
+                  <Send aria-hidden="true" className="h-3.5 w-3.5" />
                   <span>Fırlat</span>
                 </button>
                 <button
@@ -2018,7 +2018,7 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                       : "text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
-                  <Link2 className="h-3.5 w-3.5" />
+                  <Link2 aria-hidden="true" className="h-3.5 w-3.5" />
                   <span>Besle Hattı</span>
                 </button>
               </div>
@@ -2041,7 +2041,7 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                     className="atmos-beacon-ring pointer-events-none absolute inset-0 rounded-xl border border-sky-300"
                   />
                 )}
-                <Zap className="h-3.5 w-3.5" />
+                <Zap aria-hidden="true" className="h-3.5 w-3.5" />
                 <span>
                   {hud.readySupercellId !== null
                     ? "Şok Dalgası Hazır (E)"
@@ -2126,9 +2126,9 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                 className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-ink-secondary hover:bg-white/10 hover:text-ink-primary"
               >
                 {sfxEnabled ? (
-                  <Volume2 className="h-3.5 w-3.5" />
+                  <Volume2 aria-hidden="true" className="h-3.5 w-3.5" />
                 ) : (
-                  <VolumeX className="h-3.5 w-3.5" />
+                  <VolumeX aria-hidden="true" className="h-3.5 w-3.5" />
                 )}
               </button>
 
@@ -2140,9 +2140,9 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                 className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-ink-secondary hover:bg-white/10 hover:text-ink-primary"
               >
                 {paused ? (
-                  <Play className="h-3.5 w-3.5" />
+                  <Play aria-hidden="true" className="h-3.5 w-3.5" />
                 ) : (
-                  <Pause className="h-3.5 w-3.5" />
+                  <Pause aria-hidden="true" className="h-3.5 w-3.5" />
                 )}
               </button>
 
@@ -2153,7 +2153,7 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                 title="Bölümü yeniden başlat (R)"
                 className="flex h-7 items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-xs font-medium text-ink-secondary hover:bg-white/10 hover:text-ink-primary"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Yenile</span>
               </button>
 
@@ -2166,7 +2166,7 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                 title="3D Süper Hücre açılış animasyonunu tekrar izle"
                 className="flex h-7 items-center gap-1 rounded-lg border border-sky-400/25 bg-sky-500/10 px-2.5 text-xs font-medium text-sky-200 hover:bg-sky-500/20"
               >
-                <Sparkles className="h-3.5 w-3.5" />
+                <Sparkles aria-hidden="true" className="h-3.5 w-3.5" />
                 <span className="hidden md:inline">3D Açılış</span>
               </button>
             </div>
@@ -2226,7 +2226,7 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                   <div className="mt-1 flex items-center gap-1 text-xs font-semibold text-ink-primary">
                     <span>{stage.name}</span>
                     {active && isStageManuallyLocked && (
-                      <Lock className="h-3 w-3 text-amber-300" />
+                      <Lock aria-hidden="true" className="h-3 w-3 text-amber-300" />
                     )}
                   </div>
                   <div className="mt-1 flex items-center gap-1">
@@ -2262,9 +2262,9 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
               <span className="inline-flex items-center gap-1 font-mono text-[11px] text-ink-muted">
                 <span>{showGuide ? "Gizle" : "Göster"}</span>
                 {showGuide ? (
-                  <ChevronUp className="h-3.5 w-3.5" />
+                  <ChevronUp aria-hidden="true" className="h-3.5 w-3.5" />
                 ) : (
-                  <ChevronDown className="h-3.5 w-3.5" />
+                  <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
                 )}
               </span>
             </button>
@@ -2317,11 +2317,11 @@ export default function CumulusGameView(props: CumulusGameViewProps) {
                 <div className="flex flex-col justify-between gap-2 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 md:col-span-4">
                   <div className="flex flex-wrap items-center gap-3 text-[11px]">
                     <span className="flex items-center gap-1 text-amber-300">
-                      <Flame className="h-3.5 w-3.5" />
+                      <Flame aria-hidden="true" className="h-3.5 w-3.5" />
                       <strong>Termal:</strong> 2× Üretim
                     </span>
                     <span className="flex items-center gap-1 text-sky-300">
-                      <Snowflake className="h-3.5 w-3.5" />
+                      <Snowflake aria-hidden="true" className="h-3.5 w-3.5" />
                       <strong>Buz Çekirdeği:</strong> 1.4× Dolu
                     </span>
                   </div>

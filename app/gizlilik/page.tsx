@@ -13,7 +13,7 @@ export default function GizlilikPage() {
         <h2 className="text-lg font-medium text-ink-primary">Ne saklanır?</h2>
         <p>
           Seçtiğiniz konum, tarayıcınızda <code>atmos_loc</code> çerezi ve yerel depolama
-          olarak tutulur. Koordinatlar yaklaşık 11 metre hassasiyetle (dört ondalık) kaydedilir.
+          olarak tutulur. Koordinatlar yaklaşık 111 metre hassasiyetle (üç ondalık) kaydedilir.
         </p>
         <p>
           &quot;Konumumu kullan&quot; seçeneğinde tarayıcının verdiği koordinatlar hava durumu

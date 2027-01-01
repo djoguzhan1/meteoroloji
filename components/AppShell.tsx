@@ -38,11 +38,8 @@ import AtmosphereAudio from "./AtmosphereAudio";
 import WeatherThemeSync from "./WeatherThemeSync";
 import RouteTransitionStage from "./RouteTransitionStage";
 import ForecastFreshnessBanner from "./ForecastFreshnessBanner";
+import DeferredStormScene from "./DeferredStormScene";
 
-const StormScene = dynamic(() => import("./StormScene"), {
-  ssr: false,
-  loading: () => <div className="fixed inset-0 z-0 bg-obsidian-950" />
-});
 
 const CommandPalette = dynamic(() => import("./CommandPalette"), {
   ssr: false
@@ -342,7 +339,7 @@ const AtmosSkyAndAudioStage = memo(function AtmosSkyAndAudioStage({
   return (
     <>
       {!skipSkyBackdrop ? (
-        <StormScene atmosphere={atmosphere} />
+        <DeferredStormScene atmosphere={atmosphere} />
       ) : (
         <div className="fixed inset-0 z-0 bg-[#05080f]" />
       )}
@@ -616,8 +613,8 @@ export default function AppShell({ children }: { children?: ReactNode }) {
       <header
         className={`fixed inset-x-0 top-0 z-50 transition-all duration-300 ${
           scrolled
-            ? "border-b border-white/[0.14] bg-[#050912]/94 shadow-[0_14px_44px_rgba(0,0,0,0.62)] backdrop-blur-2xl"
-            : "border-b border-white/[0.09] bg-[#060a14]/86 backdrop-blur-xl"
+            ? "border-b border-white/[0.14] bg-[#050912]/[0.94] shadow-[0_14px_44px_rgba(0,0,0,0.62)] backdrop-blur-2xl"
+            : "border-b border-white/[0.09] bg-[#060a14]/[0.86] backdrop-blur-xl"
         }`}
       >
         <div
@@ -633,7 +630,7 @@ export default function AppShell({ children }: { children?: ReactNode }) {
           <div className="flex min-w-0 items-center gap-3 xl:gap-4">
             <Link
               href={buildLocationHref("/", activeLocation)}
-              className="group flex shrink-0 items-center gap-2 font-display text-base font-bold tracking-[0.14em] text-ink-primary"
+              className="group flex min-h-[44px] min-w-[44px] shrink-0 items-center gap-2 font-display text-base font-bold tracking-[0.14em] text-ink-primary"
             >
               <AtmosBrandMark />
               <span className="transition-colors group-hover:text-white">ATMOS</span>
@@ -739,8 +736,8 @@ export default function AppShell({ children }: { children?: ReactNode }) {
             )}
           </div>
 
-          <div className="hidden sm:flex shrink-0 items-center gap-1.5">
-            <div className="w-52 xl:w-64">
+          <div className="flex shrink-0 items-center gap-1.5">
+            <div className="hidden w-52 sm:block xl:w-64">
               <CitySearch
                 onSelect={setActiveLocation}
                 onOpenChange={handleDesktopSearchOpenChange}
@@ -753,7 +750,7 @@ export default function AppShell({ children }: { children?: ReactNode }) {
               aria-label="Komut Merkezini Aç"
               className="atmos-btn flex h-9 items-center gap-1 rounded-xl border border-white/12 bg-[#070d19]/75 px-2.5 font-mono text-[11px] text-slate-300 hover:text-white"
             >
-              <Command className="h-3 w-3" />
+              <Command aria-hidden="true" className="h-3 w-3" />
               <span>K</span>
             </button>
           </div>
@@ -774,7 +771,7 @@ export default function AppShell({ children }: { children?: ReactNode }) {
                   : "border-white/12 bg-[#070d19]/75 text-slate-300 hover:text-white"
               }`}
             >
-              {audioEnabled ? <LiveAudioEq /> : <VolumeX className="h-4 w-4" />}
+              {audioEnabled ? <LiveAudioEq /> : <VolumeX aria-hidden="true" className="h-4 w-4" />}
             </button>
 
             <button
@@ -823,7 +820,7 @@ export default function AppShell({ children }: { children?: ReactNode }) {
             <nav
               aria-label="Aktif il alt-lokasyon hızlı geçiş şeridi"
               data-testid="province-sublocation-strip"
-              className="flex items-center gap-2 overflow-x-auto rounded-2xl border border-white/[0.09] bg-[#060b16]/82 px-2.5 py-1.5 shadow-[0_8px_28px_rgba(0,0,0,0.34)] backdrop-blur-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              className="flex items-center gap-2 overflow-x-auto rounded-2xl border border-white/[0.09] bg-[#060b16]/[0.82] px-2.5 py-1.5 shadow-[0_8px_28px_rgba(0,0,0,0.34)] backdrop-blur-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
               {quickStrip.headerBadge && quickStrip.headerTitle && (
                 <span className="flex shrink-0 items-center gap-1.5 border-r border-white/10 pr-2.5 text-[11px] font-medium text-ink-secondary">
